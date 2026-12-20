@@ -4,6 +4,7 @@ import {
   Strikethrough,
   Code2,
   Check,
+  GripHorizontal,
   Highlighter,
   PenLine,
   MessageSquarePlus,
@@ -21,6 +22,51 @@ import { actions, ask, change, emit, managed, meta, mode, push, toast, ui } from
 
 const colors = ['#ffcf46', '#66cd9a', '#66b6ff', '#f899b2', '#b7a0ff']
 const attachHint = '请重新选择文字或图片，点击「关联到此处」。按 Esc 取消'
+
+const hintDuration = 1200
+// Keep the hint separate from hover, text selection and the editable note.
+function locateNote(view: HTMLElement, id: string, elapsed: number) {
+  for (const a of view.getAnimations({ subtree: true })) {
+    if (a.id === 'note-location') a.cancel()
+  }
+  const key = CSS.escape(id)
+  const marks = [...view.querySelectorAll<HTMLElement>('[data-note="' + key + '"]')].filter(
+    (el) => el.getBoundingClientRect().width > 0,
+  )
+  const target = marks[0]
+  if (!target) return
+  const card = view.querySelector<HTMLElement>('[data-memo="' + key + '"]:not([hidden]) button')
+  // Leave room for a preview dragged above the quote when both fit.
+  const anchor = target.getBoundingClientRect()
+  const preview = card?.getBoundingClientRect()
+  let gap = 40
+  if (preview) {
+    const above = Math.max(0, anchor.top - preview.top)
+    const below = Math.max(anchor.height, preview.bottom - anchor.top)
+    if (above + below + 24 <= view.clientHeight)
+      gap = Math.min(Math.max(gap, above + 12), view.clientHeight - below - 12)
+  }
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const ring = {
+    outline: '2px solid var(--accent)',
+    outlineOffset: '2px',
+    boxShadow: '0 0 0 6px color-mix(in srgb, var(--accent) 18%, transparent)',
+  }
+  const highlight = { backgroundColor: 'var(--note-pulse)', boxShadow: '0 2px var(--accent)' }
+  if (card) marks.push(card)
+  for (const el of marks) {
+    const bright = el.matches('mark') ? highlight : ring
+    el.animate(still ? [bright, bright] : [{}, bright, bright, {}], {
+      id: 'note-location',
+      duration: still ? hintDuration : hintDuration / 2,
+      delay: -elapsed,
+      iterations: still ? 1 : 2,
+      easing: 'ease-in-out',
+    })
+  }
+  return { target, gap }
+}
+
 function Pens({ current, choose }: { current?: Mark['kind']; choose: (kind: Mark['kind']) => void }) {
   return (
     <>
@@ -104,6 +150,104 @@ function NotePopup({ origin, ...props }: React.HTMLAttributes<HTMLDivElement> & 
   const popup = useRef<HTMLDivElement>(null)
   usePopupPosition(popup, () => origin)
   return <div ref={popup} {...props} />
+}
+
+const colorsBar = (value: string, set: (x: string) => void) =>
+  colors.map((c, i) => (
+    <button
+      key={c}
+      aria-label={['金黄', '薄荷', '天蓝', '蔷薇', '浅紫'][i]}
+      aria-pressed={c === value}
+      className={'swatch ' + (c === value ? 'selected' : '')}
+      style={{ background: c }}
+      onClick={() => set(c)}
+    />
+  ))
+
+function MemoPopup({
+  origin,
+  dismiss,
+  updateNote,
+  children,
+}: {
+  origin: Point & { note: Mark }
+  dismiss: () => void
+  updateNote: () => void
+  children: React.ReactNode
+}) {
+  const n = origin.note
+  const [position, setPosition] = useState<Point | null>(null)
+  function start(e: React.PointerEvent<HTMLElement>) {
+    const handle = (e.target as Element).closest('button')
+    if (e.button !== 0 || !e.isPrimary || (handle && !handle.matches('.memoMove'))) return
+    const box = e.currentTarget.parentElement!.getBoundingClientRect()
+    const dx = box.left - e.clientX,
+      dy = box.top - e.clientY
+    const move = (x: number, y: number) => setPosition({ x: x + dx, y: y + dy })
+    trackPointer(
+      e,
+      move,
+      (release) => {
+        if (release) move(release.clientX, release.clientY)
+        else setPosition(position)
+      },
+      handle ?? e.currentTarget,
+    )
+  }
+  return (
+    <NotePopup
+      className="pop bubble"
+      origin={position ?? origin}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Escape' || (e.ctrlKey && e.key === 'Enter')) {
+          e.preventDefault()
+          e.stopPropagation()
+          dismiss()
+        }
+      }}
+    >
+      <header onMouseDown={(e) => e.preventDefault()} onPointerDown={start}>
+        <Pens
+          current={n.kind}
+          choose={(kind) => {
+            if (n.kind === kind) return
+            n.kind = kind
+            updateNote()
+          }}
+        />
+        <i />
+        {colorsBar(n.color, (c) => {
+          if (n.color === c) return
+          n.color = c
+          updateNote()
+        })}
+        <Btn
+          cls="memoMove"
+          label="移动心得编辑框"
+          data-tip="拖动或用方向键移动 · 双击恢复"
+          onClick={(e) => {
+            if (e.detail === 0 || e.detail === 2) setPosition(null)
+          }}
+          onKeyDown={(e) => {
+            const dx = Number(e.key === 'ArrowRight') - Number(e.key === 'ArrowLeft')
+            const dy = Number(e.key === 'ArrowDown') - Number(e.key === 'ArrowUp')
+            if (!dx && !dy) return
+            e.preventDefault()
+            e.stopPropagation()
+            const box = e.currentTarget.closest('.bubble')!.getBoundingClientRect()
+            setPosition({ x: box.left + dx * 20, y: box.top + dy * 20 })
+          }}
+        >
+          <GripHorizontal aria-hidden />
+        </Btn>
+        <Btn label="完成" cls="primary" data-tip="完成 · Ctrl+Enter" onClick={dismiss}>
+          <Check />
+        </Btn>
+      </header>
+      {children}
+    </NotePopup>
+  )
 }
 type Selection = Point & {
   at: number
@@ -265,6 +409,22 @@ export function useNotes(
     [color, setColor] = useState(colors[0]),
     [sel, setSel] = useState<Selection | null>(null)
   const [bubble, setBubble] = useState<(Point & { note: Mark; draft?: boolean }) | null>(null)
+  const hint = useRef<{ id: string; start: number } | null>(null)
+  // Resolving stale offsets on first open can rebuild marks after a jump.
+  // Resume both ends on the original timeline without scrolling a second time.
+  function showLocation(id?: string) {
+    const now = performance.now()
+    if (id) hint.current = { id, start: now }
+    if (!hint.current || !root.current) return
+    const elapsed = now - hint.current.start
+    if (elapsed >= hintDuration) {
+      hint.current = null
+      return
+    }
+    const result = locateNote(root.current.parentElement!, hint.current.id, elapsed)
+    if (!result) hint.current = null
+    return result
+  }
   const attach = useRef<Mark | null>(null)
   const cancelAttach = React.useCallback(() => {
     if (!attach.current) return
@@ -281,14 +441,11 @@ export function useNotes(
     setSel(null)
   }
   const show = React.useCallback(
-    (n: Mark, el?: Element) => {
+    (n: Mark, el: Element) => {
       if (!n) return
       cancelAttach()
       setSel(null)
-      const pos = el
-        ? point(el.getBoundingClientRect())
-        : { x: innerWidth / 2 - 150, y: innerHeight / 2 - 125 }
-      setBubble({ ...pos, note: n })
+      setBubble({ ...point(el.getBoundingClientRect()), note: n })
     },
     [cancelAttach],
   )
@@ -407,17 +564,6 @@ export function useNotes(
     focus.forEach((el) => el.classList.add('noteFocus'))
     return () => focus.forEach((el) => el.classList.remove('noteFocus'))
   }, [n, n?.kind, n?.color, p.mode, root])
-  const colorsBar = (value: string, set: (x: string) => void) =>
-    colors.map((c, i) => (
-      <button
-        key={c}
-        aria-label={['金黄', '薄荷', '天蓝', '蔷薇', '浅紫'][i]}
-        aria-pressed={c === value}
-        className={'swatch ' + (c === value ? 'selected' : '')}
-        style={{ background: c }}
-        onClick={() => set(c)}
-      />
-    ))
   const overlay = (
     <>
       {sel && (
@@ -471,38 +617,7 @@ export function useNotes(
         </NotePopup>
       )}
       {bubble && n && (
-        <NotePopup
-          className="pop bubble"
-          origin={bubble}
-          key={n.id}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (e.key === 'Escape' || (e.ctrlKey && e.key === 'Enter')) {
-              e.preventDefault()
-              e.stopPropagation()
-              dismiss()
-            }
-          }}
-        >
-          <header onMouseDown={(e) => e.preventDefault()}>
-            <Pens
-              current={n.kind}
-              choose={(kind) => {
-                if (n.kind === kind) return
-                n.kind = kind
-                updateNote()
-              }}
-            />
-            <i />
-            {colorsBar(n.color, (c) => {
-              if (n.color === c) return
-              n.color = c
-              updateNote()
-            })}
-            <Btn label="完成" cls="primary" data-tip="完成 · Ctrl+Enter" onClick={dismiss}>
-              <Check />
-            </Btn>
-          </header>
+        <MemoPopup origin={bubble} key={n.id} dismiss={dismiss} updateNote={updateNote}>
           <MemoField note={n} onChange={updateNote} />
           <TagEditor
             ref={entry}
@@ -544,7 +659,7 @@ export function useNotes(
               </button>
             </footer>
           )}
-        </NotePopup>
+        </MemoPopup>
       )}
     </>
   )
@@ -552,6 +667,8 @@ export function useNotes(
     <NoteList
       notes={m.notes}
       open={(n) => {
+        cancelAttach()
+        dismiss()
         ui.notes = false
         push(p)
         mode(p, 'read')
@@ -565,6 +682,7 @@ export function useNotes(
   )
   return {
     visible: bubble?.draft ? [...m.notes, bubble.note] : m.notes,
+    showLocation,
     dismiss,
     commitTags,
     show,

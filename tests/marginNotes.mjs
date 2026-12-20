@@ -295,6 +295,45 @@ try {
   console.log('initial', first.width, first.sides.length, first.sides[0])
   assert.equal(first.sides.find(([id]) => id === 'n0')[1], 'left')
   assert.equal(first.sides.find(([id]) => id === 'n1')[1], 'right')
+  const locate = async (i) => {
+    await button('私人笔记').click()
+    const start = performance.now()
+    await page.locator('.notelist > button').nth(i).click()
+    await delay(110)
+    assert.equal(await page.locator('.bubble,.noteFocus,.notelist').count(), 0, '定位不应打开编辑框')
+    const targets = page.locator('[data-note=n' + i + '], [data-memo=n' + i + '] button')
+    const shown = await targets.evaluateAll((els) =>
+      els
+        .filter((el) => el.getBoundingClientRect().width > 0)
+        .map((el) => {
+          const view = el.closest('.scroll').getBoundingClientRect()
+          const rect = el.getBoundingClientRect()
+          return {
+            visible: rect.bottom > view.top && rect.top < view.bottom,
+            pulse: el
+              .getAnimations()
+              .some((a) => a.id === 'note-location' && a.effect.getTiming().iterations === 2),
+          }
+        }),
+    )
+    assert.ok(shown.length >= (i === 5 ? 1 : 2) && shown.every((s) => s.pulse))
+    assert.ok(shown[0].visible && shown.at(-1).visible)
+    assert.equal(
+      await page.evaluate(() => document.getAnimations().filter((a) => a.id === 'note-location').length),
+      shown.length,
+    )
+    console.log(
+      'PASS locate without editing (ms, including 110 ms settle)',
+      i,
+      Math.round(performance.now() - start),
+    )
+  }
+  await locate(8)
+  await page.screenshot({ path: path.join(root, 'margin-locate.png') })
+  await locate(4)
+  await locate(5)
+  await page.waitForFunction(() => !document.querySelector('[data-note=n5]').getAnimations().length)
+  await page.locator('.preview .scroll').evaluate((el) => (el.scrollTop = 0))
   if (stress) {
     const result = await page.locator('.scroll').evaluate(async (el) => {
       let changes = 0
@@ -889,6 +928,14 @@ try {
   await reopened.delay(130)
   assert.equal(await readers.nth(1).locator('[data-linked]').count(), 0)
   assert.equal(await readers.first().locator('[data-memo=n1][data-linked]').count(), 1)
+  await reopened.page.getByRole('button', { name: '私人笔记', exact: true }).click()
+  await reopened.page.locator('.notelist > button').nth(8).click()
+  await reopened.delay(150)
+  const flashing = await readers.evaluateAll((els) =>
+    els.map((view) => view.getAnimations({ subtree: true }).filter((a) => a.id === 'note-location').length),
+  )
+  assert.equal(flashing.filter(Boolean).length, 1, '同一笔记只在发起跳转的分区内提示')
+  assert.equal(await reopened.page.locator('.bubble').count(), 0)
   assert.deepEqual(reopened.errors, [])
   assert.equal(fs.readFileSync(file, 'utf8'), original)
 } finally {

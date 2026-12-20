@@ -88,7 +88,24 @@ try {
     document.documentElement.dataset.theme = 'dark'
   })
   await app.shot('tags-search-dark')
-  await page.keyboard.press('Escape')
+  for (const id of ['b', 'a']) {
+    if (id === 'a') await page.keyboard.press('Control+Shift+f')
+    await results
+      .filter({ hasText: id + '.md' })
+      .filter({ hasText: '春日' })
+      .click()
+    const mark = page.locator('[data-note=' + id + '0]')
+    await mark.waitFor()
+    await delay(150)
+    assert.equal(await page.locator('.bubble').count(), 0, '全库搜索定位不应打开编辑框')
+    const hint = await mark.evaluate((el) => ({
+      marked: getComputedStyle(el).boxShadow !== 'none',
+      repeats: el.getAnimations().some((a) => a.effect.getTiming().iterations > 1),
+    }))
+    assert.deepEqual(hint, { marked: true, repeats: false }, '减少动态效果时只作静态提示')
+    const card = page.locator('[data-memo=' + id + '0] button')
+    assert.equal(await card.evaluate((el) => getComputedStyle(el).outlineStyle), 'solid')
+  }
   await btn('私人笔记').click()
   const drawer = page.locator('.notelist')
   await app.shot('tags-drawer-dark')
@@ -99,6 +116,11 @@ try {
   await btn('全部', drawer).click()
   assert.equal(await drawer.locator(':scope > button').count(), 1)
   await drawer.locator(':scope > button').click()
+  await delay(150)
+  assert.equal(await page.locator('.bubble').count(), 0)
+  const located = page.locator('[data-note=a1]')
+  assert.notEqual(await located.evaluate((el) => getComputedStyle(el).boxShadow), 'none')
+  await located.click()
   await btn('完成', page.locator('.bubble')).click()
   await page.locator('button.filename').click()
   await btn('编辑文档标签').click()

@@ -354,6 +354,11 @@ try {
   await key('Control+Shift+f')
   await page.locator('[aria-label="标签"]').selectOption('复习')
   await page.locator('.results button').filter({ hasText: '私人心得' }).first().click()
+  const located = page.locator('.active .paper mark[data-note]').first()
+  await located.waitFor()
+  await delay(150)
+  check((await count('.bubble')) === 0, '08 note result only navigates')
+  await located.click()
   await page.waitForSelector('.bubble')
   check(
     (await page.locator('.bubble textarea').inputValue()) === '不能带走的私人心得',

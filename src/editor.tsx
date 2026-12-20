@@ -1142,13 +1142,15 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       return
     }
     let n: HTMLElement | null | undefined
+    let gap = 40
     if (j.heading) {
       const b = findHeading(blocks, j.heading)
       n = b ? section(b.from) : paper.current?.querySelector<HTMLElement>('#' + CSS.escape(j.heading))
     } else if (j.note) {
-      n = paper.current?.querySelector<HTMLElement>('[data-note="' + j.note + '"]')
-      const note = m.notes.find((x) => x.id === j.note)
-      if (note) requestAnimationFrame(() => notes.show(note, n || undefined))
+      const hint = notes.showLocation(j.note)
+      if (!hint) return toast('未找到标记，请在「私人笔记」中检查关联')
+      n = hint.target
+      gap = hint.gap
     } else {
       n = section(j.offset || 0)
       if (j.word) setFlash(j.word)
@@ -1169,7 +1171,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         0,
         Math.min(
           sc.scrollHeight - sc.clientHeight,
-          sc.scrollTop + n.getBoundingClientRect().top - sc.getBoundingClientRect().top - 40,
+          sc.scrollTop + n.getBoundingClientRect().top - sc.getBoundingClientRect().top - gap,
         ),
       )
       const remember = j.remember && Math.abs(target - sc.scrollTop) > 1
@@ -1179,7 +1181,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       restoring.current = false
       capture()
       if (remember) change()
-    } else if (!j.note) toast('未找到目标章节')
+    } else toast('未找到目标章节')
   }
   useLayoutEffect(() => {
     actions[p.id] = {
@@ -1241,7 +1243,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const root = paper.current
     diagrams(root, s.prefs.theme === 'dark')
     const needed = !!notes.visible.length || !!highlight
-    if (needed || hadAnnotations.current) annotate(root, notes.visible, highlight, find && exact)
+    if (needed || hadAnnotations.current) {
+      annotate(root, notes.visible, highlight, find && exact)
+      notes.showLocation()
+    }
     hadAnnotations.current = needed
   }, [blocks, noteKey, p.mode, highlight, s.prefs.theme, revision, exact, find])
   useLayoutEffect(applyCaret, [d.text, revision, ui.settings])

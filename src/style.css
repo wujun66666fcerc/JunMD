@@ -1965,6 +1965,10 @@ mark {
 }
 mark[data-note] {
   cursor: pointer;
+  --note-pulse: color-mix(in srgb, var(--ink) 82%, transparent);
+}
+:root[data-theme='dark'] mark[data-note] {
+  --note-pulse: color-mix(in srgb, var(--ink) 32%, transparent);
 }
 mark.highlight {
   background: color-mix(in srgb, var(--ink) 48%, transparent);
@@ -2404,6 +2408,21 @@ mark.match.current {
 .bubble header {
   margin: 0;
   flex-wrap: wrap;
+  cursor: grab;
+  touch-action: none;
+}
+.bubble .memoMove {
+  flex: 1 0 24px;
+  padding: 0;
+  cursor: grab;
+  color: var(--muted);
+}
+.bubble .memoMove:hover {
+  color: var(--accent);
+}
+.bubble header:active,
+.bubble .memoMove:active {
+  cursor: grabbing;
 }
 .bubble .primary {
   margin-left: auto;

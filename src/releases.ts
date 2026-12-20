@@ -5,6 +5,13 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.8.5',
+    {
+      新增: ['拖动心得编辑框顶部的六点手柄，可以把编辑框移到窗口内合适的位置。'],
+      优化: ['从私人笔记或全库搜索跳转到笔记时，标记和页边气泡一起短暂高亮，不再自动打开编辑框。'],
+    },
+  ],
+  [
     '1.8.4',
     {
       优化: ['默认图标换成墨绿色的「卷页」J，升级后保留你设置的自定义图标。'],

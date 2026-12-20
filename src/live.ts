@@ -20,6 +20,7 @@ type Context = {
   value: string
   block: (node: Node) => Block | undefined
   offsets: () => number[]
+  pairComposition: (from: number, to: number, data: string) => boolean
   commit: (op: Edit, merge?: boolean) => void
   begin: (at: number, end?: number) => void
   setCell: (cell: HTMLTableCellElement | null) => void
@@ -328,7 +329,8 @@ export function useLive(
       if (value !== c.value) {
         return toast('输入期间文档发生变化，请重新输入')
       }
-      if (e.data && value.slice(from, to) !== e.data) update(c, from, to, e.data, false)
+      if (e.data && value.slice(from, to) !== e.data && !c.pairComposition(from, to, e.data))
+        update(c, from, to, e.data, false)
     }
     root.addEventListener('keydown', down)
     root.addEventListener('beforeinput', input)

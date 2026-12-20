@@ -76,9 +76,9 @@ import {
 } from './store'
 
 import { useMatches } from './useMatches'
-import { pairInput } from './pairInput'
+import { AutoPairs, pairKey } from './pairInput'
 import { align, Rail, showLine, showSourceMatch } from './scroll'
-import { pictureSpan } from './sourceMap'
+import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
 import { dragMedia, mediaItem } from './mediaDrag'
 import { tableEdit, tableCommands, type Command } from './table'
@@ -532,31 +532,39 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       : !!lastSelection.current?.backward
   }
   const notes = useNotes(p, paper, () => setPhoto(null), live ? toggleStyle : undefined)
-  const pair = useRef<ReturnType<typeof pairInput>>(undefined)
+  const [pairs] = useState(() => new AutoPairs())
+  function tryPair(at: number, key: string | null, composed = false) {
+    const block = blocks.findLast((b) => b.from <= at)
+    const literal =
+      !!block && block.to >= at && ['fence', 'code_block', 'math', 'table_open'].includes(block.type)
+    return pairs.input(d, at, key, literal, commit, (next) => {
+      // A committed IME closer is already in the native buffer. The live
+      // projection is about to remount, so restore its caret after refresh.
+      if (composed && live) caret.current = { at: next, end: next }
+      else {
+        if (composed && input.current) input.current.value = d.text
+        begin(next)
+      }
+    })
+  }
+  function pairComposition(from: number, to: number, data: string) {
+    return from === to && !!pairKey(data) && tryPair(from, data, true)
+  }
   useLayoutEffect(() => {
     const el = live ? paper.current : input.current
     if (!el || (!s.prefs.pairBrackets && !s.prefs.pairMarkdown)) return
     const handle = (event: Event) => {
       const e = event as InputEvent
       if (e.defaultPrevented || !e.cancelable || composing.current || e.isComposing || e.target !== el) return
-      if (e.inputType !== 'insertText' && e.inputType !== 'deleteContentBackward') return
+      const back = e.inputType === 'deleteContentBackward'
+      if (!back && (e.inputType !== 'insertText' || !pairKey(e.data))) return
       const [from, to] = range()
-      if (from !== to) return
-      const block = blocks.findLast((b) => b.from <= from)
-      const literal =
-        !!block && block.to >= from && ['fence', 'code_block', 'math', 'table_open'].includes(block.type)
-      pair.current = pairInput(e, d, from, pair.current, literal, commit, begin)
+      if (from === to && tryPair(from, back ? null : e.data)) e.preventDefault()
     }
     el.addEventListener('beforeinput', handle, true)
     return () => el.removeEventListener('beforeinput', handle, true)
   })
-  useLayoutEffect(
-    () => () => {
-      pair.current?.release()
-      pair.current = undefined
-    },
-    [live, p.mode, d, s.prefs.pairBrackets, s.prefs.pairMarkdown],
-  )
+  useLayoutEffect(() => () => pairs.clear(), [live, p.mode, d, s.prefs.pairBrackets, s.prefs.pairMarkdown])
   useLayoutEffect(
     () => restoreZoom(section, m.codeZoom, m.formulaZoom, m.codeSize),
     [blocks, p.mode, live, revision, s.prefs.theme, m.codeZoom, m.formulaZoom, m.codeSize],
@@ -565,6 +573,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     value: d.text,
     block: (node) => blocks[Number(elementOf(node)?.closest('section')?.dataset.block)],
     offsets: range,
+    pairComposition,
     commit,
     begin,
     setCell,
@@ -843,7 +852,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const next = d.text.slice(0, from) + text + d.text.slice(to)
     if (next === d.text) {
       if (!background) begin(at, end)
-      return
+      return at
     }
     if (photo) setPhoto(null)
     notes.dismiss()
@@ -872,6 +881,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       paragraphBreak: op.paragraphBreak,
       insertion,
     })
+    return at
   }
   function write(from: number, to: number, str: string) {
     commit({ from, to, text: str })
@@ -1241,7 +1251,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   useLayoutEffect(() => {
     if (!paper.current || raw) return
     const root = paper.current
-    diagrams(root, s.prefs.theme === 'dark')
+    if (blocks.some((block) => block.hasDiagram)) diagrams(root, s.prefs.theme === 'dark')
     const needed = !!notes.visible.length || !!highlight
     if (needed || hadAnnotations.current) {
       annotate(root, notes.visible, highlight, find && exact)
@@ -1413,8 +1423,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       }
       if (e.ctrlKey && ['z', 'y'].includes(k) && isEdit) {
         e.preventDefault()
-        pair.current?.release()
-        pair.current = undefined
+        pairs.clear()
         const restored = history(p, k === 'y' || e.shiftKey, range(), backwardSelection())
         if (restored) {
           // History stores source offsets. At a block boundary restore the
@@ -1703,13 +1712,24 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (editable) items.push(['剪切图片', () => cutPicture(el), 'Ctrl X'])
     if (!web(path)) items.push(['在文件资源管理器中打开', () => host('reveal', { path })])
     else items.push(['查看来源', () => source(path)])
-    if (editable && web(src))
+    if (editable && /^https?:\/\//i.test(src))
       items.push([
         '保存到本地',
         async () => {
-          const local = await importImage(src, p.doc),
-            match = pictureMatch(el)
-          if (match && el.isConnected) replacePicture(el, match[0].replace(src, local))
+          const match = pictureMatch(el)
+          const dest = match && pictureDestination(match[0], src, !!el.dataset.wiki)
+          if (!match || !dest || !el.isConnected) return toast('无法定位图片链接，请在源码中调整')
+          const target: Insertion = { from: match.index, to: match.index + match[0].length }
+          const release = trackInsertion(d, target)
+          try {
+            const local = await importImage(src, d.id)
+            if (target.invalid || d.text.slice(target.from, target.to) !== match[0] || composing.current)
+              return toast('原文已变化，图片已下载，未替换链接')
+            const text = dest.reference ? '(<' + local + '>)' : local
+            commit({ from: target.from + dest.from, to: target.from + dest.to, text }, false, target)
+          } finally {
+            release()
+          }
         },
       ])
     if (editable) {
@@ -2283,7 +2303,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
                   el.setSelectionRange(start.at, start.end, start.direction)
                   return
                 }
-                sourceInput(e.currentTarget, start)
+                if (!pairComposition(start.at, start.end, e.data)) sourceInput(e.currentTarget, start)
               }}
               onChange={(e) => {
                 if (composing.current) setPreedit(e.currentTarget.value)

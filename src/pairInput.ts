@@ -1,72 +1,122 @@
 import { type Doc, type Insertion, s, trackInsertion } from './store'
 import type { Edit } from './writing'
 
-type Pair = { close: Insertion; open: string; tail: string; release: () => void }
 const brackets = new Map([
   ['(', ')'],
   ['[', ']'],
   ['{', '}'],
+  ['（', '）'],
+  ['［', '］'],
+  ['｛', '｝'],
+  ['【', '】'],
+  ['〔', '〕'],
+  ['《', '》'],
+  ['〈', '〉'],
+  ['「', '」'],
+  ['『', '』'],
+  ['〖', '〗'],
+  ['〘', '〙'],
+  ['〚', '〛'],
+  ['｢', '｣'],
+  ['“', '”'],
+  ['‘', '’'],
 ])
+const closers = new Set(brackets.values())
 
-// Track the generated suffix in source coordinates, including edits from other panes.
-// An identical user-authored pair has no marker and must keep normal Backspace semantics.
-export function pairInput(
-  e: InputEvent,
-  d: Doc,
-  at: number,
-  pair: Pair | undefined,
-  literal: boolean,
-  commit: (op: Edit) => void,
-  begin: (at: number) => void,
-): Pair | undefined {
-  const key = e.inputType === 'insertText' ? e.data : null
-  const text = d.text
-  function generate(open: string, tail: string, width = 1) {
-    e.preventDefault()
-    pair?.release()
-    commit({ from: at, to: at, text: open + tail, caret: at + 1 })
-    const close = { from: at + 1, to: at + 1 + width }
-    return {
-      open: open.repeat(width),
-      tail: tail.repeat(width),
-      close,
-      release: trackInsertion(d, close, false),
-    }
+// Reject ordinary text before resolving DOM ranges and looking up the block.
+export function pairKey(key: string | null) {
+  return (
+    !!key &&
+    key.length === 1 &&
+    ((s.prefs.pairBrackets && (brackets.has(key) || closers.has(key))) ||
+      (s.prefs.pairMarkdown && (key === '*' || key === '`')))
+  )
+}
+
+type Pair = { left: Insertion; right: Insertion; tail: string; release: () => void }
+
+// Only the auto-generated delimiters enclosing the caret need to survive a
+// nested insertion. Track both edges so replacing one by hand ends the pair.
+export class AutoPairs {
+  private active = new Set<Pair>()
+
+  clear() {
+    for (const pair of this.active) pair.release()
   }
-  if (pair) {
-    const { close, open, tail, release } = pair
-    if (close.invalid || text.slice(close.from, close.to) !== tail) {
-      release()
-      pair = undefined
-    } else if (at === close.from) {
-      const empty = text.slice(at - open.length, at) === open
-      if (empty && e.inputType === 'deleteContentBackward') {
-        e.preventDefault()
+
+  input(
+    d: Doc,
+    at: number,
+    key: string | null,
+    literal: boolean,
+    commit: (op: Edit) => number,
+    skip: (at: number) => void,
+  ) {
+    const text = d.text
+    const generate = (open: string, tail: string, width = 1) => {
+      // List exit and editing past a block can insert a paragraph separator.
+      const caret = commit({ from: at, to: at, text: open + tail, caret: at + 1 })
+      const left = { from: caret - width, to: caret }
+      const right = { from: caret, to: caret + width }
+      const releaseLeft = trackInsertion(d, left, false)
+      const releaseRight = trackInsertion(d, right, false)
+      const pair = {
+        left,
+        right,
+        tail: tail.repeat(width),
+        release: () => {
+          releaseLeft()
+          releaseRight()
+          this.active.delete(pair)
+        },
+      }
+      this.active.add(pair)
+      return true
+    }
+    let beforeEmphasis = false
+    for (const pair of this.active) {
+      const { left, right, tail, release } = pair
+      if (left.invalid || right.invalid || text.slice(right.from, right.to) !== tail) {
         release()
-        commit({ from: at - open.length, to: close.to, text: '', undoCaret: at })
-        return
+        continue
+      }
+      if (at !== right.from) continue
+      beforeEmphasis = tail[0] === '*'
+      const empty = left.to === at
+      if (empty && key === null) {
+        release()
+        commit({ from: left.from, to: right.to, text: '', undoCaret: at })
+        return true
       }
       if (key === tail[0]) {
-        if (empty && key === '*' && open === '*') return generate('*', '*', 2)
-        e.preventDefault()
-        begin(at + 1)
-        if (++close.from < close.to) return { ...pair, tail: tail.slice(1) }
-        release()
-        return
+        if (empty && key === '*' && tail === '*') {
+          release()
+          return generate('*', '*', 2)
+        }
+        if (++right.from < right.to) pair.tail = tail.slice(1)
+        else release()
+        skip(at + 1)
+        return true
       }
     }
+    if (!key || literal) return false
+    const next = text[at]
+    if (next && !beforeEmphasis && !closers.has(next) && !/[\s，。！？、；：…,.!?;:]/.test(next)) return false
+    let start = at
+    while (text[start - 1] === '\\') start--
+    if ((at - start) % 2) return false
+    const tail = brackets.get(key)
+    // Leave an unfinished list marker and opening code fence alone.
+    if (
+      !tail &&
+      ((key !== '*' && key !== '`') ||
+        text[at - 1] === key ||
+        !text.slice(text.lastIndexOf('\n', at - 1) + 1, at).trim())
+    )
+      return false
+    for (const pair of this.active) {
+      if (at < pair.left.to || at > pair.right.from) pair.release()
+    }
+    return generate(key, tail ?? key)
   }
-  if (!key || literal || text[at - 1] === '\\' || (text[at] && !/[\s)\]}，。！？、]/.test(text[at])))
-    return pair
-  const tail = s.prefs.pairBrackets && brackets.get(key)
-  if (tail) return generate(key, tail)
-  // Leave an unfinished list marker and opening code fence alone.
-  if (
-    s.prefs.pairMarkdown &&
-    (key === '*' || key === '\x60') &&
-    text.slice(text.lastIndexOf('\n', at - 1) + 1, at).trim() &&
-    text[at - 1] !== key
-  )
-    return generate(key, key)
-  return pair
 }

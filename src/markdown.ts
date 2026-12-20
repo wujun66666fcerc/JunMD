@@ -547,6 +547,8 @@ export type Block = {
   from: number
   to: number
   html: string
+  hasOffsets?: boolean
+  hasDiagram?: boolean
   listGap?: 'separator' | 'suffix' | 'rows' | 'tail'
   // Relative offset of a required, non-editable LF. An inserted display
   // block can occupy this row.
@@ -692,6 +694,8 @@ export function parse(
       from,
       to,
       html,
+      hasOffsets: html.includes(' data-start="'),
+      hasDiagram: html.includes('<div class="diagram">'),
       listGap,
       listParagraphs,
       code,
@@ -947,12 +951,15 @@ export function liveParser(id: string, live = true) {
       ...b,
       from: b.from + amount,
       to: b.to + amount,
-      html: b.html.includes('data-start=')
-        ? b.html.replace(
-            /(data-(?:start|end|limit)=")(\d+)"/g,
-            (_, name, n) => name + (Number(n) + amount) + '"',
-          )
-        : b.html,
+      // Offset attributes occur only in tags. Code and prose can contain
+      // identical strings and must survive an edit in an earlier block.
+      html:
+        b.hasOffsets && amount
+          ? b.html.replace(
+              /( data-(?:start|end|limit)=")(\d+)"(?=[^<>]*>)/g,
+              (_, name, n) => name + (Number(n) + amount) + '"',
+            )
+          : b.html,
     })
     const out = cache.slice()
     out[index] = shift(result[0], start)

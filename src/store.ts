@@ -432,7 +432,7 @@ const ongoing = new Map<string, Promise<boolean>>()
 const renames = new Map<string, Promise<void>>()
 export type Insertion = { from: number; to: number; invalid?: boolean; cell?: boolean }
 const insertions = new WeakMap<Doc, Set<Insertion>>()
-// Pending paste/drop belongs to its document. Pairing anchors are tracked
+// Pending paste, drop or image download belongs to its document. Pairing anchors are tracked
 // for offset updates too, but should never block a close or navigation.
 const pendingInsertions = new Map<Insertion, Doc>()
 export function inserting(d: Doc) {
@@ -441,7 +441,7 @@ export function inserting(d: Doc) {
 }
 function waitForInsertion(p: Pane) {
   if (!inserting(docs[p.doc])) return false
-  toast('正在粘贴或拖入，请完成后再切换或关闭')
+  toast('正在插入内容或保存图片，请稍后再切换或关闭')
   return true
 }
 export function trackInsertion(d: Doc, target: Insertion, pending = true) {
@@ -539,7 +539,10 @@ export function edit(d: Doc, text: string, op: Change) {
     const delta = text.length - d.text.length
     for (const target of waiting ?? []) {
       if (target === op.insertion) continue
-      if (op.insertion && target.from === a && target.to === b) target.from = target.to = b + delta
+      // Queued pastes at the same selection follow each other. A generated
+      // delimiter replaced by that paste loses its identity instead.
+      if (op.insertion && target.from === a && target.to === b && pendingInsertions.has(target))
+        target.from = target.to = b + delta
       else if (target.to <= a) continue
       else if (target.from >= b) {
         target.from += delta
@@ -548,10 +551,10 @@ export function edit(d: Doc, text: string, op: Change) {
     }
     if (history && d.endings) {
       const count = (s: string) => s.split('\n').length - 1
-      const first = count(d.text.slice(0, a)),
-        removed = count(d.text.slice(a, b)),
+      const removed = count(d.text.slice(a, b)),
         added = count(text.slice(a, b + delta))
       if (removed !== added) {
+        const first = count(d.text.slice(0, a))
         const kept = d.endings.slice(0, first + Math.min(removed, added))
         while (kept.length < first + added) kept.push(d.eol)
         d.endings = kept.concat(d.endings.slice(first + removed))
@@ -1144,7 +1147,7 @@ export async function installUpdate() {
   ui.updating = 'download'
   emit()
   try {
-    if (pendingInsertions.size) throw Error('请等待粘贴或拖入完成后再更新')
+    if (pendingInsertions.size) throw Error('正在插入内容或保存图片，请稍后再更新')
     await host('prepareUpdate', { version })
     if (attempt !== updateAttempt) return
     ui.updating = 'save'
@@ -1172,7 +1175,7 @@ export async function installUpdate() {
 }
 async function shutdown() {
   if (closing || ui.updating) return
-  if (pendingInsertions.size) return toast('正在粘贴或拖入，请完成后再关闭')
+  if (pendingInsertions.size) return toast('正在插入内容或保存图片，请稍后再关闭')
   closing = true
   try {
     actions[active().id]?.commitTags()

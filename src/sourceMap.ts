@@ -219,3 +219,25 @@ export function pictureSpan(el: HTMLElement, text: string) {
   const source = text.slice(index, end)
   if (source.startsWith('![')) return { index, 0: source }
 }
+
+// Return the source range to replace, never the first occurrence of the URL.
+// Other pictures may use the same reference definition.
+export function pictureDestination(source: string, src: string, wiki: boolean) {
+  if (wiki && source.startsWith(src, 3)) return { from: 3, to: 3 + src.length }
+  let depth = 1
+  for (let i = 2; i < source.length; i++) {
+    if (source[i] === '\\') {
+      i++
+      continue
+    }
+    if (source[i] === '[') depth++
+    if (source[i] !== ']' || --depth) continue
+    const rest = source.slice(i + 1)
+    if (!rest || rest.startsWith('[')) return { from: i + 1, to: source.length, reference: true }
+    const prefix = rest.match(/^\(\s*<?/)
+    if (!prefix) return
+    const from = i + 1 + prefix[0].length
+    if (source.startsWith(src, from)) return { from, to: from + src.length }
+    return
+  }
+}

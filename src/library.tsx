@@ -616,7 +616,7 @@ export function DeleteDialog() {
           await host('delete', { ...pic, all: all() })
           continue
         }
-        if (inserting(docs[id])) throw Error('请等待粘贴或拖入完成后再删除')
+        if (inserting(docs[id])) throw Error('正在插入内容或保存图片，请稍后再删除')
         if (dirty(docs[id]) || docs[id]?.busy) throw Error('请先保存尚未写入的内容')
         await host('delete', { path, hash: hashes[id] })
         gone.push(id)

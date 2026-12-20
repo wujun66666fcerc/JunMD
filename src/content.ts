@@ -22,15 +22,16 @@ export const light = (path: string, doc = '', markup = '') => {
   ui.lightbox = { path, doc, markup }
   emit()
 }
+// The host expects base64. Browsers also supply percent-encoded SVG, e.g.
+// when pasting a web illustration or copying a rendered diagram.
+function embeddedImage(src: string) {
+  const header = src.match(/^data:(image\/[^;,]+)(?:;[^,]*)?,/i)
+  if (!header || /;base64,$/i.test(header[0])) return src
+  return readFile(new Blob([decodeURIComponent(src.slice(header[0].length))], { type: header[1] }))
+}
 export async function copyImage(path: string, doc: string, markup: string, quiet = false) {
-  // The host expects embedded images in base64, including rendered Mermaid SVGs.
-  if (/^data:image\/[^,]+,/i.test(path) && !/^data:[^,]+;base64,/i.test(path)) {
-    const comma = path.indexOf(',')
-    const type = path.slice(5, comma).split(';')[0]
-    path = await readFile(new Blob([decodeURIComponent(path.slice(comma + 1))], { type }))
-  }
   await host('copy', {
-    images: [path],
+    images: [await embeddedImage(path)],
     html: '<img src="junmd-image-0-src" alt="图片">',
     doc,
     markup,
@@ -122,7 +123,7 @@ export async function importImage(src: string, id: string, reuse = false) {
   }
   const asset = await host<Asset & { reused?: boolean }>('image', {
     path: m.path ? folder(id) : '',
-    src,
+    src: await embeddedImage(src),
     reuse,
     screenshots: s.screenshots,
     known: [...known],
@@ -329,6 +330,11 @@ export async function transfer(root: HTMLElement, kind = 'both', doc = '', marku
     .querySelectorAll<HTMLElement>('[data-formula]')
     .forEach((n) => (n.textContent = n.dataset.formula || ''))
   root.querySelectorAll('svg').forEach((n) => n.remove())
+  for (const a of root.querySelectorAll('a')) {
+    const href = (a.dataset.href ?? a.getAttribute('href') ?? '').trim()
+    if (/^(https?:\/\/|mailto:)/i.test(href)) a.setAttribute('href', href)
+    else a.removeAttribute('href')
+  }
   const imgs: string[] = []
   for (const img of root.querySelectorAll('img')) {
     const photo = img.closest<HTMLElement>('.photo')
@@ -340,7 +346,7 @@ export async function transfer(root: HTMLElement, kind = 'both', doc = '', marku
     const clean = document.createElement('img')
     clean.setAttribute('data-picture', 'junmd-image-' + imgs.length + '-src')
     clean.alt = '图片 ' + (imgs.length + 1)
-    imgs.push(src)
+    imgs.push(/^data:/i.test(src) ? await embeddedImage(src) : src)
     ;(photo || img).replaceWith(clean)
   }
   root.querySelectorAll('*').forEach((el) => {
@@ -349,7 +355,7 @@ export async function transfer(root: HTMLElement, kind = 'both', doc = '', marku
         el.removeAttribute(attr.name)
   })
   if (kind === 'images') root.replaceChildren(...root.querySelectorAll('img'))
-  const html = root.innerHTML.replaceAll('data-picture=', 'src=')
+  const html = root.innerHTML.replaceAll('<img data-picture=', '<img src=')
   // Keep real image positions separate from literal “〔图 1〕” in the selection.
   const separator = imgs.length ? crypto.randomUUID() : ''
   root.querySelectorAll('img').forEach((img) => img.replaceWith(separator))

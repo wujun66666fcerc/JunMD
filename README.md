@@ -8,7 +8,7 @@
 | --- | --- |
 | **图文混合粘贴** | 把网页图文贴进笔记，或把配图和前后几段话一起复制到聊天框。 |
 | **拖拽式管理** | 多选文件拖入分类，拖到行间调整顺序。库内归类不移动磁盘原件。 |
-| **原位编辑** | 双击正在读的段落直接续写，拖动图片和公式换位置，拖角标调整大小。 |
+| **原位编辑** | 双击段落直接续写，可开启中英文括号自动补全。拖动图片和公式换位置，拖角标调整大小。 |
 | **分栏与批注** | 一边核对资料一边写作，在页边记下心得。需要分享时导出 PDF、Word 或单文件 HTML。 |
 
 ![双击补写湖畔手记，再把拍摄清单和日出时间表分别放进右侧的上下两栏](docs/screenshots/demo.gif)
@@ -35,7 +35,7 @@
 
 ## 安装与上手
 
-1. 下载 [JunMD 1.8.5 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.5/JunMD-Setup-1.8.5-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.5/JunMD-Setup-1.8.5-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
+1. 下载 [JunMD 1.8.6 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.6/JunMD-Setup-1.8.6-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.6/JunMD-Setup-1.8.6-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
 2. 运行安装包，选择「快速安装」或指定目录。运行需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。缺少合适的 WebView2 时，安装向导会联网补装。
 3. 按 `Ctrl+O` 打开本地文档，或按 `Ctrl+N` 新建。双击正文开始写作，再双击回到阅读并保存。首次启动的交互引导可以用示例文档练习这些操作。
 
@@ -83,7 +83,7 @@
 
 ## 从源码运行
 
-在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.8.5) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
+在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.8.6) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell
 npm.cmd ci --cache .build/npm --no-audit --no-fund

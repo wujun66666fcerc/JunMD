@@ -355,7 +355,7 @@ export function GeneralSettings() {
       <div className="writingPreference">
         <div>
           <strong>自动配对</strong>
-          <small>在正文中输入，空对按退格可一起删除。</small>
+          <small>支持中英文括号。空对按退格一起删除。</small>
         </div>
         <div>
           <label>

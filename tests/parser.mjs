@@ -34,6 +34,11 @@ for (const live of [false, true]) {
     ['1. 项目\n\n# 标题', '1. 项目\n\n   # 标题'],
     ['- 项目\n\n段落', '- 项目\n\n 段落'],
     ['1. 项目\n\n段落', '1. 项目\n\n  段落'],
+    ...[
+      '示例 data-start="42" data-end="50"',
+      '~~~text\ndata-start="42"\n~~~',
+      '![图](a.png) data-end="50"',
+    ].map((literal) => ['前\n\n' + literal, '前面\n\n' + literal]),
   ]) {
     const render = liveParser('edge', live)
     render(before)

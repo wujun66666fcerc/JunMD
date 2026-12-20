@@ -1,0 +1,659 @@
+import {
+  Bold,
+  Italic,
+  Strikethrough,
+  Code2,
+  Check,
+  Highlighter,
+  PenLine,
+  MessageSquarePlus,
+  StickyNote,
+  Trash2,
+  X,
+} from 'lucide-react'
+import React, { useRef, useState, useEffect } from 'react'
+import { Btn, trackPointer, usePopupPosition } from './common'
+import { firstMatch, matchOffsets } from './search'
+import { TagEditor, type TagEntry, TagList } from './tags'
+import { cleanText, textIndex, textNodes } from './content'
+import { anchor, locate, Mark, Pane, uid } from './model'
+import { actions, ask, change, emit, managed, meta, mode, push, toast, ui } from './store'
+
+const colors = ['#ffcf46', '#66cd9a', '#66b6ff', '#f899b2', '#b7a0ff']
+const attachHint = '请重新选择文字或图片，点击「关联到此处」。按 Esc 取消'
+function Pens({ current, choose }: { current?: Mark['kind']; choose: (kind: Mark['kind']) => void }) {
+  return (
+    <>
+      <Btn label="荧光笔" on={current && current === 'highlight'} onClick={() => choose('highlight')}>
+        <Highlighter />
+      </Btn>
+      <Btn label="记号笔" on={current && current === 'pen'} onClick={() => choose('pen')}>
+        <PenLine />
+      </Btn>
+    </>
+  )
+}
+const minHeight = 64
+const maxHeight = () => Math.max(minHeight, Math.min(360, Math.floor(innerHeight * 0.55), innerHeight - 200))
+function MemoField({ note, onChange }: { note: Mark; onChange: () => void }) {
+  const [limit, setLimit] = useState(maxHeight)
+  const [height, setHeight] = useState(96)
+  const size = Math.min(limit, height)
+  useEffect(() => {
+    const resize = () => setLimit(maxHeight())
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
+  function adjust(value: number) {
+    const next = Math.round(Math.min(maxHeight(), Math.max(minHeight, value)))
+    setHeight(next)
+    return next
+  }
+  return (
+    <>
+      <textarea
+        autoFocus
+        placeholder="写下你的心得…"
+        aria-label="心得"
+        style={{ height: size }}
+        defaultValue={note.memo}
+        onChange={(e) => {
+          note.memo = e.target.value
+          onChange()
+        }}
+      />
+      <div
+        className="memoGrip"
+        role="separator"
+        tabIndex={0}
+        aria-label="调整心得输入框高度"
+        aria-valuemin={minHeight}
+        aria-valuemax={limit}
+        aria-valuenow={size}
+        aria-valuetext={size + ' 像素'}
+        data-tip="上下拖动调整高度 · 双击恢复"
+        onDoubleClick={() => setHeight(96)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp') adjust(size - 20)
+          else if (e.key === 'ArrowDown') adjust(size + 20)
+          else if (e.key === 'Home') adjust(minHeight)
+          else if (e.key === 'End') adjust(limit)
+          else return
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || !e.isPrimary) return
+          let y = e.clientY,
+            current = size
+          const move = (_: number, next: number) => {
+            current = adjust(current + next - y)
+            y = next
+          }
+          trackPointer(e, move, (release) => {
+            if (release) move(release.clientX, release.clientY)
+            else setHeight(height)
+          })
+        }}
+      />
+    </>
+  )
+}
+type Point = { x: number; y: number }
+function NotePopup({ origin, ...props }: React.HTMLAttributes<HTMLDivElement> & { origin: Point }) {
+  const popup = useRef<HTMLDivElement>(null)
+  usePopupPosition(popup, () => origin)
+  return <div ref={popup} {...props} />
+}
+type Selection = Point & {
+  at: number
+  quote: string
+  images?: HTMLElement[]
+  imagesOnly?: boolean
+}
+type Picture = NonNullable<Mark['pictures']>[number]
+const alt = (img: HTMLElement) => img.querySelector('img')?.alt ?? ''
+function bySource(photos: HTMLElement[]) {
+  const groups = new Map<string, HTMLElement[]>()
+  for (const img of photos) {
+    const src = img.dataset.src!
+    const group = groups.get(src)
+    if (group) group.push(img)
+    else groups.set(src, [img])
+  }
+  return groups
+}
+function imageContext(index: ReturnType<typeof textIndex>, img: HTMLElement) {
+  const at = index.offset(img, 0),
+    plain = index.plain
+  return {
+    src: img.dataset.src!,
+    before: plain.slice(Math.max(0, at - 40), at),
+    after: plain.slice(at, at + 40),
+  }
+}
+function matchingImages(index: ReturnType<typeof textIndex>, group: HTMLElement[], ref: Picture) {
+  let matches = ref.alt === undefined ? group : group.filter((img) => alt(img) === ref.alt)
+  if (matches.length > 1 || ref.copies) {
+    matches = matches.filter((img) => {
+      const now = imageContext(index, img)
+      return now.before === ref.before && now.after === ref.after
+    })
+  }
+  return matches
+}
+function resolveImage(
+  index: ReturnType<typeof textIndex>,
+  groups: ReturnType<typeof bySource>,
+  ref: Picture,
+) {
+  const matches = matchingImages(index, groups.get(ref.src) ?? [], ref)
+  if (matches.length === (ref.copies ?? 1)) return matches[ref.index ?? 0]
+}
+function imageAnchor(
+  index: ReturnType<typeof textIndex>,
+  groups: ReturnType<typeof bySource>,
+  img: HTMLElement,
+): Picture {
+  const ref: Picture = imageContext(index, img)
+  const group = groups.get(ref.src) ?? []
+  if (group.length > 1) {
+    ref.alt = alt(img)
+    if (group.some((other) => other !== img && alt(other) === ref.alt)) {
+      // Require the original context even if a later edit leaves only one
+      // copy. Adjacent copies also share that context, so check the count.
+      const peers = matchingImages(index, group, ref)
+      ref.copies = peers.length
+      ref.index = peers.indexOf(img)
+    }
+  }
+  return ref
+}
+const point = (rect: DOMRect, w = 334, h = 280) => ({
+  x: Math.min(innerWidth - w - 12, Math.max(12, rect.left)),
+  y: Math.max(8, rect.bottom + h > innerHeight ? rect.top - h - 6 : rect.bottom + 6),
+})
+export function annotate(root: HTMLElement, notes: Mark[], word?: string, exact = false) {
+  root.querySelectorAll('mark').forEach((n) => n.replaceWith(...n.childNodes))
+  root.normalize()
+  const photos = [...root.querySelectorAll<HTMLElement>('.photo')]
+  for (const img of photos) {
+    delete img.dataset.note
+    delete img.dataset.pen
+    img.style.removeProperty('--ink')
+  }
+  if (!notes.length && !word) return
+  const nodes = textNodes(root),
+    index = textIndex(root, nodes),
+    plain = index.plain
+  const sections: { from: number; to: number; n?: Mark; match?: boolean }[] = []
+  const groups = bySource(photos)
+  for (const n of notes) {
+    let found = false
+    for (const ref of n.pictures || []) {
+      const img = resolveImage(index, groups, ref)
+      if (!img) continue
+      found = true
+      img.dataset.note = n.id
+      img.dataset.pen = n.kind
+      img.style.setProperty('--ink', n.color)
+    }
+    if (n.imagesOnly) {
+      n.at = found ? 0 : -1
+      continue
+    }
+    const at = locate(n, plain)
+    if (at < 0) {
+      n.at = -1
+      continue
+    }
+    anchor(n, plain, at)
+    sections.push({ from: at, to: at + n.quote.length, n })
+  }
+  if (word)
+    for (const at of matchOffsets(plain, word, exact))
+      sections.push({ from: at, to: at + word.length, match: true })
+  // Walk source-ordered boundaries once. A document with thousands of
+  // matches should not scan the full hit list again for every text node.
+  const spans = sections
+    .filter((s) => s.to > s.from)
+    .map((s, order) => ({ ...s, order }))
+    .sort((a, b) => a.from - b.from)
+  let next = 0,
+    offset = 0
+  let active: typeof spans = []
+  for (const node of nodes) {
+    const end = offset + node.length
+    let fragment: DocumentFragment | undefined
+    for (let at = offset; at < end;) {
+      if (active.length) active = active.filter((s) => s.to > at)
+      while (next < spans.length && spans[next].from <= at) {
+        active.push(spans[next++])
+        if (active.length > 1) active.sort((a, b) => a.order - b.order)
+      }
+      let until = Math.min(end, spans[next]?.from ?? end)
+      for (const s of active) until = Math.min(until, s.to)
+      if (!active.length && until === end && !fragment) break
+      fragment ??= document.createDocumentFragment()
+      let part: Node = document.createTextNode(node.data.slice(at - offset, until - offset))
+      for (const seg of active) {
+        const tag = document.createElement('mark')
+        if (seg.n) {
+          tag.dataset.note = seg.n.id
+          tag.className = seg.n.kind
+          if (root.isContentEditable || node.parentElement?.closest('a'))
+            tag.dataset.tip = 'Alt + 单击查看或写心得'
+          tag.style.setProperty('--ink', seg.n.color)
+        } else tag.className = 'match'
+        tag.append(part)
+        part = tag
+      }
+      fragment.append(part)
+      at = until
+    }
+    if (fragment) node.replaceWith(fragment)
+    offset = end
+  }
+}
+export function useNotes(
+  p: Pane,
+  root: React.RefObject<HTMLDivElement | null>,
+  finishBlock: () => void,
+  format?: (mark: string) => void,
+) {
+  const m = meta(p.doc),
+    [color, setColor] = useState(colors[0]),
+    [sel, setSel] = useState<Selection | null>(null)
+  const [bubble, setBubble] = useState<(Point & { note: Mark; draft?: boolean }) | null>(null)
+  const attach = useRef<Mark | null>(null)
+  const cancelAttach = React.useCallback(() => {
+    if (!attach.current) return
+    attach.current = null
+    if (ui.toast === attachHint) toast('')
+  }, [])
+  const entry = useRef<TagEntry>(null)
+  function commitTags() {
+    entry.current?.commit()
+  }
+  function dismiss() {
+    commitTags()
+    setBubble(null)
+    setSel(null)
+  }
+  const show = React.useCallback(
+    (n: Mark, el?: Element) => {
+      if (!n) return
+      cancelAttach()
+      setSel(null)
+      const pos = el
+        ? point(el.getBoundingClientRect())
+        : { x: innerWidth / 2 - 150, y: innerHeight / 2 - 125 }
+      setBubble({ ...pos, note: n })
+    },
+    [cancelAttach],
+  )
+  function picture(img: HTMLElement) {
+    if (!root.current) return
+    const existing = m.notes.find((n) => n.id === img.dataset.note)
+    if (existing && !attach.current) return show(existing, img)
+    setSel({
+      ...point(img.getBoundingClientRect(), 350, 56),
+      at: 0,
+      quote: '图片 · ' + (img.querySelector('img')?.alt || '插图'),
+      imagesOnly: true,
+      images: [img],
+    })
+  }
+  function select() {
+    if (p.mode === 'raw' || !root.current) return
+    const writer = root.current.closest('.sheets')?.querySelector<HTMLTextAreaElement>('textarea:focus')
+    if (writer && writer.selectionStart !== writer.selectionEnd) {
+      const quote = writer.value.slice(writer.selectionStart, writer.selectionEnd)
+      const mirror = writer.parentElement!.querySelector<HTMLElement>('.mirror')!
+      const spans = [...mirror.querySelectorAll<HTMLElement>('[data-from]')]
+      const index = spans.findLastIndex((el) => Number(el.dataset.from) <= writer.selectionStart)
+      const rendered = root.current.children[index] as HTMLElement
+      if (!rendered || !quote.trim()) return
+      const text = cleanText(rendered)
+      const local = writer.selectionStart - Number(spans[index].dataset.from)
+      const start =
+        text.indexOf(quote) === text.lastIndexOf(quote) ? text.indexOf(quote) : text.lastIndexOf(quote, local)
+      if (start < 0) return
+      const at = textIndex(root.current).offset(rendered, 0) + start
+      const range = document.createRange()
+      range.setStart(spans[index].firstChild!, local)
+      range.collapse(true)
+      setSel({ ...point(range.getBoundingClientRect(), 350, 56), at, quote })
+      return
+    }
+    const sel = window.getSelection()
+    if (!sel?.rangeCount || sel.isCollapsed) return
+    const r = sel.getRangeAt(0)
+    if (!root.current.contains(r.commonAncestorContainer)) return
+    const index = textIndex(root.current)
+    const at = index.offset(r.startContainer, r.startOffset)
+    const quote = index.plain.slice(at, index.offset(r.endContainer, r.endOffset))
+    const photos = [...root.current.querySelectorAll<HTMLElement>('.photo')]
+    const selected = photos.filter((img) => r.intersectsNode(img))
+    if (!quote.trim() && !selected.length) return
+    setSel({
+      ...point(r.getBoundingClientRect(), format ? 520 : 350, 56),
+      at,
+      quote: quote.trim() ? quote : '图片 · ' + selected.length + ' 张',
+      images: selected,
+      imagesOnly: !quote.trim(),
+    })
+  }
+  function mark(kind: Mark['kind'], write = false) {
+    if (!sel || !root.current) return
+    const n: Mark = attach.current || {
+      id: uid(),
+      memo: '',
+      tags: [],
+      kind,
+      color,
+      quote: '',
+      before: '',
+      after: '',
+      at: 0,
+    }
+    n.quote = sel.quote
+    if (attach.current && n.margin) n.margin = { height: n.margin.height }
+    const index = textIndex(root.current)
+    const images = sel.images ?? []
+    const groups = bySource(images.length ? [...root.current.querySelectorAll<HTMLElement>('.photo')] : [])
+    n.pictures = images.map((img) => imageAnchor(index, groups, img))
+    n.imagesOnly = sel.imagesOnly
+    anchor(n, index.plain, sel.at)
+    if (write) {
+      const existing = m.notes.findLast((item) => {
+        if (!!item.imagesOnly !== !!n.imagesOnly) return false
+        // A single click and a range can describe the same image with different captions.
+        if (!n.imagesOnly && (item.at !== n.at || item.quote !== n.quote)) return false
+        const refs = item.pictures ?? []
+        return (
+          refs.length === images.length &&
+          refs.every((ref, i) => resolveImage(index, groups, ref) === images[i])
+        )
+      })
+      setBubble({ note: existing ?? n, x: sel.x, y: sel.y, draft: !existing })
+    } else if (attach.current) setBubble({ note: n, x: sel.x, y: sel.y })
+    else m.notes.push(n)
+    cancelAttach()
+    setSel(null)
+    window.getSelection()?.removeAllRanges()
+    finishBlock()
+    if (!write) change()
+  }
+  const n = bubble?.note
+  // A new selection previews the pen locally until the first text or tag.
+  function updateNote() {
+    if (bubble?.draft) {
+      const { note } = bubble
+      if (!note.memo.trim() && !note.tags.length) return setBubble({ ...bubble })
+      m.notes.push(note)
+      setBubble({ ...bubble, draft: false })
+    }
+    change()
+  }
+  useEffect(() => {
+    if (!n || !root.current) return
+    const focus = new Set<Element>()
+    for (const tag of root.current.querySelectorAll('[data-note]')) {
+      if (tag.getAttribute('data-note') !== n.id) continue
+      const line = tag.closest('p,li,tr,pre,h1,h2,h3,h4,h5,h6,blockquote,section')
+      if (line) focus.add(line)
+    }
+    focus.forEach((el) => el.classList.add('noteFocus'))
+    return () => focus.forEach((el) => el.classList.remove('noteFocus'))
+  }, [n, n?.kind, n?.color, p.mode, root])
+  const colorsBar = (value: string, set: (x: string) => void) =>
+    colors.map((c, i) => (
+      <button
+        key={c}
+        aria-label={['金黄', '薄荷', '天蓝', '蔷薇', '浅紫'][i]}
+        aria-pressed={c === value}
+        className={'swatch ' + (c === value ? 'selected' : '')}
+        style={{ background: c }}
+        onClick={() => set(c)}
+      />
+    ))
+  const overlay = (
+    <>
+      {sel && (
+        <NotePopup className="pop annotator" origin={sel} onMouseDown={(e) => e.preventDefault()}>
+          {attach.current ? (
+            <>
+              <button className="primary" onClick={() => attach.current && mark(attach.current.kind)}>
+                关联到此处
+              </button>
+              <button
+                onClick={() => {
+                  cancelAttach()
+                  dismiss()
+                }}
+              >
+                取消关联
+              </button>
+            </>
+          ) : (
+            <>
+              {format && !sel.imagesOnly && (
+                <>
+                  <span className="noteFormat">
+                    <Btn label="加粗" onClick={() => format('**')}>
+                      <Bold />
+                    </Btn>
+                    <Btn label="斜体" onClick={() => format('*')}>
+                      <Italic />
+                    </Btn>
+                    <Btn label="删除线" onClick={() => format('~~')}>
+                      <Strikethrough />
+                    </Btn>
+                    <Btn label="行内代码" onClick={() => format(String.fromCharCode(96))}>
+                      <Code2 />
+                    </Btn>
+                  </span>
+                  <i />
+                </>
+              )}
+              <span>
+                <Pens choose={mark} />
+                <button className="writeMemo" onClick={() => mark('highlight', true)}>
+                  <MessageSquarePlus aria-hidden />
+                  写心得
+                </button>
+              </span>
+              <i />
+              <span>{colorsBar(color, setColor)}</span>
+            </>
+          )}
+        </NotePopup>
+      )}
+      {bubble && n && (
+        <NotePopup
+          className="pop bubble"
+          origin={bubble}
+          key={n.id}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Escape' || (e.ctrlKey && e.key === 'Enter')) {
+              e.preventDefault()
+              e.stopPropagation()
+              dismiss()
+            }
+          }}
+        >
+          <header onMouseDown={(e) => e.preventDefault()}>
+            <Pens
+              current={n.kind}
+              choose={(kind) => {
+                if (n.kind === kind) return
+                n.kind = kind
+                updateNote()
+              }}
+            />
+            <i />
+            {colorsBar(n.color, (c) => {
+              if (n.color === c) return
+              n.color = c
+              updateNote()
+            })}
+            <Btn label="完成" cls="primary" data-tip="完成 · Ctrl+Enter" onClick={dismiss}>
+              <Check />
+            </Btn>
+          </header>
+          <MemoField note={n} onChange={updateNote} />
+          <TagEditor
+            ref={entry}
+            label="笔记标签"
+            value={n.tags}
+            search={(name) => {
+              if (!managed(p.doc)) return toast('请先将文档加入文档库')
+              dismiss()
+              ui.requestedTag = name
+              ui.search = true
+              emit()
+            }}
+            onChange={(next) => {
+              n.tags = next
+              updateNote()
+            }}
+          />
+          {!bubble.draft && (
+            <footer>
+              <button
+                onClick={async () => {
+                  if (
+                    await ask(
+                      '删除心得？',
+                      '将一并删除这处标记、心得和标签。文档原文不受影响。',
+                      undefined,
+                      ['删除', '取消'],
+                      true,
+                    )
+                  ) {
+                    m.notes = m.notes.filter((x) => x !== n)
+                    setBubble(null)
+                    change()
+                  }
+                }}
+              >
+                <Trash2 aria-hidden />
+                删除心得
+              </button>
+            </footer>
+          )}
+        </NotePopup>
+      )}
+    </>
+  )
+  const drawer = ui.notes && p.doc && (
+    <NoteList
+      notes={m.notes}
+      open={(n) => {
+        ui.notes = false
+        push(p)
+        mode(p, 'read')
+        emit()
+        if (n.at === -1) {
+          attach.current = n
+          toast(attachHint)
+        } else requestAnimationFrame(() => actions[p.id]?.jump({ note: n.id }))
+      }}
+    />
+  )
+  return {
+    visible: bubble?.draft ? [...m.notes, bubble.note] : m.notes,
+    dismiss,
+    commitTags,
+    show,
+    select,
+    picture,
+    overlay,
+    drawer,
+    cancelAttach,
+    closePopup: () => {
+      if (!attach.current && !sel && !bubble) return false
+      cancelAttach()
+      dismiss()
+      return true
+    },
+  }
+}
+
+function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => void }) {
+  const [query, setQuery] = useState('')
+  const [tag, setTag] = useState('')
+  const labels = [...new Set(notes.flatMap((n) => n.tags))]
+  const word = query.trim()
+  const visible = notes.filter(
+    (n) =>
+      (!tag || n.tags.includes(tag)) &&
+      (!word || firstMatch([n.quote, n.memo, ...n.tags].join('\n'), word) >= 0),
+  )
+  return (
+    <div className="pop notelist">
+      <header>
+        <strong>
+          私人笔记 · {visible.length}
+          {(tag || word) && ' / ' + notes.length}
+        </strong>
+        <Btn
+          label="关闭"
+          onClick={() => {
+            ui.notes = false
+            emit()
+          }}
+        >
+          <X />
+        </Btn>
+      </header>
+      {!!notes.length && (
+        <input
+          type="search"
+          placeholder="搜索摘录、心得或标签"
+          aria-label="搜索本篇笔记"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
+      {!!labels.length && (
+        <div className="tagRow noteFilters">
+          {['', ...labels].map((name) => (
+            <button
+              key={name}
+              title={name}
+              aria-pressed={name === tag}
+              onClick={() => setTag(name === tag ? '' : name)}
+            >
+              <span>{name || '全部'}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {!!notes.length && !visible.length && <p>没有匹配的笔记</p>}
+      {!notes.length && (
+        <div className="empty">
+          <StickyNote />
+          选中文字或单击图片即可标记
+        </div>
+      )}
+      {visible.map((n) => (
+        <button
+          key={n.id}
+          title={[n.quote, n.memo].filter(Boolean).join('\n')}
+          style={{ borderLeftColor: n.color }}
+          onClick={() => open(n)}
+        >
+          <b>
+            {n.at === -1 ? '需重新关联 · ' : ''}
+            {n.quote}
+          </b>
+          {n.memo && <span>{n.memo}</span>}
+          <TagList labels={n.tags} selected={tag} />
+        </button>
+      ))}
+    </div>
+  )
+}

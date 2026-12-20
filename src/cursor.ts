@@ -1,0 +1,188 @@
+export type Point = { node: Node; offset: number }
+export function elementOf(node: Node | null) {
+  return node instanceof Element ? node : node?.parentElement
+}
+export function runLength(run: HTMLElement) {
+  if (run.classList.contains('stop')) return 0
+  return run.dataset.codeLength !== undefined ? Number(run.dataset.codeLength) : run.textContent!.length
+}
+export function runOffset(node: Node, offset: number) {
+  const el = elementOf(node)
+  const section = el?.closest<HTMLElement>('section[data-from]')
+  if (!el || !section) return
+  const base = Number(section.dataset.from)
+  const run = el.closest<HTMLElement>('[data-run]')
+  if (run) {
+    const r = document.createRange()
+    r.selectNodeContents(run)
+    r.setEnd(node, offset)
+    let count = run.classList.contains('stop') ? 0 : r.toString().length
+    if (run.dataset.codeLength !== undefined) {
+      for (const anchor of run.querySelectorAll('.codeStop')) {
+        if (r.comparePoint(anchor.firstChild!, 1) > 0) break
+        count--
+      }
+    }
+    return base + Number(run.dataset.run) + count
+  }
+  // WebView ends a selection on either edge of a non-editable result.
+  // Its hidden source precedes BOTH edges in DOM order. Counting the
+  // preceding runs would therefore include even an unselected object.
+  if (node === el && el.matches('.result,.expression:not(.expose)')) {
+    const expression = el.closest('.expression')!
+    const notation = expression.firstElementChild as HTMLElement
+    const after = el === expression ? offset === el.childNodes.length : offset > 0
+    return base + Number(notation.dataset.run) + (after ? runLength(notation) : 0)
+  }
+  if (node === el && el.matches('.photo[data-start]')) {
+    return Number(el.getAttribute(offset ? 'data-end' : 'data-start'))
+  }
+  const scope = el.closest('td,th,p,h1,h2,h3,h4,h5,h6,li,pre,.mdLine,.mdBlock,section')
+  if (!scope) return
+  const range = document.createRange()
+  range.setStart(node, offset)
+  range.collapse(true)
+  let last: number | undefined
+  for (const v of scope.querySelectorAll<HTMLElement>('[data-run]')) {
+    if (v.classList.contains('pad') && !v.classList.contains('expose')) continue
+    const start = base + Number(v.dataset.run)
+    if (range.comparePoint(v, 0) > 0) return last ?? start
+    last = start + runLength(v)
+  }
+  return last
+}
+function leaf(el: HTMLElement, n: number): Point {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let text: Node | null
+  while ((text = walker.nextNode())) {
+    if (text.parentElement?.classList.contains('codeStop')) {
+      if (!n) return { node: text, offset: 0 }
+      continue
+    }
+    if (n <= text.textContent!.length) {
+      // A highlighter may put the first token of the next row in a new
+      // span. Only that token (or its blank-row stop) has a caret box.
+      if (n === text.textContent!.length && text.textContent!.endsWith('\n')) {
+        const next = walker.nextNode()
+        if (next) return { node: next, offset: 0 }
+      }
+      return { node: text, offset: n }
+    }
+    n -= text.textContent!.length
+  }
+  return { node: el, offset: el.childNodes.length }
+}
+export function pointAt(
+  section: HTMLElement,
+  at: number,
+  { moved, outside }: { moved?: boolean; outside?: boolean } = {},
+): Point {
+  const off = at - Number(section.dataset.from)
+  const spans = section.querySelectorAll<HTMLElement>('[data-run]')
+  let best: HTMLElement | undefined,
+    dist = Infinity,
+    index = 0
+  for (const span of spans) {
+    // The start of a nested item includes an invisible indent and marker.
+    // The previous formula's closing delimiter can be closer than the
+    // first editable character. A drop must not open that formula.
+    if (moved && span.matches('.mdBlock .expression > .notation')) continue
+    const start = Number(span.dataset.run)
+    const stop = span.classList.contains('stop')
+    const size = runLength(span)
+    const local = Math.max(0, Math.min(off - start, size))
+    // The end of a delimiter and the virtual line after it can represent
+    // the same source offset. Normal edits stay on the literal delimiter.
+    const penalty = stop
+      ? span.closest('.emptyFence')
+        ? 0
+        : span.parentElement?.classList.contains('afterBlock')
+          ? 0.3
+          : 0.1
+      : span.matches('.notation,.pad,.headingPrefix')
+        ? 0.2
+        : 0
+    const score = Math.abs(start + local - off) + penalty
+    if (score < dist) {
+      best = span
+      dist = score
+      index = local
+    }
+    if (!dist || start > off) break
+  }
+  // Removing text beside a projected block must not start editing the
+  // hidden notation. Keep the DOM caret outside the expression.
+  const object = outside && best?.closest('.mdBlock')
+  if (object && (index === 0 || index === runLength(best!)))
+    return { node: object, offset: index ? object.childNodes.length : 0 }
+  return best ? leaf(best, index) : { node: section, offset: 0 }
+}
+export function adjacentImage(node: Node, at: number, back: boolean) {
+  const scope = elementOf(node)?.closest('p,li,td,th,section')
+  return scope?.querySelector<HTMLElement>('.photo[data-' + (back ? 'end' : 'start') + '="' + at + '"]')
+}
+const edges = new WeakMap<HTMLElement, HTMLElement>()
+export function showImageEdge(root: HTMLElement, range?: Range) {
+  const old = edges.get(root)
+  const at = range?.collapsed ? runOffset(range.startContainer, range.startOffset) : undefined
+  const photo =
+    at === undefined
+      ? null
+      : (adjacentImage(range!.startContainer, at, true) ?? adjacentImage(range!.startContainer, at, false))
+  if (old !== photo) old?.classList.remove('edgeBefore', 'edgeAfter')
+  if (photo) {
+    edges.set(root, photo)
+    const after = Number(photo.dataset.end) === at
+    photo.classList.toggle('edgeAfter', after)
+    photo.classList.toggle('edgeBefore', !after)
+  }
+  if (!photo) edges.delete(root)
+  root.classList.toggle('atImage', !!photo)
+}
+const exposed = new WeakMap<HTMLElement, Element[]>()
+export function expose(root: HTMLElement, node: Node | null) {
+  const match = '.pad,strong,em,s,a,:not(pre)>code,.expression,h1,h2,h3,h4,h5,h6'
+  const active: Element[] = []
+  let el = elementOf(node)
+  while (el && el !== root && root.contains(el)) {
+    if (el.matches(match)) active.push(el)
+    el = el.parentElement
+  }
+  for (const old of exposed.get(root) ?? []) if (!active.includes(old)) old.classList.remove('expose')
+  active.forEach((el) => el.classList.add('expose'))
+  exposed.set(root, active)
+}
+export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll = true) {
+  expose(root, to.node)
+  root.focus({ preventScroll: true })
+  const sel = getSelection()!
+  sel.setBaseAndExtent(from.node, from.offset, to.node, to.offset)
+  showImageEdge(root, sel.getRangeAt(0))
+  if (!scroll) return
+  const end = sel.getRangeAt(0).cloneRange()
+  end.collapse(end.startContainer === to.node && end.startOffset === to.offset)
+  const rect = end.getBoundingClientRect()
+  const box = root.parentElement!.getBoundingClientRect()
+  if (rect.height) {
+    if (rect.top < box.top + 12 || rect.bottom > box.bottom - 15)
+      root.parentElement!.scrollTop += rect.top - box.top - box.height * 0.36
+    const wide = elementOf(to.node)?.closest('.wide')
+    if (wide) {
+      const bounds = wide.getBoundingClientRect()
+      if (rect.left < bounds.left || rect.right > bounds.right)
+        wide.scrollLeft += rect.left - bounds.left - bounds.width * 0.45
+    }
+  }
+}
+export function selected(root: HTMLElement) {
+  const sel = getSelection()
+  if (!sel?.rangeCount) return
+  const r = sel.getRangeAt(0)
+  return root.contains(r.commonAncestorContainer) ? r : undefined
+}
+export function cellAt(node: Node | null) {
+  return elementOf(node)?.closest<HTMLTableCellElement>('td,th')
+}
+export function cellIndex(cell: HTMLTableCellElement) {
+  return { row: (cell.parentElement as HTMLTableRowElement).rowIndex, col: cell.cellIndex }
+}

@@ -1,0 +1,386 @@
+import DOMPurify from 'dompurify'
+import Turndown from 'turndown'
+import { choose, copyText, host } from './bridge'
+import { parse } from './markdown'
+import { Asset, base, decode, image, key, markdown, Pane, relative, resolve, web, panes } from './model'
+import {
+  actions,
+  ask,
+  change,
+  emit,
+  folder,
+  meta,
+  open,
+  navigationRequest,
+  record,
+  s,
+  toast,
+  ui,
+} from './store'
+
+export const light = (path: string, doc = '', markup = '') => {
+  ui.lightbox = { path, doc, markup }
+  emit()
+}
+export async function copyImage(path: string, doc: string, markup: string, quiet = false) {
+  // The host expects embedded images in base64, including rendered Mermaid SVGs.
+  if (/^data:image\/[^,]+,/i.test(path) && !/^data:[^,]+;base64,/i.test(path)) {
+    const comma = path.indexOf(',')
+    const type = path.slice(5, comma).split(';')[0]
+    path = await readFile(new Blob([decodeURIComponent(path.slice(comma + 1))], { type }))
+  }
+  await host('copy', {
+    images: [path],
+    html: '<img src="junmd-image-0-src" alt="图片">',
+    doc,
+    markup,
+  })
+  if (!quiet) toast('已复制图片')
+}
+export async function lookup(src: string, id: string, wiki = false) {
+  let path = resolve(src, folder(id))
+  if (web(path) || (await host('exists', { path }))) return path
+  if (wiki) {
+    if (!image(path) && !markdown(path)) {
+      path += '.md'
+      if (await host('exists', { path })) return path
+    }
+    if (/[\\/]/.test(src)) return path
+    // A moved file can still have notes and history. Skip stale locations
+    // without changing the identity or metadata of any existing record.
+    const name = base(path)
+    const target = key(name)
+    for (const m of Object.values(s.records)) {
+      if (key(base(m.path)) !== target || key(m.path) === key(path)) continue
+      if (await host('exists', { path: m.path })) return m.path
+    }
+    return (await host('findFile', { path: folder(id), name })) || path
+  }
+  return path
+}
+export async function follow(src: string, p: Pane, wiki = false) {
+  if (web(src)) {
+    if (image(src)) light(src)
+    else if (!src.startsWith('data:')) await host('launch', { path: src })
+    return
+  }
+  const [file, ...hash] = src.split('#')
+  const heading = decode(hash.join('#'))
+  const current = navigationRequest(p)
+  if (!file) {
+    actions[p.id]?.jump({ heading, remember: true })
+    return
+  }
+  let path = wiki ? await lookup(file, p.doc, true) : resolve(file, folder(p.doc))
+  const exists = await host('exists', { path })
+  if (!current()) return
+  if (!exists) {
+    const choice = await ask('找不到链接目标', path, undefined, ['重新选择', '复制路径', '取消'])
+    if (!current()) return
+    if (choice === '复制路径') return copyText(path)
+    if (choice !== '重新选择') return
+    ;[path] = await choose(false, true, folder(p.doc))
+    if (!path || !current()) return
+  }
+  if (image(path)) light(path)
+  else if (markdown(path)) {
+    const dest = record(path).id
+    if (dest === p.doc) actions[p.id]?.jump({ heading, remember: true })
+    else await open(dest, p, heading ? { heading } : { offset: 0 })
+  } else await host('launch', { path })
+}
+export function source(path: string, id: string) {
+  return web(path)
+    ? path
+    : relative(path, meta(id).path ? folder(id) : '')
+        .replaceAll('%', '%25')
+        .replaceAll('#', '%23')
+}
+export function link(path: string, id: string) {
+  const src = source(path, id)
+  return (
+    (image(path) ? '!' : '') +
+    '[' +
+    (web(path) ? '图片' : base(path).replace(/[\[\]]/g, '')) +
+    '](<' +
+    src +
+    '>)'
+  )
+}
+export async function importImage(src: string, id: string, reuse = false) {
+  const m = meta(id)
+  const known = new Set(m.assets.map((a) => a.path))
+  if (reuse && m.path) {
+    const view = panes(s.layout).find((p) => p.doc === id)
+    if (view)
+      for (const img of document.querySelectorAll<HTMLElement>(
+        '[data-pane="' + view.id + '"] .paper .photo',
+      )) {
+        const path = img.dataset.path
+        if (path && !web(path) && known.size < 100) known.add(path)
+      }
+  }
+  const asset = await host<Asset & { reused?: boolean }>('image', {
+    path: m.path ? folder(id) : '',
+    src,
+    reuse,
+    screenshots: s.screenshots,
+    known: [...known],
+  })
+  if (asset.reused)
+    return m.assets.some((a) => key(a.path) === key(asset.path))
+      ? 'img/' + base(asset.path)
+      : source(asset.path, id)
+  m.assets.push(asset)
+  change()
+  return 'img/' + base(asset.path)
+}
+const readFile = (file: Blob) =>
+  new Promise<string>((ok, bad) => {
+    const r = new FileReader()
+    r.onload = () => ok(String(r.result))
+    r.onerror = bad
+    r.readAsDataURL(file)
+  })
+export async function paste(
+  dt: DataTransfer,
+  id: string,
+  trusted = true,
+  inCell = false,
+  rich = false,
+  label = '',
+) {
+  const html = dt.getData('text/html'),
+    plain = dt.getData('text/plain'),
+    uri =
+      dt
+        .getData('text/uri-list')
+        .split(/\r?\n/)
+        .find((x) => x && !x.startsWith('#')) || plain.trim().replace(/^"(.*)"$/, '$1'),
+    files = [...dt.files]
+  const own = trusted ? await host<{ paths: string[]; markup: string }>('pasteFiles', { doc: id }) : null
+  if (own?.markup && inCell && /\t/.test(plain) && /<table\b/i.test(html))
+    return plain.replace(/\r\n?/g, '\n')
+  if (own?.markup) return own.markup
+  const paths = own?.paths || []
+  if (!paths.length && /^(file:\/\/\/|[A-Z]:[\\/])/i.test(uri) && image(uri) && !/[\r\n]/.test(uri)) {
+    const path = /^file:/i.test(uri) ? resolve(uri, folder(id)) : uri.replaceAll('/', '\\')
+    if (await host('exists', { path })) paths.push(path)
+  }
+  if (paths.length && !(html && /<img\b/i.test(html) && plain.trim()))
+    return (
+      await Promise.all(
+        paths.map(async (path) =>
+          path.startsWith('data:image/')
+            ? '![图片](<' + (await importImage(path, id, true)) + '>)'
+            : web(path)
+              ? '![图片](<' + path + '>)'
+              : link(path, id),
+        ),
+      )
+    ).join('\n\n')
+  // Preserve local clipboard objects and literal code before interpreting web formatting.
+  if (
+    label.trim() &&
+    !/[\n\[\]\\]/.test(label) &&
+    !files.length &&
+    /^https?:\/\/[^\s<>]+$/i.test(plain.trim()) &&
+    URL.canParse(plain.trim()) &&
+    !image(plain.trim())
+  ) {
+    const url = plain.trim()
+    return '[' + label + '](' + (/[()]/.test(url) ? '<' + url + '>' : url) + ')'
+  }
+  const semantic =
+    rich &&
+    !inCell &&
+    !/\t/.test(plain) &&
+    !/<table\b/i.test(html) &&
+    /<(?:strong|b|em|i|h[1-6]|ul|ol|blockquote|pre|code|a)\b/i.test(html)
+  if (html && (semantic || /<img\b/i.test(html))) {
+    const root = document.createElement('template')
+    root.innerHTML = DOMPurify.sanitize(html, {
+      FORBID_TAGS: ['style', 'script', 'iframe', 'object'],
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|file|blob):|[a-z]:[\\/]|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
+    })
+    const pics = [...root.content.querySelectorAll('img')]
+    let i = 0
+    for (const pic of pics) {
+      const direct = paths.length === pics.length && image(paths[i]) ? paths[i] : ''
+      let src = direct ? source(direct, id) : pic.getAttribute('src') || ''
+      if (!direct && /^(file:\/\/\/|[a-z]:[\\/])/i.test(src)) {
+        const local = resolve(src, folder(id))
+        src = image(local) && (await host('exists', { path: local })) ? source(local, id) : ''
+      }
+      if ((src.startsWith('blob:') || !src) && files[i]) src = await readFile(files[i])
+      if (src.startsWith('data:image/')) src = await importImage(src, id, true)
+      pic.setAttribute('src', src)
+      i++
+    }
+    const td = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced', emDelimiter: '*' })
+    td.addRule('image', {
+      filter: 'img',
+      replacement: (_, node) =>
+        '![' +
+        ((node as HTMLElement).getAttribute('alt') || '图片').replace(/[\[\]]/g, '') +
+        '](<' +
+        (node as HTMLElement).getAttribute('src') +
+        '>)',
+    })
+    return td.turndown(root.content) || plain.replace(/\r\n?/g, '\n')
+  }
+  if (/^https?:\/\/\S+$/i.test(uri) && image(uri)) return link(uri, id)
+  if (files.length) {
+    const out: string[] = []
+    for (const f of files)
+      if (f.type.startsWith('image/'))
+        out.push('![截图](<' + (await importImage(await readFile(f), id, true)) + '>)')
+    if (out.length) return out.join('\n\n')
+  }
+  return plain.replace(/\r\n?/g, '\n')
+}
+
+export function cleanText(root: HTMLElement) {
+  return textNodes(root)
+    .map((n) => n.data)
+    .join('')
+}
+export function textNodes(root: HTMLElement) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) =>
+      n.parentElement?.closest('[data-ui],textarea,style,svg,script')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
+  })
+  const result: Text[] = []
+  while (walker.nextNode()) result.push(walker.currentNode as Text)
+  return result
+}
+// The DOM order is shared by copy, annotations and clicks. Locate both ends
+// in a single snapshot without cloning images or every preceding section.
+export function textIndex(root: HTMLElement, nodes = textNodes(root)) {
+  const starts: number[] = []
+  let length = 0
+  const plain = nodes
+    .map((n) => {
+      starts.push(length)
+      length += n.length
+      return n.data
+    })
+    .join('')
+  function offset(node: Node, index: number) {
+    const edge = document.createRange()
+    edge.setStart(node, index)
+    edge.collapse(true)
+    let lo = 0,
+      hi = nodes.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1,
+        n = nodes[mid]
+      if (n === node) return starts[mid] + index
+      if (edge.comparePoint(n, 0) > 0) hi = mid
+      else lo = mid + 1
+    }
+    return starts[lo] ?? length
+  }
+  return { plain, offset }
+}
+export function mixedSelection(root: HTMLElement, range: Range | null) {
+  const scope = range?.commonAncestorContainer ?? root
+  if (!(scope instanceof Element)) return false
+  if (!Array.from(scope.querySelectorAll('img')).some((img) => !range || range.intersectsNode(img)))
+    return false
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT)
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (
+      node.parentElement?.closest('[data-ui],textarea,style,svg,script') ||
+      (range && !range.intersectsNode(node))
+    )
+      continue
+    const start = node === range?.startContainer ? range.startOffset : 0
+    const end = node === range?.endContainer ? range.endOffset : node.length
+    if (node.data.slice(start, end).trim()) return true
+  }
+  return false
+}
+export function rawOffset(raw: string, plain: string, count: number) {
+  if (count <= 0) return Math.max(0, raw.indexOf(plain.trimStart().slice(0, 5)))
+  let idx = 0
+  for (let i = 0; i < count; i++) {
+    const found = raw.indexOf(plain[i], idx)
+    if (found >= 0) idx = found + 1
+  }
+  return idx
+}
+export function fromRaw(raw: string, id: string) {
+  const el = document.createElement('div')
+  el.innerHTML = parse(raw, id)
+    .map((b) => '<section>' + b.html + '</section>')
+    .join('')
+  return el
+}
+export async function transfer(root: HTMLElement, kind = 'both', doc = '', markup = '', quiet = false) {
+  root.querySelectorAll('[data-ui],textarea,style,script,button,.footnote-backref').forEach((n) => n.remove())
+  root.querySelectorAll<HTMLElement>('.diagram').forEach((n) => {
+    n.textContent = n.dataset.source || n.textContent
+  })
+  root
+    .querySelectorAll<HTMLElement>('[data-formula]')
+    .forEach((n) => (n.textContent = n.dataset.formula || ''))
+  root.querySelectorAll('svg').forEach((n) => n.remove())
+  const imgs: string[] = []
+  for (const img of root.querySelectorAll('img')) {
+    const photo = img.closest<HTMLElement>('.photo')
+    const src = photo?.dataset.path || img.getAttribute('src') || ''
+    if (kind === 'text') {
+      img.remove()
+      continue
+    }
+    const clean = document.createElement('img')
+    clean.setAttribute('data-picture', 'junmd-image-' + imgs.length + '-src')
+    clean.alt = '图片 ' + (imgs.length + 1)
+    imgs.push(src)
+    ;(photo || img).replaceWith(clean)
+  }
+  root.querySelectorAll('*').forEach((el) => {
+    for (const attr of [...el.attributes])
+      if (!['data-picture', 'alt', 'src', 'href', 'colspan', 'rowspan'].includes(attr.name))
+        el.removeAttribute(attr.name)
+  })
+  if (kind === 'images') root.replaceChildren(...root.querySelectorAll('img'))
+  const html = root.innerHTML.replaceAll('data-picture=', 'src=')
+  // Keep real image positions separate from literal “〔图 1〕” in the selection.
+  const separator = imgs.length ? crypto.randomUUID() : ''
+  root.querySelectorAll('img').forEach((img) => img.replaceWith(separator))
+  root.querySelectorAll('br').forEach((n) => n.replaceWith('\n'))
+  const soleTable = root.children.length === 1 && root.firstElementChild?.matches('table')
+  for (const table of root.querySelectorAll('table')) {
+    const rows = [...table.rows].map((row) =>
+      [...row.cells].map((cell) => cell.textContent!.trim()).join('\t'),
+    )
+    table.replaceWith(rows.join('\n') + '\n')
+  }
+  root.querySelectorAll('p,section,div,h1,h2,h3,h4,h5,h6,tr,li,blockquote,pre').forEach((n) => n.append('\n'))
+  let text = (root.textContent || '').replace(/\n{3,}/g, '\n\n').trim()
+  if (soleTable) text = root.textContent!.replace(/\n$/, '')
+  const parts = imgs.length ? text.split(separator) : []
+  if (imgs.length)
+    text = parts.some((part) => part.trim())
+      ? parts.map((part, i) => (i ? '〔图 ' + i + '〕' : '') + part).join('')
+      : ''
+  if (!text && !imgs.length) {
+    toast(kind === 'images' ? '选区内没有图片' : '请先选中正文')
+    return
+  }
+  await host('copy', { html: kind === 'text' ? '' : html, text, images: imgs, parts, kind, doc, markup })
+  if (!quiet)
+    toast(
+      soleTable
+        ? '已复制表格'
+        : imgs.length
+          ? '已复制 ' + imgs.length + ' 张图片' + (text ? '和文字' : '')
+          : '已复制文字',
+    )
+  return true
+}

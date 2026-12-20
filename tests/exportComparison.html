@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>秋季观测手册 · 导出对照</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #eef2f3;
+      color: #203537;
+      font:
+        14px/1.6 'Segoe UI',
+        'Microsoft YaHei',
+        sans-serif;
+    }
+    header {
+      background: white;
+      padding: 14px 2vw;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      border-bottom: 1px solid #cdd9dc;
+    }
+    h1 {
+      font-size: 17px;
+      margin: 0 auto 0 0;
+    }
+    button,
+    select {
+      padding: 6px 12px;
+      font: inherit;
+      cursor: pointer;
+      background: #f7fafa;
+      border: 1px solid #c7d6d6;
+      border-radius: 6px;
+      color: inherit;
+    }
+    button:hover,
+    select:hover {
+      border-color: #198072;
+    }
+    button[aria-pressed='true'] {
+      background: #106b62;
+      border-color: #106b62;
+      color: white;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    main {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      padding: 0 2vw;
+    }
+    h2 {
+      font-size: 15px;
+      margin: 13px 0 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    small,
+    footer {
+      color: #486461;
+      font-weight: 400;
+    }
+    footer {
+      padding: 10px 2vw;
+      font-size: 13px;
+    }
+    section {
+      min-width: 0;
+    }
+    aside {
+      overflow: auto;
+      height: calc(100vh - 164px);
+      min-height: 340px;
+      border-radius: 5px;
+      background: #dce5e7;
+    }
+    article {
+      width: max-content;
+      margin: auto;
+    }
+    figure {
+      margin: 0 auto 8px;
+      overflow: hidden;
+      box-shadow: 0 2px 4px #244e4822;
+    }
+    figure div {
+      overflow: hidden;
+    }
+    img {
+      display: block;
+    }
+    @media (max-width: 900px) {
+      header {
+        gap: 5px;
+      }
+      h1 {
+        width: 100%;
+      }
+      aside {
+        height: calc(100vh - 240px);
+      }
+    }
+    header a {
+      color: #106b62;
+      text-underline-offset: 3px;
+    }
+  </style>
+  <header>
+    <h1>秋季观测手册　<span style="font-weight: 400">逐页对照</span></h1>
+    <a href="../notes.pdf" target="_blank">打开 PDF</a>
+    <a href="../notes.docx" download>下载 Word</a>
+    <button id="pdf">PDF</button><button id="word">Word</button> <button id="prev">上一页</button
+    ><select id="jump" aria-label="页码"></select
+    ><button id="next">下一页</button>
+    <select id="view" aria-label="缩放">
+      <option>同倍率</option>
+      <option>两侧完整显示</option>
+      <option>原始大小</option>
+      <option>放大 150%</option>
+    </select>
+  </header>
+  <main>
+    <section>
+      <h2>JunMD 阅读窗口 <small>WebView2 实拍 · 正文 17 px</small></h2>
+      <aside><article id="source"></article></aside>
+    </section>
+    <section>
+      <h2><span id="label"></span><small id="measure"></small></h2>
+      <aside><article id="page"></article></aside>
+    </section>
+  </main>
+  <footer>
+    ← → 翻页　·　左侧按本页内容截取，宽表和长公式含横向滚动的实拍片段。两侧可独立滚动，点击图片查看原图。Word
+    由桌面版打印渲染，隐藏批注气泡。
+  </footer>
+  <script>
+    const report = /*REPORT*/ {}
+    const byId = (id) => document.getElementById(id)
+    const jump = byId('jump'),
+      view = byId('view'),
+      source = byId('source'),
+      paper = byId('page')
+    let fmt, number
+    function zoom() {
+      const scale = Math.min(1, (source.parentElement.clientWidth - 12) / (report[fmt].width || 800))
+      for (const el of [source, paper]) {
+        el.style.zoom = 1
+        const fit = Math.min(1, (el.parentElement.clientWidth - 12) / el.offsetWidth)
+        const full = Math.min(fit, (el.parentElement.clientHeight - 10) / el.offsetHeight)
+        el.style.zoom = Math.max(0.05, [scale, full, 1, 1.5][view.selectedIndex])
+      }
+    }
+    function show() {
+      const parts = location.hash.slice(1).split('-')
+      fmt = Object.hasOwn(report, parts[0]) ? parts[0] : 'PDF'
+      const { metrics, pages } = report[fmt]
+      number = Math.min(pages.length, Math.max(1, parseInt(parts[1]) || 1))
+      const p = pages[number - 1]
+      jump.replaceChildren(
+        ...pages.map((_, i) => new Option('第 ' + (i + 1) + ' / ' + pages.length + ' 页', i + 1)),
+      )
+      jump.value = number
+      for (const id of ['pdf', 'word']) byId(id).setAttribute('aria-pressed', fmt.toLowerCase() === id)
+      byId('prev').disabled = number === 1
+      byId('next').disabled = number === pages.length
+      byId('label').textContent = fmt === 'PDF' ? 'PDF 导出页' : 'Word 打印页'
+      byId('measure').textContent =
+        p.detail || '正文 ' + metrics['出发前'][1] + ' pt · 行距 ' + metrics.bodyLeading + ' pt'
+      paper.innerHTML =
+        '<a target="_blank" href="' +
+        p.file +
+        '"><img alt="导出页" width="' +
+        p.width +
+        '" height="' +
+        p.height +
+        '" src="' +
+        p.file +
+        '"></a>'
+      source.innerHTML = p.slices
+        .map(
+          ([dx, tiles]) =>
+            '<figure title="横向滚动 ' +
+            dx +
+            ' px">' +
+            tiles
+              .map(
+                ([file, top, h]) =>
+                  '<div style="height:' +
+                  h +
+                  'px"><a style="display:block" target="_blank" href="../reader/' +
+                  file +
+                  '"><img width="' +
+                  (report[fmt].width || 800) +
+                  '" alt="阅读窗口" style="margin-top:-' +
+                  top +
+                  'px" src="../reader/' +
+                  file +
+                  '"></a></div>',
+              )
+              .join('') +
+            '</figure>',
+        )
+        .join('')
+      zoom()
+      for (const panel of document.querySelectorAll('aside')) panel.scrollTo(0, 0)
+    }
+    const go = (n) => (location.hash = fmt + '-' + n)
+    byId('pdf').onclick = () => (location.hash = 'PDF-1')
+    byId('word').onclick = () => (location.hash = 'Word-1')
+    byId('prev').onclick = () => go(number - 1)
+    byId('next').onclick = () => go(number + 1)
+    jump.onchange = () => go(jump.value)
+    view.onchange = zoom
+    window.onhashchange = show
+    window.onresize = zoom
+    window.onkeydown = (e) => {
+      if (e.target.tagName === 'SELECT') return
+      if (e.key === 'ArrowRight') byId('next').click()
+      if (e.key === 'ArrowLeft') byId('prev').click()
+    }
+    show()
+  </script>
+</html>

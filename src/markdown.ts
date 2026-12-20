@@ -1,0 +1,968 @@
+import { codeBody, codeFrame, diagramFrame, formatRange, zoomHandle } from './codeBlock'
+import { contrastColor } from './contrastColor'
+import { diagramError } from './diagramError'
+import hl from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import c from 'highlight.js/lib/languages/c'
+import csharp from 'highlight.js/lib/languages/csharp'
+import cpp from 'highlight.js/lib/languages/cpp'
+import css from 'highlight.js/lib/languages/css'
+import go from 'highlight.js/lib/languages/go'
+import java from 'highlight.js/lib/languages/java'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import powershell from 'highlight.js/lib/languages/powershell'
+import python from 'highlight.js/lib/languages/python'
+import rust from 'highlight.js/lib/languages/rust'
+import sql from 'highlight.js/lib/languages/sql'
+import typescript from 'highlight.js/lib/languages/typescript'
+import xml from 'highlight.js/lib/languages/xml'
+import yaml from 'highlight.js/lib/languages/yaml'
+import katex from 'katex'
+import MarkdownIt from 'markdown-it'
+import Token from 'markdown-it/lib/token.mjs'
+import parseList from 'markdown-it/lib/rules_block/list.mjs'
+import parseUnderline from 'markdown-it/lib/rules_block/lheading.mjs'
+import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
+import parseImage from 'markdown-it/lib/rules_inline/image.mjs'
+import footnote from 'markdown-it-footnote'
+import { decode, imgUrl, resolve } from './model'
+import { draftMarker, flow, line } from './flow'
+import { itemStops, requiresSeparator, type ListItem } from './writing'
+import { bindReading, bindSource } from './sourceMap'
+import { folder } from './store'
+hl.registerLanguage('python', python)
+hl.registerLanguage('cpp', cpp)
+hl.registerLanguage('csharp', csharp)
+hl.registerLanguage('c', c)
+hl.registerLanguage('java', java)
+hl.registerLanguage('javascript', javascript)
+hl.registerLanguage('typescript', typescript)
+hl.registerLanguage('sql', sql)
+hl.registerLanguage('bash', bash)
+hl.registerLanguage('json', json)
+hl.registerLanguage('yaml', yaml)
+hl.registerLanguage('xml', xml)
+hl.registerLanguage('css', css)
+hl.registerLanguage('powershell', powershell)
+hl.registerLanguage('rust', rust)
+hl.registerLanguage('go', go)
+
+hl.registerAliases(['shell', 'sh', 'zsh'], { languageName: 'bash' })
+const md = new MarkdownIt({ html: false, breaks: true, linkify: true }).use(footnote)
+// A list starts at the space, not the first keystroke. Check the logical
+// line after the current quote/list prefix. Literal blocks never enter here.
+function markerLine(state: StateBlock, line: number) {
+  const start = state.bMarks[line] + state.tShift[line]
+  const end = state.eMarks[line]
+  if (end - start > 10 || end <= start) return false
+  return /^(?:[-*+]|\d{1,9}[.)])$/.test(state.src.slice(start, end))
+}
+// markdown-it scans subsequent siblings inside its list rule, without
+// invoking the rule again. Stop that scan at an unfinished marker too.
+md.block.ruler.before(
+  'list',
+  'pendingMarker',
+  (state, start, _end, silent) => silent && markerLine(state, start),
+  { alt: ['list'] },
+)
+md.block.ruler.at(
+  'list',
+  (state, start, end, silent) => {
+    if (markerLine(state, start)) return false
+    if (silent && state.parentType === 'paragraph' && state.sCount[start] >= state.blkIndent) {
+      const pos = state.bMarks[start] + state.tShift[start]
+      // A confirmed but still empty child must interrupt its parent's paragraph.
+      if (/^(?:[-*+]|1[.)])[ \t]+$/.test(state.src.slice(pos, state.eMarks[start]))) return true
+    }
+    return parseList(state, start, end, silent)
+  },
+  { alt: ['paragraph', 'reference', 'blockquote'] },
+)
+// Setext is checked before paragraph terminators. Decline just the single
+// dash underline so the paragraph rule can consume '-' or break before '- '.
+md.block.ruler.at('lheading', (state, start, end, silent) => {
+  const count = state.tokens.length,
+    parent = state.parentType,
+    line = state.line
+  if (!parseUnderline(state, start, end, silent)) return false
+  const last = state.line - 1
+  if (state.src.slice(state.bMarks[last] + state.tShift[last], state.eMarks[last]).trimEnd() !== '-')
+    return true
+  state.tokens.length = count
+  state.line = line
+  state.parentType = parent
+  return false
+})
+const esc = md.utils.escapeHtml
+md.validateLink = (url) =>
+  !/^(javascript|vbscript|data|blob):/i.test(url) || /^data:image\/(gif|png|jpeg|webp);/i.test(url)
+function math(raw: string, displayMode: boolean, marker: string) {
+  try {
+    if (!raw.trim()) throw Error()
+    return (
+      '<span data-formula="' +
+      esc(raw) +
+      '">' +
+      katex.renderToString(raw, {
+        displayMode,
+        throwOnError: true,
+        trust: false,
+        strict: false,
+        output: 'html',
+        maxSize: 30,
+        maxExpand: 1000,
+      }) +
+      '</span>'
+    )
+  } catch {
+    return (
+      '<code>' +
+      esc(marker + raw + marker) +
+      '</code><small data-ui>' +
+      (raw.trim() ? '公式语法有误' : '公式未完成') +
+      '</small>'
+    )
+  }
+}
+// Match the opener's entire delimiter. Escaped backslashes cancel in
+// pairs, so a TeX line break immediately before a closer is valid.
+function mathClose(src: string, pos: number, end: number, marker: string) {
+  for (; pos < end && src[pos] !== '\n'; pos++) {
+    if (src[pos] === '\\' && (src[pos + 1] === '$' || src[pos + 1] === '\\')) pos++
+    else if (src[pos] === '$' && pos + marker.length <= end && src.startsWith(marker, pos)) return pos
+  }
+  return -1
+}
+md.block.ruler.before(
+  'fence',
+  'displayMath',
+  (state, start, end, silent) => {
+    const first = state.bMarks[start] + state.tShift[start]
+    if (!state.src.startsWith('$$', first)) return false
+    // A list paragraph probes for a terminator before leaving its own
+    // indentation. The next equation may already belong to an outer level.
+    const indent = silent ? Math.min(state.blkIndent, state.sCount[start]) : state.blkIndent
+    // A complete expression on its own line can interrupt a paragraph.
+    // Leave a line with trailing text or multiple expressions to inline parsing.
+    for (let line = start; line < end; line++) {
+      const a = state.bMarks[line] + state.tShift[line],
+        b = state.eMarks[line]
+      if (line > start) {
+        if (state.isEmpty(line) || state.sCount[line] < indent) break
+        if (/^#{1,6} |^\x60{3}|^~{3}/.test(state.src.slice(a, b))) break
+      }
+      const close = mathClose(state.src, line === start ? first + 2 : a, b, '$$')
+      if (close === -1) continue
+      if (state.src.slice(close + 2, b).trim()) return false
+      if (silent) return true
+      const t = state.push('math', '', 0)
+      t.content = state
+        .getLines(start, line + 1, state.blkIndent, false)
+        .trim()
+        .slice(2, -2)
+      t.markup = '$$'
+      t.meta = {}
+      t.map = [start, line + 1]
+      state.line = line + 1
+      return true
+    }
+    return false
+  },
+  { alt: ['paragraph', 'reference', 'blockquote', 'list'] },
+)
+function renderFormula(t: Token, block: boolean) {
+  const markup = math(t.content, block, t.markup)
+  const tag = block ? 'div' : 'span'
+  const ready = Number.isInteger(t.meta.relative) && markup.startsWith('<span')
+  return (
+    '<' +
+    tag +
+    ' class="' +
+    (block ? 'formula' : 'inlineFormula') +
+    '"' +
+    (ready ? ' data-math-at="' + t.meta.relative + '" data-math-length="' + t.meta.length + '"' : '') +
+    '>' +
+    markup +
+    (ready ? zoomHandle(true) : '') +
+    '</' +
+    tag +
+    '>'
+  )
+}
+md.renderer.rules.math = (ts, i) => renderFormula(ts[i], true)
+md.inline.ruler.before('emphasis', 'cjkStrong', (state, silent) => {
+  if (!state.src.startsWith('**', state.pos)) return false
+  const m = state.src
+    .slice(state.pos, state.posMax)
+    .match(/^\*\*([^\n*]+[。，；：！？、）”」』])\*\*(?=[\p{L}\p{N}])/u)
+  if (!m) return false
+  const next = state.pos + m[0].length
+  if (!silent) {
+    state.push('strong_open', 'strong', 1)
+    // This rule only corrects the closing emphasis boundary. Its content
+    // still uses the normal inline grammar and physical source offsets.
+    const max = state.posMax
+    state.pos += 2
+    state.posMax = next - 2
+    state.md.inline.tokenize(state)
+    state.posMax = max
+    state.push('strong_close', 'strong', -1)
+  }
+  state.pos = next
+  return true
+})
+md.inline.ruler.before('escape', 'inlineMath', (st, silent) => {
+  if (st.src[st.pos] !== '$') return false
+  const marker = st.pos + 1 < st.posMax && st.src[st.pos + 1] === '$' ? '$$' : '$'
+  const from = st.pos + marker.length
+  if (marker === '$' && /\s/.test(st.src[from])) return false
+  const end = mathClose(st.src, from, st.posMax, marker)
+  // A price followed by prose must not borrow the opener of the next
+  // amount or expression. A paired numeric expression such as $12$ is valid.
+  const currency =
+    marker === '$' &&
+    end > from &&
+    end + 1 < st.posMax &&
+    !/\s/.test(st.src[end + 1]) &&
+    /^\d+(?:[.,]\d+)*[，、。；：！？,;:]\s*\p{L}/u.test(st.src.slice(from, end))
+  if (end < 0 || currency || (marker === '$' && /\s/.test(st.src[end - 1]))) {
+    // Keep incomplete input editable. Never reinterpret the second half
+    // of an unmatched "$$" as a new single-dollar opener.
+    if (!silent) st.pending += marker
+    st.pos = from
+    return true
+  }
+  const next = end + marker.length
+  if (!silent) {
+    const t = st.push('mathInline', '', 0)
+    t.markup = marker
+    t.content = st.src.slice(from, end)
+    t.meta = { at: st.pos, token: st.src.slice(st.pos, next) }
+  }
+  st.pos = next
+  return true
+})
+md.renderer.rules.mathInline = (ts, i) => renderFormula(ts[i], false)
+function media(
+  src: string,
+  label: string,
+  id: string,
+  wiki = false,
+  span?: { start: number; end: number; marker?: boolean },
+) {
+  const m = label.match(/\|(\d+|full)$/)
+  const width = m?.[1],
+    file = resolve(src, folder(id))
+  return (
+    '<span class="photo" draggable="false" ' +
+    (span?.marker ? 'data-marker ' : '') +
+    (span?.start !== undefined ? 'data-start="' + span.start + '" data-end="' + span.end + '" ' : '') +
+    'contenteditable="false" data-src="' +
+    esc(src) +
+    '" data-path="' +
+    esc(file) +
+    '" ' +
+    (wiki ? 'data-wiki="1"' : '') +
+    ' style="width:' +
+    (width === 'full' ? '100%' : width ? Number(width) + 'px' : 'fit-content') +
+    '">' +
+    '<img draggable="false" src="' +
+    esc(imgUrl(file)) +
+    '" alt="' +
+    esc(label.replace(/\|(\d+|full)$/, '')) +
+    '">' +
+    '<span data-ui class="broken">图片加载失败 <button data-act="retry">重试</button><button data-act="origin">查看来源</button></span>' +
+    '<span data-ui class="handles">' +
+    ['nw', 'ne', 'sw', 'se'].map((x) => '<i data-corner="' + x + '"></i>').join('') +
+    '</span></span>'
+  )
+}
+md.inline.ruler.before('link', 'extendedLink', (st, silent) => {
+  if (!['!', '['].includes(st.src[st.pos])) return false
+  const str = st.src.slice(st.pos, st.posMax)
+  const wiki = str.match(/^(!?)\[\[([^\]\n]+)\]\]/)
+  const normal = str.match(/^(!?)\[([^\]\n]*)\]\((<[^>\n]*>|(?:[^()\n]|\([^()\n]*\))+)\)/)
+  if (!wiki && !normal) return false
+  let src = '',
+    label = ''
+  if (wiki) {
+    const [file, alias] = wiki[2].split('|')
+    src = file
+    label = wiki[1] ? wiki[2] : alias || file
+  } else if (normal) {
+    src = normal[3]
+      .replace(/\s+["'][^'"]*["']$/, '')
+      .trim()
+      .replace(/^<|>$/g, '')
+    label = normal[2]
+  }
+  if (!md.validateLink(src)) return false
+  if (!silent) {
+    const t = st.push((wiki || normal)![1] ? 'photo' : 'direct', '', 0)
+    t.content = label
+    t.meta = { src, wiki: !!wiki, at: st.pos, token: (wiki || normal)![0] }
+  }
+  st.pos += (wiki || normal)![0].length
+  return true
+})
+// Capture the native rule as well (reference images and nested labels).
+md.inline.ruler.at('image', (st, silent) => {
+  const at = st.pos
+  if (!parseImage(st, silent)) return false
+  if (!silent) st.tokens.at(-1)!.meta = { at, token: st.src.slice(at, st.pos) }
+  return true
+})
+md.renderer.rules.direct = (ts, i) =>
+  '<a href="#" data-href="' +
+  esc(ts[i].meta.src) +
+  '" ' +
+  (ts[i].meta.wiki ? 'data-wiki="1"' : '') +
+  '>' +
+  esc(ts[i].content) +
+  '</a>'
+md.renderer.rules.photo = (ts, i, _, env) =>
+  media(ts[i].meta.src, ts[i].content, env.id, ts[i].meta.wiki, ts[i].meta)
+md.renderer.rules.image = (ts, i, _, env) =>
+  media(decode(ts[i].attrGet('src') || ''), ts[i].content, env.id, false, ts[i].meta)
+function highlight(lang: string, code: string) {
+  return hl.getLanguage(lang) ? hl.highlight(code, { language: lang, ignoreIllegals: true }).value : esc(code)
+}
+md.renderer.rules.fence = (ts, i, _, env) => {
+  const t = ts[i],
+    lang = t.info.trim().split(/\s/)[0].toLowerCase(),
+    code = codeBody(t)
+  if (lang === 'mermaid') {
+    const diagram = '<div class="diagram"><pre>' + esc(code) + '</pre></div>'
+    return env.live ? diagram : diagramFrame(t, diagram)
+  }
+  const syntax = highlight(lang, code)
+  return codeFrame(
+    t,
+    esc(lang || 'text'),
+    '<pre><code>' + syntax + (code.endsWith('\n') ? '<br data-ui>' : '') + '</code></pre>',
+  )
+}
+md.renderer.rules.code_block = (ts, i) =>
+  codeFrame(ts[i], 'text', '<pre><code>' + esc(ts[i].content.replace(/\n$/, '')) + '</code></pre>')
+md.renderer.rules.table_open = () => '<div class="wide"><table>'
+md.renderer.rules.table_close = () => '</table></div>'
+md.renderer.rules.text = (tokens, i) => {
+  const token = tokens[i]
+  const task = token.meta?.task
+  const value = task === undefined ? token.content : token.content.slice(3)
+  const box =
+    task === undefined
+      ? ''
+      : '<input type="checkbox" data-start="' +
+        task +
+        '" tabindex="-1" ' +
+        (token.content[1] === ' ' ? '' : 'checked') +
+        '>'
+  // Preserve authored spaces without exposing renderer newlines after <br>
+  // or between block tags. The ordinary text path needs no extra elements.
+  const text = esc(value)
+  if (token.meta?.listExit) return draftMarker(token.meta.listExit) + text + '</span>'
+  return box + (/  |\t/.test(value) ? '<span class="literalSpacing">' + text + '</span>' : text)
+}
+// Lists can own trailing blank lines in the parser map. Reassign them to
+// the inter-block gap, including blank lines containing just indentation.
+function startOfBlanks(src: string, starts: number[], endLine: number, firstLine: number) {
+  let i = endLine
+  while (i > firstLine && /^[ \t]*\n?$/.test(src.slice(starts[i - 1], starts[i] ?? src.length))) i--
+  return i
+}
+
+// Margins between list paragraphs are zero. Every blank row needs a real
+// layout box and an editing stop, including the first one before a sibling.
+md.renderer.rules.junBlank = (tokens, i) => tokens[i].meta.html
+function listLayout(tokens: Token[], src: string, starts: number[], base: number, live: boolean) {
+  const result: Token[] = []
+  const items: ListItem[] = []
+  let listParagraphs: number[] | undefined
+  let consumed = base
+  const stack: { level: number; last?: number; ordinal?: number }[] = []
+  for (const t of tokens) {
+    const previous = result.at(-1)
+    // The outer block can be a quote or a parent list. Record only actual
+    // single-line paragraphs immediately after a child list, never literal
+    // content or the first row of a longer paragraph.
+    if (
+      t.type === 'paragraph_open' &&
+      previous?.type.endsWith('list_close') &&
+      t.map &&
+      t.map[1] === t.map[0] + 1
+    ) {
+      listParagraphs ??= []
+      listParagraphs.push(starts[t.map[0]] - base)
+    }
+    if (
+      previous?.type === 'list_item_open' &&
+      (t.type === 'list_item_close' || (t.map && t.map[0] > previous.map![0]))
+    ) {
+      const item = items[stack.at(-1)!.last!]
+      const lf = src.indexOf('\n', base + item.at)
+      const end = (lf < 0 ? src.length : lf) - base
+      item.spans.push(item.at, end)
+      previous.meta = { ...previous.meta, emptyAt: end }
+      previous.attrSet('data-empty-at', String(end))
+    }
+    if (t.type === 'ordered_list_open' || t.type === 'bullet_list_open') {
+      stack.push({ level: t.level, ordinal: t.tag === 'ol' ? Number(t.attrGet('start') ?? 1) : undefined })
+    } else if (t.type === 'ordered_list_close' || t.type === 'bullet_list_close') stack.pop()
+    else if (t.type === 'list_item_open' && t.map) {
+      const level = stack.at(-1)!
+      if (level.last !== undefined) items[level.last].next = items.length
+      level.last = items.length
+      items.push({
+        at: starts[t.map[0]] - base,
+        end: (starts[t.map[1]] ?? src.length) - base,
+        parent: stack.at(-2)?.last,
+        ordinal: level.ordinal === undefined ? undefined : level.ordinal++,
+        spans: [],
+      })
+    } else if (stack.length) {
+      // Only the item's own text can continue it. A fence, table or quoted
+      // sub-block can contain identical-looking markers with different meaning.
+      const item = items[stack.at(-1)!.last!]
+      // A bare sibling marker is a lazy continuation until the space.
+      // Keep its column identical to the blank row it replaces. Otherwise
+      // Tab updates the source but cannot move the visible character.
+      if (
+        t.type === 'inline' &&
+        t.map &&
+        t.map[1] > t.map[0] + 1 &&
+        /\n[ \t]*(?:[-*+]|\d{1,9}[.)]?)$/m.test(t.content)
+      ) {
+        const stops = itemStops(src, { from: base, items }, item)
+        let row = t.map[0]
+        for (const child of t.children ?? []) {
+          if (child.type === 'softbreak' || child.type === 'hardbreak') row++
+          else if (
+            row > t.map[0] &&
+            child.type === 'text' &&
+            /^(?:[-*+]|\d{1,9}[.)]?)$/.test(child.content)
+          ) {
+            const raw = src.slice(starts[row], (starts[row + 1] ?? src.length + 1) - 1)
+            const depth = stops.indexOf(raw.slice(0, -child.content.length))
+            if (depth > 0 && raw.endsWith(child.content)) child.meta = { ...child.meta, listExit: depth }
+          }
+        }
+      }
+      if (
+        (t.type === 'paragraph_open' || t.type === 'heading_open') &&
+        t.map &&
+        t.level === stack.at(-1)!.level + 2
+      ) {
+        item.spans.push(starts[t.map[0]] - base, (starts[t.map[1]] ?? src.length + 1) - base - 1)
+      }
+      if (t.type === 'list_item_close' && previous?.type === 'paragraph_close' && item.spans.length) {
+        // A just-entered Shift+Enter line has no visible token yet. Keep it
+        // inside the same li so the caret doesn't jump on the first keystroke.
+        let pos = base + item.spans.at(-1)! + 1
+        if (pos < src.length && (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '>')) {
+          const stops = itemStops(src, { from: base, items }, item)
+          let html = ''
+          // Markdown-it strips a quote prefix and skips blank rows. Give
+          // the marker column and its continuation separate source stops.
+          while (pos < src.length) {
+            const exit = stops.findIndex(
+              (prefix) =>
+                prefix &&
+                src.startsWith(prefix, pos) &&
+                (pos + prefix.length === src.length || src[pos + prefix.length] === '\n'),
+            )
+            if (exit < 0) break
+            const end = pos + stops[exit].length
+            html += line(end - base, '', live, false, exit)
+            pos = end + Number(end < src.length)
+            consumed = pos
+          }
+          if (html) {
+            const spacer = new Token('junBlank', '', 0)
+            spacer.meta = { html }
+            result.push(spacer)
+          }
+        }
+      }
+    }
+    if (
+      t.map &&
+      stack.length &&
+      t.block &&
+      t.type !== 'inline' &&
+      t.nesting >= 0 &&
+      previous?.block &&
+      previous.nesting <= 0
+    ) {
+      const end = t.map[0]
+      const begin = startOfBlanks(src, starts, end, 0)
+      const first =
+        previous.type === 'list_item_close' ||
+        (previous.type === 'paragraph_close' && t.type === 'paragraph_open')
+          ? begin
+          : begin + 1
+      if (end > first) {
+        const spacer = new Token('junBlank', '', 0)
+        let html = ''
+        for (let i = first; i < end; i++)
+          if (starts[i] >= consumed)
+            html += line(
+              starts[i] - base,
+              src.slice(starts[i], starts[i + 1] - 1),
+              live,
+              false,
+              previous.type === 'list_item_close' ? 1 : 0,
+            )
+        spacer.meta = { html }
+        if (previous.type === 'list_item_close') result.splice(result.length - 1, 0, spacer)
+        else result.push(spacer)
+      }
+    }
+    result.push(t)
+  }
+  return { tokens: result, items, consumed, listParagraphs }
+}
+// Count the parsed text before either renderer inserts controls or source
+// markers. Keep formatting boundaries transparent inside a word.
+function wordCount(group: Token[]) {
+  const word = /\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}]\p{M}*)+/gu
+  let total = 0
+  for (const t of group) {
+    let text = ''
+    if (t.type === 'inline' && t.children) {
+      for (const c of t.children) {
+        if (c.type === 'text' || c.type === 'direct' || c.type === 'code_inline')
+          text += c.meta?.task === undefined ? c.content : c.content.slice(3)
+        else if (!c.nesting) text += ' '
+      }
+    } else if (t.type === 'code_block' || (t.type === 'fence' && !/^mermaid(?:\s|$)/i.test(t.info.trim()))) {
+      text = t.content
+    }
+    while (word.test(text)) total++
+  }
+  return total
+}
+export type Block = {
+  from: number
+  to: number
+  html: string
+  listGap?: 'separator' | 'suffix' | 'rows' | 'tail'
+  // Relative offset of a required, non-editable LF. An inserted display
+  // block can occupy this row.
+  separator?: number
+  listParagraphs?: number[]
+  level: number
+  title: string
+  type: string
+  words: number
+  origin?: number[]
+  items?: ListItem[]
+  code?: Record<number, string>
+}
+// Appending on the same line as a closing delimiter changes the block itself.
+// Use a virtual insertion line after it, without changing the source on entry.
+function endsWithDelimiter(token: Token) {
+  if (token.type === 'heading_open') return token.markup === '=' || token.markup === '-'
+  if (token.type === 'math') return true
+  if (token.type === 'hr') return true
+  if (token.type !== 'fence' || !token.map || token.map[1] - token.map[0] < 2) return false
+  return token.meta?.closed === true
+}
+// A display equation interrupts the list, but the following independent
+// paragraph still owns the separator before the list resumes.
+function previousTextBlock(blocks: Block[], index: number) {
+  while (index >= 0 && blocks[index].type === 'math') index--
+  return blocks[index]?.type
+}
+export function parse(
+  src: string,
+  id: string,
+  live = false,
+  terminal = true,
+  neighbors?: { before?: string; after?: string; ordinal?: number },
+): Block[] {
+  const env = { id, live },
+    tokens = md.parse(src, env)
+  const starts = [0]
+  for (let i = 0; i < src.length; i++) if (src[i] === '\n') starts.push(i + 1)
+  bindSource(tokens, src, starts)
+  const runs: Block[] = []
+  let trailingDelimiter = false
+  let openFence = false
+  for (let i = 0; i < tokens.length;) {
+    const t = tokens[i],
+      a = i++
+    while (i < tokens.length && !(tokens[i].level === 0 && tokens[i].map && tokens[i].nesting !== -1)) i++
+    const from = starts[t.map?.[0] ?? 0]
+    let to = t.map ? (starts[t.map[1]] ?? src.length) : src.length
+    // Markdown-it drops trailing whitespace-only lines from indented code.
+    // While typing, an auto-indented row is still a code editing position.
+    if (live && t.type === 'code_block' && t.map) {
+      for (let row = t.map[1]; to < src.length; row++) {
+        const end = starts[row + 1] ?? src.length
+        if (!/^(?: {4}| {0,3}\t)[ \t]*\n?$/.test(src.slice(to, end))) break
+        to = end
+      }
+    }
+    let group = tokens.slice(a, i)
+    let items: ListItem[] | undefined
+    let listParagraphs: number[] | undefined
+    if (t.type.endsWith('list_open') && t.map) {
+      const end = startOfBlanks(src, starts, t.map[1], t.map[0])
+      to = starts[end] ?? src.length
+    }
+    if (
+      t.type.endsWith('list_open') ||
+      (t.type === 'blockquote_open' && group.some((token) => token.type === 'list_item_open'))
+    ) {
+      const layout = listLayout(group, src, starts, from, live)
+      group = layout.tokens
+      items = layout.items
+      listParagraphs = layout.listParagraphs
+      to = Math.max(to, layout.consumed)
+    }
+    let code: Block['code']
+    for (const token of group) {
+      if (token.type === 'math' && token.map) {
+        const start = starts[token.map[0]],
+          end = starts[token.map[1]] ?? src.length
+        token.meta.relative = start - from
+        token.meta.length = end - start - Number(src[end - 1] === '\n')
+      }
+      if (token.type === 'inline')
+        for (const child of token.children ?? []) {
+          if (child.type === 'mathInline' && child.meta.start !== undefined) {
+            child.meta.relative = child.meta.start - from
+            child.meta.length = child.meta.end - child.meta.start
+          }
+        }
+      if ((token.type !== 'fence' && token.type !== 'code_block') || !token.map) continue
+      const [first, limit] = token.map
+      const relative = starts[first] - from
+      // Markdown-it strips quote/list prefixes from content. The opening and
+      // closing fence lines are included in the map, never in the body.
+      let lines = token.content && !token.content.endsWith('\n') ? 1 : 0
+      for (let j = token.content.indexOf('\n'); j !== -1; j = token.content.indexOf('\n', j + 1)) lines++
+      const closed = token.type === 'fence' && limit - first === lines + 2
+      const openEnd = token.type === 'fence' && !closed && !token.level && terminal && to === src.length
+      if (openEnd) openFence = true
+      token.meta = { ...token.meta, relative, closed, openEnd }
+      code ??= {}
+      code[relative] = codeBody(token)
+    }
+    // A bare separator is required to leave a lazy list continuation, and
+    // again to resume a numbered list. It is syntax, not an extra caret row.
+    // Keep additional authored lines and lines containing whitespace intact.
+    const after = tokens[i]?.type ?? neighbors?.after
+    let listGap: Block['listGap']
+    const list = t.type.endsWith('list_open')
+    if (
+      src[to] === '\n' &&
+      after &&
+      requiresSeparator(t.type, after, Number(tokens[i]?.attrGet('start') ?? neighbors?.ordinal ?? 1))
+    ) {
+      listGap = 'separator'
+    } else if (list) {
+      listGap = after && !after.endsWith('list_open') ? 'tail' : 'rows'
+    } else if (t.type === 'paragraph_open' && src[to] === '\n') {
+      // A blank after an ordinary paragraph is an editable line. Keep
+      // its full line box when the preceding empty row becomes a paragraph.
+      const before = previousTextBlock(runs, runs.length - 1) ?? neighbors?.before
+      // A standalone object occupies a row of its own, not a paragraph
+      // typed to exit a list. It must not take the following blank with it.
+      const parts = group.find((token) => token.type === 'inline')?.children
+      const media = parts?.length === 1 && ['photo', 'image', 'mathInline'].includes(parts[0].type)
+      listGap = before?.endsWith('list_open') && !media ? 'suffix' : 'rows'
+    }
+    if (listGap || (t.type === 'paragraph_open' && after === 'math')) {
+      // The space before a heading, code block or table belongs after
+      // the editable rows, including when a paragraph replaces a list item.
+      const tail = after && after !== 'paragraph_open' && after !== 'math' && !after.endsWith('list_open')
+      t.attrSet('class', tail ? 'listTail' : 'listBoundary')
+    }
+    const origin = live ? undefined : bindReading(group, src, starts, from, md.utils.unescapeAll)
+    const words = wordCount(group)
+    const html = live
+      ? flow(md, group, src, starts, from, to, env, highlight)
+      : md.renderer.render(group, md.options, env)
+    if (live && terminal && to === src.length && !src.endsWith('\n')) trailingDelimiter = endsWithDelimiter(t)
+    const heading = t.type === 'heading_open'
+    runs.push({
+      from,
+      to,
+      html,
+      listGap,
+      listParagraphs,
+      code,
+      items,
+      origin,
+      words,
+      level: heading ? +t.tag[1] : 0,
+      title: heading ? tokens[a + 1].content.replace(/[*_~\x60]/g, '') : '',
+      type: t.type,
+    })
+  }
+  // The parser skips blank lines and reference definitions. Give both views
+  // the same physical lines. Only editing shows hidden definitions and stops.
+  if (!runs.length || runs[0].from > 0)
+    runs.unshift({
+      from: 0,
+      to: runs[0]?.from ?? src.length,
+      html: '',
+      level: 0,
+      title: '',
+      type: 'empty',
+      words: 0,
+    })
+  for (const [i, block] of runs.entries()) {
+    const start = block.type === 'empty' ? block.from : block.to
+    const stop = runs[i + 1]?.from ?? src.length
+    // An Enter at the end of a block inserts a new row *before* the
+    // required separator. Keep that first row addressable when more
+    // blanks follow. An optional list-exit suffix stays on the paragraph.
+    let separator = -1
+    if (block.listGap === 'separator') {
+      separator = src.slice(stop - 2, stop) === '\n\n' ? stop - 1 : start
+      block.separator = separator - block.from
+    } else if (block.listGap === 'suffix') separator = start
+    for (let pos = start; pos < stop;) {
+      const lf = src.indexOf('\n', pos)
+      const end = lf < 0 ? stop : Math.min(lf, stop)
+      // Normal paragraph margins already account for the first separator.
+      if (pos !== separator)
+        block.html += line(
+          pos - block.from,
+          src.slice(pos, end),
+          live,
+          !block.listGap && pos === start && block.type !== 'empty' && block.type !== 'math',
+        )
+      pos = end + 1
+    }
+    if (terminal && !openFence && i === runs.length - 1) {
+      const blank = line(src.length - block.from, '', live)
+      if (live && block.to === src.length && (block.type === 'table_open' || trailingDelimiter))
+        block.html += blank.replace('mdLine', 'mdLine afterBlock')
+      else if (src.endsWith('\n') || (!src && live)) block.html += blank
+    }
+  }
+  return runs
+}
+// Keep only recent read-only render results. Absolute asset URLs depend on
+// the document folder. The editor owns its incremental parse separately.
+const previews = new Map<string, { text: string; base: string; blocks: Block[]; cost: number }>()
+const budget = 4_000_000
+export function preview(text: string, id: string) {
+  const base = folder(id)
+  const hit = previews.get(id)
+  previews.delete(id)
+  if (hit && hit.text === text && hit.base === base) {
+    previews.set(id, hit)
+    return hit.blocks
+  }
+  const blocks = parse(text, id)
+  const cost = blocks.reduce(
+    (n, b) =>
+      n +
+      b.html.length +
+      b.title.length +
+      (b.code ? b.to - b.from : 0) +
+      (b.origin?.length ?? 0) * 8 +
+      (b.items?.length ?? 0) * 96 +
+      128,
+    text.length,
+  )
+  if (id && cost <= budget) {
+    let total = cost
+    for (const item of previews.values()) total += item.cost
+    for (const [key, item] of previews) {
+      if (previews.size < 6 && total <= budget) break
+      total -= item.cost
+      previews.delete(key)
+    }
+    previews.set(id, { text, base, blocks, cost })
+  }
+  return blocks
+}
+
+let engine: typeof import('mermaid').default
+let serial = Promise.resolve()
+function showDiagramProblem(el: HTMLElement, line: number | undefined, reason: string, empty = false) {
+  el.dataset.problem = empty ? 'empty' : 'error'
+  if (line) {
+    el.dataset.errorLine = String(line)
+    const pre = el.querySelector('pre')!
+    const lines = pre.textContent!.split('\n')
+    const bad = document.createElement('span')
+    bad.className = 'diagramFault'
+    bad.textContent = lines[line - 1]
+    pre.replaceChildren(
+      line > 1 ? lines.slice(0, line - 1).join('\n') + '\n' : '',
+      bad,
+      line < lines.length ? '\n' + lines.slice(line).join('\n') : '',
+    )
+  }
+  const detail = document.createElement('small')
+  detail.dataset.ui = ''
+  detail.className = 'diagramError'
+  detail.setAttribute('role', 'status')
+  detail.textContent = (line ? '图表第 ' + line + ' 行 · ' : '') + reason
+  if (empty) el.replaceChildren(detail)
+  else el.prepend(detail)
+}
+export function diagrams(root: HTMLElement, dark: boolean) {
+  root.querySelectorAll<HTMLElement>('.diagram:not([data-busy])').forEach((el) => {
+    el.dataset.busy = '1'
+    const raw = el.textContent || ''
+    el.dataset.source = raw
+    if (!raw.trim())
+      return showDiagramProblem(el, undefined, '请在源码中输入 Mermaid 语句，例如 flowchart LR。', true)
+    serial = serial.then(async () => {
+      if (!el.isConnected) return
+      try {
+        engine ||= (await import('mermaid')).default
+        engine.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: dark ? 'dark' : 'neutral',
+          suppressErrorRendering: true,
+          fontFamily: 'Microsoft YaHei UI',
+          flowchart: { htmlLabels: false },
+          // Ask Mermaid to omit JavaScript click handlers. Static
+          // diagrams keep the actor boxes without the floating menu.
+          sequence: { forceMenus: true },
+        })
+        const { svg } = await engine.render('m' + crypto.randomUUID().replaceAll('-', ''), raw)
+        if (el.isConnected) {
+          const template = document.createElement('template')
+          template.innerHTML = svg
+          template.content.querySelectorAll('.actorPopupMenu').forEach((popup) => popup.remove())
+          // Mermaid's interactive menus may emit inline handlers, which
+          // are not supported in a static diagram or by our CSP.
+          for (const node of template.content.querySelectorAll('*'))
+            for (const attr of node.getAttributeNames()) if (/^on/i.test(attr)) node.removeAttribute(attr)
+          el.replaceChildren(template.content)
+          // Mermaid centres the tab and the caption independently. Increasing
+          // labelBoxWidth moves both by the same distance. Use the diagram's
+          // left gutter when the measured text would touch the tab.
+          for (const title of el.querySelectorAll<SVGTextElement>('.labelText + .loopText')) {
+            const label = title.previousElementSibling!
+            const tab = label.previousElementSibling
+            if (!(tab instanceof SVGPolygonElement) || !tab.matches('.labelBox')) continue
+            const box = tab.getBBox()
+            const shift = Math.ceil(box.x + box.width + 8 - title.getBBox().x)
+            if (shift <= 0) continue
+            const view = title.ownerSVGElement!.viewBox.baseVal
+            const extend = box.x - shift - 5 - view.x
+            if (extend < 0) {
+              view.x += extend
+              view.width -= extend
+            }
+            for (const item of [tab, label]) item.setAttribute('transform', 'translate(-' + shift + ',0)')
+          }
+          // Custom sequence backgrounds can be nearly the same colour
+          // as the theme's message labels. Keep the labels and arrows
+          // consistent and only shift the problematic background.
+          for (const [label, selector] of [
+            [el.querySelector('.messageText'), 'rect.rect'],
+            [el.querySelector('.noteText'), 'rect.note'],
+          ] as const) {
+            if (!label) continue
+            const contrast = contrastColor(getComputedStyle(label).fill)
+            for (const rect of el.querySelectorAll<SVGRectElement>(selector)) {
+              const fill = getComputedStyle(rect).fill
+              if (fill.startsWith('rgb(')) rect.style.fill = contrast(fill)
+            }
+          }
+        }
+      } catch (error) {
+        if (!el.isConnected) return
+        const { line, reason } = engine
+          ? diagramError(raw, error)
+          : { line: undefined, reason: '未能加载本地图表组件，请检查安装文件。' }
+        showDiagramProblem(el, line, reason)
+      }
+    })
+  })
+  return serial
+}
+
+// Reparse an isolated block and shift absolute positions. Fall back to the
+// full parser whenever boundaries, references or Markdown context can change.
+export function liveParser(id: string, live = true) {
+  let previous = '',
+    cache: Block[] = []
+  function incremental(src: string) {
+    if (!cache.length) return
+    // markdown-it appends the footnote list to the final block, even
+    // when the definitions live before it. Its offsets span other blocks.
+    if (cache.at(-1)?.html.includes('class="footnotes"')) return
+    const delta = src.length - previous.length
+    let at = 0
+    while (at < src.length && src.charCodeAt(at) === previous.charCodeAt(at)) at++
+    const index = cache.findLastIndex((b) => b.from <= at)
+    const block = cache[index]
+    if (!block) return
+    const list = block.type === 'bullet_list_open' || block.type === 'ordered_list_open'
+    if (!list && !['paragraph_open', 'heading_open', 'fence'].includes(block.type)) return
+    const start = block.from,
+      end = cache[index + 1]?.from ?? previous.length
+    if (start && src.slice(start - 2, start) !== '\n\n') return
+    if (cache[index + 1] && src.slice(end + delta - 2, end + delta) !== '\n\n') return
+    if (end + delta <= start || src.slice(end + delta) !== previous.slice(end)) return
+    const next = src.slice(start, end + delta),
+      old = previous.slice(start, end)
+    // Adding indentation can turn a standalone paragraph or heading into
+    // another paragraph of the preceding item, across a blank separator.
+    if (cache[index - 1]?.type.endsWith('list_open') && /^[ \t]/.test(next)) return
+    if (list) {
+      // Lists can merge across blank lines. Preserve the first marker, and
+      // never detach a following indented block, a reference, or an opening
+      // fence from its surrounding document. Keep the entire list together
+      // so nested indentation and tight/loose paragraph rules are reevaluated.
+      const prefix = old.match(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/)?.[0]
+      if (!prefix || !next.startsWith(prefix) || (cache[index + 1] && /[ \t]/.test(src[end + delta]))) return
+      if (/[\[\]]|\x60{3}|~{3}|\$\$/.test(old + next)) return
+    } else if (block.type === 'fence') {
+      // Only the interior may change. A new early closing fence must not let
+      // a reference definition inside the edited region affect remote links.
+      const body = formatRange(old, 0, block.to - start)
+      if (
+        !body ||
+        at < start + body.from ||
+        !next.endsWith(old.slice(body.to - 1)) ||
+        body.to + delta < body.from
+      )
+        return
+    } else if (/[\[\]]/.test(next + old) || next.trimEnd().includes('\n') || old.trimEnd().includes('\n'))
+      return
+    const result = parse(next, id, live, !cache[index + 1], {
+      before: previousTextBlock(cache, index - 1),
+      after: cache[index + 1]?.type,
+      ordinal: cache[index + 1]?.items?.[0].ordinal,
+    })
+    if (result.length !== 1 || result[0].type !== block.type) return
+    if (block.type === 'fence' && result[0].to !== block.to - start + delta) return
+    const shift = (b: Block, amount: number) => ({
+      ...b,
+      from: b.from + amount,
+      to: b.to + amount,
+      html: b.html.includes('data-start=')
+        ? b.html.replace(
+            /(data-(?:start|end|limit)=")(\d+)"/g,
+            (_, name, n) => name + (Number(n) + amount) + '"',
+          )
+        : b.html,
+    })
+    const out = cache.slice()
+    out[index] = shift(result[0], start)
+    if (delta) for (let i = index + 1; i < out.length; i++) out[i] = shift(out[i], delta)
+    return out
+  }
+  return (src: string) => {
+    if (cache.length && previous === src) return cache
+    cache = incremental(src) ?? (live ? parse(src, id, true) : preview(src, id))
+    previous = src
+    return cache
+  }
+}

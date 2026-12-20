@@ -1,0 +1,253 @@
+import { codeBody, codeFrame, diagramFrame } from './codeBlock'
+import { inlineColumn, textExtent } from './sourceMap'
+import type MarkdownIt from 'markdown-it'
+import type Token from 'markdown-it/lib/token.mjs'
+
+// Editable text is a projection of the original source. The DOM is never serialized back
+// into Markdown. Positions are relative to a section so typing above it doesn't replace it.
+function escape(s: string) {
+  return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+function run(at: number, text: string, cls = '', html?: string, anchored = false) {
+  return (
+    '<span data-run="' +
+    at +
+    '"' +
+    (cls ? ' class="' + cls + '" data-ui' : '') +
+    (anchored ? ' data-code-length="' + text.length + '"' : '') +
+    '>' +
+    (html ?? escape(text)) +
+    '</span>'
+  )
+}
+export const stop = (at: number) => run(at, '', 'stop', '&#8203;')
+// Keep a single run for syntax tokens spanning several lines. Chromium
+// supplies no caret rect on a blank line in pre, and collapses the final
+// one entirely. Only empty rows need a non-source caret target.
+function codeRun(at: number, code: string, syntax: string, cls = '') {
+  if (!/^\n|\n\n|\n$/.test(code)) return run(at, code, cls, syntax)
+  const anchor = '<span data-ui class="codeStop">&#8203;</span>'
+  let next = 0
+  const html = syntax.replace(/\n/g, () => {
+    next = code.indexOf('\n', next) + 1
+    return next === code.length || code[next] === '\n' ? '\n' + anchor : '\n'
+  })
+  return run(at, code, cls, (code.startsWith('\n') ? anchor : '') + html, true)
+}
+function outdentStyle(depth: number) {
+  return ' style="margin-inline-start:calc(-' + depth + ' * var(--list-indent))"'
+}
+// The unfinished marker occupies a line of its own. It needs its own
+// formatting context too: WebView clamps the native caret of inline text
+// to the old list item's content edge even when Range reports the correct x.
+export function draftMarker(depth: number) {
+  return '<span class="draftMarker"' + outdentStyle(depth) + '>'
+}
+// Both projections use the same source-relative blank rows. Reading rows
+// have no text nodes, so they never leak invisible characters into selections.
+export function line(at: number, text: string, live: boolean, gap = false, exit = 0) {
+  const blank = /^[ \t]*$/.test(text)
+  if (!live && !blank) return ''
+  const cls = 'mdLine' + (gap && blank ? ' gap' : '')
+  const anchor = blank ? ' data-blank="' + at + '"' : ''
+  const content = live ? (text ? run(at, text) : stop(at)) : ''
+  return (
+    '<div class="' + cls + '"' + (exit && !text ? outdentStyle(exit) : '') + anchor + '>' + content + '</div>'
+  )
+}
+function special(at: number, text: string, html: string) {
+  return (
+    '<span class="expression">' +
+    codeRun(at, text, escape(text), 'notation') +
+    '<span class="result" contenteditable="false">' +
+    html +
+    '</span></span>'
+  )
+}
+export function flow(
+  md: MarkdownIt,
+  tokens: Token[],
+  src: string,
+  starts: number[],
+  base: number,
+  end: number,
+  env: object,
+  highlight: (language: string, code: string) => string,
+) {
+  const render = (token: Token) => md.renderer.render([token], md.options, env)
+  const plain = (a: number, b: number) => {
+    const raw = src.slice(a, b).replace(/\n$/, '')
+    return '<div class="mdLiteral">' + codeRun(a - base, raw, escape(raw)) + '</div>'
+  }
+  const content = (t: Token, prev?: Token) => {
+    const cell = t.meta?.cell
+    if (!cell && !t.map) return render(t)
+    const parts = t.content.split('\n')
+    const children = t.children || []
+    let idx = 0
+    return parts
+      .map((part, j) => {
+        const start = cell?.start ?? starts[t.map![0] + j]
+        const finish = cell?.end ?? (starts[t.map![0] + j + 1] ?? src.length + 1) - 1
+        const raw = src.slice(start, finish)
+        const off = cell ? 0 : inlineColumn(raw, part, j > 0)
+        const a = start - base
+        let until = idx
+        while (
+          until < children.length &&
+          children[until].type !== 'softbreak' &&
+          children[until].type !== 'hardbreak'
+        )
+          until++
+        const tokens = children.slice(idx, until)
+        idx = until + 1
+        if (off < 0) return run(a, raw)
+        const head = prev?.type === 'heading_open' && j === 0
+        const prefix = raw.slice(0, off)
+        let html = '',
+          pos = off
+        if (prefix && head) html += run(a, prefix, 'headingPrefix')
+        if (!prefix && !cell && j === 0 && prev?.type === 'heading_open' && !part) return run(a, raw)
+        // List and paragraph indentation is already supplied by the block layout.
+        // Retain the original offsets without spending the indentation twice.
+        if (prefix && !head && !prefix.trim()) html += run(a, prefix, 'pad')
+        const take = (n: number, cls = '') => {
+          if (n > 0) html += run(a + pos, raw.slice(pos, pos + n), cls)
+          pos += n
+        }
+        const literal = (n: number, tag: string, left: number, right: number) => {
+          html += '<' + tag + '>'
+          take(left, 'notation')
+          take(n - left - right)
+          take(right, 'notation')
+          html += '</' + tag.split(' ')[0] + '>'
+        }
+        for (const child of tokens) {
+          const kind = child.type
+          if (kind === 'text') {
+            let value = child.content
+            if (!value) continue
+            if (child.meta?.task !== undefined) {
+              html +=
+                '<input contenteditable="false" type="checkbox" tabindex="-1" data-start="' +
+                child.meta.task +
+                '" ' +
+                (value[1] === ' ' ? '' : 'checked') +
+                '> '
+              pos += 4
+              value = value.slice(4)
+            }
+            if (child.meta?.listExit) html += draftMarker(child.meta.listExit)
+            take(textExtent(raw, pos, value, md.utils.unescapeAll))
+            if (child.meta?.listExit) html += '</span>'
+          } else if (['em_open', 'strong_open', 's_open'].includes(kind)) {
+            html += '<' + child.tag + '>'
+            take(child.markup.length || 2, 'notation')
+          } else if (['em_close', 'strong_close', 's_close'].includes(kind)) {
+            take(child.markup.length || 2, 'notation')
+            html += '</' + child.tag + '>'
+          } else if (kind === 'code_inline') {
+            const len = child.markup.length,
+              close = raw.indexOf(child.markup, pos + len)
+            if (close >= 0) literal(close + len - pos, 'code', len, len)
+          } else if (kind === 'photo' || kind === 'image' || kind === 'direct' || kind === 'mathInline') {
+            const token = cell ? child.meta.token.replaceAll('|', '\\|') : child.meta.token
+            const at = raw.indexOf(token, pos)
+            if (at < 0) continue
+            take(at - pos)
+            if (kind === 'direct') {
+              const left = child.meta.wiki ? (token.indexOf('|') >= 0 ? token.indexOf('|') + 1 : 2) : 1
+              const right = child.meta.wiki ? 2 : token.length - token.indexOf('](')
+              literal(
+                token.length,
+                'a title="按住 Ctrl 单击打开链接" data-href="' +
+                  md.utils.escapeHtml(child.meta.src) +
+                  '"' +
+                  (child.meta.wiki ? ' data-wiki="1"' : ''),
+                left,
+                right,
+              )
+            } else {
+              const result = md.renderer.renderInline([child], md.options, env)
+              html +=
+                stop(a + pos) +
+                (kind === 'mathInline' ? special(a + pos, token, result) : result) +
+                stop(a + pos + token.length)
+              pos += token.length
+            }
+          } else if (kind === 'link_open') {
+            html +=
+              '<a title="按住 Ctrl 单击打开链接" data-href="' +
+              md.utils.escapeHtml(child.attrGet('href') || '') +
+              '">'
+            if (raw[pos] === '<' || raw[pos] === '[') take(1, 'notation')
+          } else if (kind === 'link_close') {
+            const closing = raw.slice(pos).match(/^(?:>|\](?:\[[^\]]*\]|\([^)]*\))?)/)
+            if (closing) take(closing[0].length, 'notation')
+            html += '</a>'
+          }
+        }
+        if (pos < raw.length) take(raw.length - pos)
+        if (!raw.slice(off) || /\[.\] $/.test(raw)) html += stop(a + raw.length)
+        if (cell && cell.limit > finish) html += run(finish - base, src.slice(finish, cell.limit), 'pad')
+        return html
+      })
+      .join('<br>')
+  }
+  const pieces: string[] = []
+  for (const [i, t] of tokens.entries()) {
+    const a = t.map ? starts[t.map[0]] : base
+    const b = t.map ? (starts[t.map[1]] ?? src.length) : end
+    if (t.type === 'inline') pieces.push(content(t, tokens[i - 1]))
+    else if (t.type === 'fence' || t.type === 'math' || t.type === 'hr') {
+      const raw = t.meta?.openEnd ? src.slice(a, b) : src.slice(a, b).replace(/\n$/, '')
+      if (t.type !== 'fence' || /^mermaid(?:\s|$)/i.test(t.info.trim())) {
+        const content = special(a - base, raw, render(t))
+        pieces.push(
+          '<div class="mdBlock">' + (t.type === 'fence' ? diagramFrame(t, content) : content) + '</div>',
+        )
+      } else {
+        const first = raw.split('\n', 1)[0]
+        const close = raw.slice(raw.lastIndexOf('\n') + 1)
+        const closed = t.meta?.closed
+        const code = raw.slice(first.length + 1, closed ? raw.length - close.length - 1 : undefined)
+        const bodyAt = a - base + first.length + 1
+        const adjacent = closed && !t.level && raw.length === first.length + close.length + 1
+        const lang = t.info.trim().split(/\s/, 1)[0].toLowerCase()
+        const marker = (at: number, text: string) => '<div class="mdFence">' + run(at, text) + '</div>'
+        pieces.push(
+          codeFrame(
+            t,
+            run(a - base, first),
+            (adjacent ? '<pre class="emptyFence"><code>' : '<pre><code>') +
+              (code
+                ? codeRun(bodyAt, code, code === codeBody(t) ? highlight(lang, code) : escape(code))
+                : adjacent ||
+                    (raw.includes('\n') && (!closed || raw.length > first.length + close.length + 1))
+                  ? stop(bodyAt)
+                  : '') +
+              '</code></pre>' +
+              (closed ? marker(a - base + raw.length - close.length, close) : ''),
+            true,
+          ),
+        )
+      }
+    } else if (t.type === 'code_block') pieces.push(codeFrame(t, 'text', plain(a, t.level ? b : end), true))
+    else if (t.type === 'list_item_open' && t.meta?.emptyAt !== undefined) {
+      // Empty items can own blank lines. Their editable marker ends at the first EOL.
+      pieces.push(render(t), stop(t.meta.emptyAt))
+    } else if (t.type === 'footnote_block_open') {
+      pieces.push(
+        '<div contenteditable="false">' + md.renderer.render(tokens.slice(i), md.options, env) + '</div>',
+      )
+      break
+    } else if (t.type === 'table_open' && t.level > 0) {
+      // Nested tables include block quotes or list indentation outside each row.
+      // Preserve their prefixes in a literal editable block.
+      return plain(base, end)
+    } else if (md.renderer.rules[t.type])
+      pieces.push(md.renderer.rules[t.type]!(tokens, i, md.options, env, md.renderer))
+    else pieces.push(md.renderer.renderToken(tokens, i, md.options))
+  }
+  return pieces.join('')
+}

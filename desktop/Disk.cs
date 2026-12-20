@@ -1,0 +1,465 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Text.RegularExpressions;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using System.Collections.Generic;
+using Map = System.Collections.Generic.Dictionary<string, object>;
+
+namespace JunMD
+{
+static class Disk
+{
+    public static readonly string Home =
+        Environment.GetEnvironmentVariable("JUNMD_PROFILE") ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JunMD");
+    public static readonly string Drafts = Path.Combine(Home, "Drafts");
+    static readonly string Session = Path.Combine(Home, "workspace.json");
+    static readonly object Gate = new object();
+    static readonly object ImageGate = new object();
+    static readonly HttpClient Http =
+        new HttpClient { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 52428800 };
+    public static bool Markdown(string path)
+    {
+        return Regex.IsMatch(path, @"\.(md|mdown|markdown|mkd|mdx)$", RegexOptions.IgnoreCase);
+    }
+    public static bool Image(string path)
+    {
+        return Regex.IsMatch(path, @"\.(png|jpe?g|webp|gif|bmp|svg|avif|ico|jfif)$", RegexOptions.IgnoreCase);
+    }
+    public static string Mime(string path)
+    {
+        string ext = Path.GetExtension(path).ToLower().TrimStart('.');
+        return "image/" + (ext == "svg" ? "svg+xml" : ext == "jpg" || ext == "jfif" ? "jpeg" : ext);
+    }
+    public static string Hash(byte[] data)
+    {
+        using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
+    }
+    // Validate the containers that boot needs before choosing the primary.
+    // Older sessions omit entire sections. Leave future versions untouched.
+    static bool Rows(object value, Func<Map, bool> valid)
+    {
+        var list = value as System.Collections.IList;
+        return list != null && list.Cast<object>().All(x => x is Map && valid((Map)x));
+    }
+    static bool TreeEntry(Map item)
+    {
+        return item.ContainsKey("children") && Rows(item["children"], TreeEntry);
+    }
+    static bool Layout(object value)
+    {
+        var split = value as Map;
+        if (split == null) return false;
+        if (!split.ContainsKey("pane"))
+            return split.ContainsKey("a") && split.ContainsKey("b") && Layout(split["a"]) && Layout(split["b"]);
+        var pane = split["pane"] as Map;
+        return pane != null && pane.ContainsKey("spot") && pane["spot"] is Map &&
+               pane.ContainsKey("memory") && pane["memory"] is Map &&
+               pane.ContainsKey("past") && Rows(pane["past"], v => true) &&
+               pane.ContainsKey("future") && Rows(pane["future"], v => true);
+    }
+    static bool ValidWorkspace(Map workspace)
+    {
+        if (workspace == null || !workspace.ContainsKey("version")) return false;
+        if (!Object.Equals(workspace["version"], 1)) return true;
+        if (workspace.ContainsKey("tree") && !Rows(workspace["tree"], TreeEntry)) return false;
+        if (workspace.ContainsKey("layout") && !Layout(workspace["layout"])) return false;
+        foreach (var key in new[] { "records", "unsaved" })
+        {
+            if (!workspace.ContainsKey(key)) continue;
+            var records = workspace[key] as Map;
+            if (records == null) return false;
+            foreach (var value in records.Values)
+            {
+                var entry = value as Map;
+                if (entry == null) return false;
+                if (entry.ContainsKey("notes") && entry["notes"] != null &&
+                    !Rows(entry["notes"], note => true)) return false;
+            }
+        }
+        return true;
+    }
+    public static object State(out bool damaged)
+    {
+        damaged = false;
+        foreach (var f in new[] { Session, Session + ".bak" })
+            if (File.Exists(f))
+            {
+                var json = File.ReadAllText(f);
+                try
+                {
+                    var workspace = Json.Codec.Deserialize<Map>(json);
+                    if (!ValidWorkspace(workspace))
+                        throw new InvalidDataException("工作区内容不完整");
+                    return json;
+                }
+                catch (Exception error)
+                {
+                    if (!(error is ArgumentException || error is InvalidOperationException ||
+                          error is InvalidDataException))
+                        throw;
+                    // Don't rotate a damaged primary over the healthy backup on the next save.
+                    File.Move(f, f + ".damaged-" + DateTime.UtcNow.Ticks);
+                    damaged = true;
+                }
+            }
+        return null;
+    }
+    public static void WriteState(string json)
+    {
+        string tmp = Session + ".tmp";
+        File.WriteAllText(tmp, json);
+        if (File.Exists(Session))
+            File.Replace(tmp, Session, Session + ".bak", true);
+        else
+            File.Move(tmp, Session);
+    }
+    // Independent of workspace backup/restore. First line is the last version
+    // actually opened. Older entries prevent announcements repeating on rollback.
+    static readonly string Versions = Path.Combine(Home, "used-versions");
+    // A release can be acknowledged before its tour is even started.
+    static readonly string Tour = Path.Combine(Home, "tour-version");
+    public static string TourVersion()
+    {
+        try { return File.Exists(Tour) ? File.ReadAllText(Tour).Trim() : ""; }
+        catch (IOException) { return ""; }
+        catch (UnauthorizedAccessException) { return ""; }
+    }
+    public static void RememberTour(string current)
+    {
+        Version prior;
+        var seen = TourVersion();
+        if (Regex.IsMatch(seen, @"^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$") &&
+            Version.TryParse(seen, out prior) && prior >= new Version(current)) return;
+        var temp = Tour + ".tmp";
+        File.WriteAllText(temp, current);
+        if (File.Exists(Tour)) File.Replace(temp, Tour, null, true);
+        else File.Move(temp, Tour);
+    }
+    public static string[] UsedVersions()
+    {
+        if (!File.Exists(Versions)) return new string[0];
+        return File.ReadLines(Versions).Where(v => Regex.IsMatch(v, @"^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$"))
+            .Distinct().ToArray();
+    }
+    public static void RememberVersion(string current)
+    {
+        var used = UsedVersions();
+        if (used.FirstOrDefault() == current) return;
+        string tmp = Versions + ".tmp";
+        File.WriteAllLines(tmp, new[] { current }.Concat(used.Where(v => v != current)));
+        if (File.Exists(Versions)) File.Replace(tmp, Versions, null, true);
+        else File.Move(tmp, Versions);
+    }
+    // Longest signatures first. UTF-32LE starts with the UTF-16LE preamble.
+    static readonly Encoding[] UnicodeFormats = {
+        new UTF32Encoding(false, true, true), new UTF32Encoding(true, true, true),
+        new UnicodeEncoding(false, true, true), new UnicodeEncoding(true, true, true),
+        new UTF8Encoding(true, true)
+    };
+    static readonly Encoding Plain = new UTF8Encoding(false, true);
+    static readonly Encoding Chinese =
+        Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+    static Encoding Decode(byte[] bytes)
+    {
+        foreach (var format in UnicodeFormats)
+        {
+            var signature = format.GetPreamble();
+            if (bytes.Take(signature.Length).SequenceEqual(signature))
+                return format;
+        }
+        try
+        {
+            Plain.GetCharCount(bytes);
+            return Plain;
+        }
+        catch (DecoderFallbackException)
+        {
+            return Chinese;
+        }
+    }
+    static string Name(Encoding enc)
+    {
+        return enc.CodePage == 65001 && enc.GetPreamble().Length != 0 ? "bom" : enc.WebName;
+    }
+    static object Read(string path)
+    {
+        if (!Markdown(path))
+            throw new IOException("请选择 Markdown 文档");
+        var bytes = File.ReadAllBytes(path);
+        Encoding enc = Decode(bytes);
+        int skip = enc.GetPreamble().Length;
+        try
+        {
+            string text = enc.GetString(bytes, skip, bytes.Length - skip);
+            return new { text = text, hash = Hash(bytes), encoding = Name(enc) };
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidDataException("文件编码不完整或不匹配，请检查原件或转换编码后重试");
+        }
+    }
+    public static string StreamHash(Stream stream)
+    {
+        using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+    }
+    // Do not reopen a path for deletion after confirming the content of an earlier handle.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
+                                            FileMode mode, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref byte data, uint size);
+    static void DeleteVerified(string path, string hash)
+    {
+        const uint readAndDelete = 0x80000000 | 0x10000;
+        const int fileDispositionInfo = 4;
+        using (var handle = CreateFile(path, readAndDelete, FileShare.None, IntPtr.Zero, FileMode.Open, 0,
+                                       IntPtr.Zero))
+        {
+            if (handle.IsInvalid)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            using (var input = new FileStream(handle, FileAccess.Read))
+            {
+                if (StreamHash(input) != hash)
+                    throw new IOException("文件已变化，请重新核实");
+                byte remove = 1;
+                if (!SetFileInformationByHandle(handle, fileDispositionInfo, ref remove, 1))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+    }
+    static object Save(Map m)
+    {
+        var path = m.S("path");
+        if (!Markdown(path))
+            throw new IOException("请保留 Markdown 扩展名");
+        var enc = m.S("encoding");
+        var codec = enc == "" || enc == "utf-8" ? Plain : enc == "gb18030" ? Chinese :
+            UnicodeFormats.FirstOrDefault(f => String.Equals(Name(f), enc, StringComparison.OrdinalIgnoreCase));
+        if (codec == null)
+            throw new IOException("无法保留原编码，未写入文件");
+        var bytes = codec.GetPreamble().Concat(codec.GetBytes(m.S("text"))).ToArray();
+        WriteChecked(path, m.S("hash"), stream => stream.Write(bytes, 0, bytes.Length));
+        return Hash(bytes);
+    }
+    public static void WriteChecked(string path, string expected, Action<Stream> write,
+                                    CancellationToken token = default(CancellationToken))
+    {
+        var tmp = Path.Combine(Path.GetDirectoryName(path), "." + Guid.NewGuid() + ".tmp");
+        try
+        {
+            // Long exports must not block the editor's autosave gate.
+            using (var t = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
+            {
+                write(t);
+                t.Flush(true);
+            }
+            lock (Gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!File.Exists(path))
+                {
+                    if (expected != "")
+                        throw new IOException("原文件已移动或删除，请另存或重新定位");
+                    File.Move(tmp, path);
+                }
+                else
+                {
+                    // A handle pins the object but cannot pin its name across Replace.
+                    // Keep the version actually displaced until we know it was the one we read.
+                    string previous = tmp + ".bak";
+                    using (var original = new FileStream(path, FileMode.Open, FileAccess.Read,
+                                                         FileShare.Read | FileShare.Delete))
+                    {
+                        if (StreamHash(original) != expected)
+                            throw new IOException("外部版本已更改，未覆盖磁盘内容");
+                        token.ThrowIfCancellationRequested();
+                        if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+                            throw new IOException("文件为只读，请另存或解除只读后重试");
+                        File.Replace(tmp, path, previous, true);
+                        using (var displaced = File.OpenRead(previous))
+                            if (StreamHash(displaced) != expected)
+                                throw new IOException("保存时其他程序替换了原件。当前编辑已写入，外部版本保留在 " + previous);
+                    }
+                    File.Delete(previous);
+                }
+            }
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+                File.Delete(tmp);
+        }
+    }
+    public static byte[] Fetch(string src, out string ext)
+    {
+        if (src.StartsWith("data:image/"))
+        {
+            ext = src.Split(';') [0].Split('/') [1].Split('+')[0];
+            return Convert.FromBase64String(src.Substring(src.IndexOf(',') + 1));
+        }
+        if (Regex.IsMatch(src, @"^https?://", RegexOptions.IgnoreCase))
+        {
+            using (var res = Http.GetAsync(src).GetAwaiter().GetResult())
+            {
+                res.EnsureSuccessStatusCode();
+                var type = res.Content.Headers.ContentType;
+                if (type == null || !type.MediaType.StartsWith("image/"))
+                    throw new IOException("来源未返回图片");
+                ext = type.MediaType.Split('/') [1].Split('+')[0];
+                return res.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            }
+        }
+        if (!Image(src))
+            throw new IOException("不是可识别的图片");
+        ext = Path.GetExtension(src).Substring(1);
+        return File.ReadAllBytes(src);
+    }
+    static object Import(Map m)
+    {
+        string src = m.S("src"), dir = m.S("path"), ext;
+        byte[] bytes = Fetch(src, out ext);
+        if (!Image("a." + ext) || !Regex.IsMatch(ext, "^[a-zA-Z0-9]+$"))
+            throw new IOException("不支持此图片格式");
+        lock (ImageGate)
+        {
+            if (m.S("reuse") == "True" && src.StartsWith("data:image/"))
+            {
+                var match = Originals.Match(m, bytes);
+                if (match != null)
+                    return new { path = match, reused = true };
+            }
+            return StoreImage(src, dir, ext, bytes, m.S("preserveName") == "True");
+        }
+    }
+    static object StoreImage(string src, string dir, string ext, byte[] bytes, bool preserveName)
+    {
+        if (dir == "")
+            dir = Drafts;
+        string targetDir = Path.Combine(dir, "img");
+        Directory.CreateDirectory(targetDir);
+        if (preserveName && !Regex.IsMatch(Path.GetFileName(src), @"^jun-[0-9a-f]{32}\.\w+$"))
+            throw new IOException("无法保留随文图片名，请检查图片来源");
+        string name = preserveName || src.StartsWith(Drafts + @"\", StringComparison.OrdinalIgnoreCase)
+                          ? Path.GetFileName(src)
+                          : "jun-" + Guid.NewGuid().ToString("N") + "." + ext;
+        string target = Path.Combine(targetDir, name);
+        if (!File.Exists(target))
+        {
+            using (var f = new FileStream(target, FileMode.CreateNew)) f.Write(bytes, 0, bytes.Length);
+        }
+        else if (Hash(File.ReadAllBytes(target)) != Hash(bytes))
+            throw new IOException("图片重名，未覆盖");
+        return new { path = target, hash = Hash(bytes) };
+    }
+    // Conservatively reject a candidate even if another document only mentions its basename.
+    static bool Exclusive(string path, string hash, string[] universe, string[] removing)
+    {
+        if (!Regex.IsMatch(path, @"\\img\\jun-[0-9a-f]{32}\.\w+$") || !Image(path) || !File.Exists(path) ||
+            Hash(File.ReadAllBytes(path)) != hash)
+            return false;
+        var dir = Directory.GetParent(Path.GetDirectoryName(path)).FullName;
+        if ((File.GetAttributes(Path.GetDirectoryName(path)) & FileAttributes.ReparsePoint) != 0)
+            return false;
+        foreach (var doc in universe.Concat(Directory.EnumerateFiles(dir).Where(Markdown))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (removing.Contains(doc, StringComparer.OrdinalIgnoreCase))
+                continue;
+            if (!File.Exists(doc))
+                return false;
+            var bytes = File.ReadAllBytes(doc);
+            string text = Decode(bytes).GetString(bytes);
+            if (Uri.UnescapeDataString(text).IndexOf(Path.GetFileName(path),
+                                                     StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+        }
+        return true;
+    }
+    public static object Execute(string op, Map m)
+    {
+        var path = m.S("path");
+        switch (op)
+        {
+        case "updates":
+            return Updates.Check(m.S("feed"), m.S("local") == "True");
+        case "prepareUpdate":
+            Updates.Prepare(m.S("version"));
+            return true;
+        case "read":
+            return Read(path);
+        case "save":
+            return Save(m);
+        case "exists":
+            return File.Exists(path) || Directory.Exists(path);
+        case "image":
+            return Import(m);
+        case "releaseDraft":
+            string saved = m.S("dest");
+            if (Path.GetDirectoryName(Path.GetFullPath(path)) == Path.Combine(Drafts, "img") &&
+                Regex.IsMatch(Path.GetFileName(path), @"^jun-[0-9a-f]{32}\.\w+$") &&
+                !saved.StartsWith(Drafts, StringComparison.OrdinalIgnoreCase) && File.Exists(saved) &&
+                Hash(File.ReadAllBytes(saved)) == m.S("hash") && Hash(File.ReadAllBytes(path)) == m.S("hash"))
+                DeleteVerified(path, m.S("hash"));
+            return null;
+        case "findFile":
+            string name = m.S("name");
+            if (name == Path.GetFileName(name) && Directory.Exists(path))
+            {
+                var directories = new List<string> { path };
+                for (int i = 0; i < directories.Count && i < 1500; i++)
+                    try
+                    {
+                        var dir = directories[i];
+                        string candidate = Path.Combine(dir, name);
+                        if (File.Exists(candidate))
+                            return candidate;
+                        directories.AddRange(Directory.GetDirectories(dir).Where(
+                            d => !Path.GetFileName(d).StartsWith(".") &&
+                                 (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0));
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+            }
+            return null;
+        case "rename":
+            var newName = m.S("name").Trim();
+            if (!Markdown(path) || newName == "" || newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                newName.EndsWith("."))
+                throw new IOException("文件名无效");
+            string dest = Path.Combine(Path.GetDirectoryName(path), newName + Path.GetExtension(path));
+            if (File.Exists(dest) && !String.Equals(dest, path, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("已有同名文件");
+            lock (Gate) File.Move(path, dest);
+            return dest;
+        case "exclusive":
+            try
+            {
+                return Exclusive(path, m.S("hash"), m.List("all"), m.List("remove"));
+            }
+            catch
+            {
+                return false;
+            }
+        case "delete":
+            lock (Gate)
+            {
+                if (!File.Exists(path))
+                    throw new IOException("文件已不存在");
+                if (!Markdown(path) && !Exclusive(path, m.S("hash"), m.List("all"), new string[0]))
+                    throw new IOException("图片可能仍被使用，已保留");
+                DeleteVerified(path, m.S("hash"));
+            }
+            return true;
+        }
+        throw new InvalidOperationException("未知请求 " + op);
+    }
+}
+}

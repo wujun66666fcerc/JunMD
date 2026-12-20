@@ -1,0 +1,2754 @@
+import { LanguagePicker } from './languagePicker'
+import { InternalLink, findHeading } from './internalLinks'
+import { formulaRange, liveScope, sourceScope } from './selectionScope'
+import {
+  pasteDiagramLine,
+  eraseEmptyFence,
+  fenceBody,
+  fenceHeader,
+  pasteInFence,
+  setLanguage,
+} from './codeLanguage'
+import { formatCode, formatRange } from './codeBlock'
+import { resizeDrag, trimResizeEnd } from './resizeDrag'
+import { zoomKey, zoomDrag, restoreZoom } from './codeZoom'
+import {
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  ListTree,
+  MoreHorizontal,
+  Replace,
+  TriangleAlert,
+  X,
+} from 'lucide-react'
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { copyText, dropped, host, pasteInto } from './bridge'
+import { Arrow, Btn, drag, Sidebar, Welcome, usePopupPosition } from './common'
+import {
+  copyImage,
+  follow,
+  fromRaw,
+  importImage,
+  light,
+  link,
+  lookup,
+  paste,
+  textIndex,
+  mixedSelection,
+  rawOffset,
+  transfer,
+} from './content'
+import { Library, fileMenu } from './library'
+import { DocumentTitle } from './documentTitle'
+import { Block, diagrams, preview, liveParser } from './markdown'
+import { imgUrl, markdown, Pane, panes, web } from './model'
+import { annotate, useNotes } from './notes'
+import { MarginNotes } from './marginNotes'
+import {
+  actions,
+  active,
+  ask,
+  change,
+  cancelOpen,
+  close,
+  docs,
+  edit,
+  emit,
+  files,
+  history,
+  type Insertion,
+  trackInsertion,
+  Jump,
+  menu,
+  meta,
+  mode,
+  push,
+  relink,
+  s,
+  save,
+  schedule,
+  select,
+  toast,
+  ui,
+  warn,
+} from './store'
+
+import { useMatches } from './useMatches'
+import { pairInput } from './pairInput'
+import { align, Rail, showLine, showSourceMatch } from './scroll'
+import { pictureSpan } from './sourceMap'
+import { adjacentCaret, atLine } from './mediaMove'
+import { dragMedia, mediaItem } from './mediaDrag'
+import { tableEdit, tableCommands, type Command } from './table'
+import { ObjectCopy, objectText, copyFeedback } from './objectCopy'
+import {
+  blankOffset,
+  imageEdge,
+  readAnchor,
+  livePoint,
+  readingOffset,
+  readingLine,
+  lineScroll,
+} from './landing'
+import { Insert, blockTemplates, type BlockKind } from './insert'
+import { TableTools } from './tableTools'
+import { runOffset, pointAt, setLiveRange, selected, cellAt, cellIndex, elementOf, expose } from './cursor'
+import { useLive, cellInput } from './live'
+import {
+  format,
+  insertFence,
+  listCut,
+  listEnter,
+  quoteEnter,
+  listErase,
+  listDraft,
+  listPictures,
+  separateParagraph,
+  listEdit,
+  type Edit,
+} from './writing'
+import { indentLines, styleLines } from './lineCommands'
+import { hint, resolveKey, bindings, type Action } from './shortcuts'
+type Items = Parameters<typeof menu>[2]
+const Output = memo(function Output({ html }: { html: string }) {
+  return <div className="rendered" dangerouslySetInnerHTML={{ __html: html }} />
+})
+// Selecting a pane or opening its menu should not reconcile thousands of
+// unchanged Markdown sections. Only content and rendering inputs matter.
+// Reconcile a small group only if its rendered content changed. An insertion
+// usually shifts every following offset but leaves the HTML untouched.
+type Repair = { index: number; generation: number }
+const BlockGroup = memo(
+  function BlockGroup({ blocks, first, repair }: { blocks: Block[]; first: number; repair?: Repair }) {
+    return blocks.map((b, i) => (
+      <section key={i} data-block={first + i} data-from={b.from}>
+        <Output key={repair?.index === first + i ? repair.generation : 0} html={b.html} />
+      </section>
+    ))
+  },
+  (a, b) =>
+    a.first === b.first &&
+    a.repair === b.repair &&
+    a.blocks.length === b.blocks.length &&
+    a.blocks.every((item, i) => item.html === b.blocks[i].html),
+)
+const RenderedBlocks = memo(function RenderedBlocks({
+  blocks,
+  theme,
+  revision,
+  paper,
+}: {
+  blocks: Block[]
+  theme: string
+  revision: Repair
+  paper: React.RefObject<HTMLDivElement | null>
+}) {
+  const last = useRef<Block[]>([])
+  useLayoutEffect(() => {
+    const old = last.current
+    const nodes = paper.current?.children
+    if (nodes && old.length)
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].from !== old[i]?.from) nodes[i].setAttribute('data-from', String(blocks[i].from))
+      }
+    last.current = blocks
+  }, [blocks, paper])
+  const groups = []
+  for (let i = 0; i < blocks.length; i += 64)
+    groups.push(
+      <BlockGroup
+        key={i + '-' + theme}
+        repair={revision.index >= i && revision.index < i + 64 ? revision : undefined}
+        first={i}
+        blocks={blocks.slice(i, i + 64)}
+      />,
+    )
+  return groups
+})
+const SourceMirror = memo(function SourceMirror({ blocks, text }: { blocks: Block[]; text: string }) {
+  return (
+    <div className="mirror" aria-hidden="true">
+      {blocks.map((b, i) => (
+        <span key={i} data-from={b.from}>
+          {text.slice(b.from, blocks[i + 1]?.from ?? text.length) + (i === blocks.length - 1 ? '\u200b' : '')}
+        </span>
+      ))}
+    </div>
+  )
+})
+type ChapterListener = React.MutableRefObject<((offset: number) => void) | null>
+function Outline({
+  p,
+  blocks,
+  notify,
+  dismiss,
+}: {
+  p: Pane
+  blocks: Block[]
+  notify: ChapterListener
+  dismiss?: () => void
+}) {
+  const titles = useMemo(() => blocks.filter((b) => b.level), [blocks])
+  // Position changes after normal typing do not change the outline rows.
+  // Resolve offsets from the latest commit, including when a branch is collapsed.
+  const positions = useRef(titles)
+  const shape = useMemo(() => {
+    const folds = new Set(p.fold)
+    return JSON.stringify(titles.map((b) => [b.level, b.title, folds.has(b.from)]))
+  }, [titles, p.fold])
+  const tree = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    positions.current = titles
+  }, [titles])
+  // Keep scrolling off React's render path, including documents with thousands of headings.
+  useLayoutEffect(() => {
+    const list = tree.current!
+    const visible = [...list.querySelectorAll<HTMLElement>('[data-heading]')]
+    const indices = visible.map((el) => Number(el.dataset.heading))
+    let current = list.querySelector<HTMLElement>('.current')
+    notify.current = (offset) => {
+      let lo = 0,
+        hi = indices.length
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (positions.current[indices[mid]].from <= offset) lo = mid + 1
+        else hi = mid
+      }
+      const next = visible[lo - 1] || null
+      if (next === current) return
+      current?.classList.remove('current')
+      current = next
+      if (!next) return
+      next.classList.add('current')
+      if (next.offsetTop < list.scrollTop) list.scrollTop = next.offsetTop
+      else if (next.offsetTop + next.offsetHeight > list.scrollTop + list.clientHeight)
+        list.scrollTop = next.offsetTop + next.offsetHeight - list.clientHeight
+    }
+    notify.current(p.spot.offset)
+    return () => {
+      notify.current = null
+    }
+  }, [shape, notify])
+  const rows = useMemo(() => {
+    let folded = 7
+    return titles.map((b, i) => {
+      if (b.level > folded) return null
+      const fold = p.fold.includes(b.from),
+        sub = titles[i + 1]?.level > b.level
+      folded = fold ? b.level : 7
+      return (
+        <div key={i} className="heading" data-heading={i} style={{ paddingLeft: 4 + 13 * (b.level - 1) }}>
+          {sub ? (
+            <Btn
+              label={fold ? '展开子章节' : '折叠子章节'}
+              onClick={() => {
+                const at = positions.current[i].from
+                p.fold = fold ? p.fold.filter((n) => n !== at) : [...p.fold, at]
+                change()
+              }}
+            >
+              <Arrow fold={fold} />
+            </Btn>
+          ) : (
+            <i />
+          )}
+          <button
+            title={b.title}
+            onClick={() => {
+              actions[p.id]?.jump({ offset: positions.current[i].from, remember: true })
+              dismiss?.()
+            }}
+          >
+            {b.title}
+          </button>
+        </div>
+      )
+    })
+  }, [shape, p, dismiss])
+  return (
+    <Sidebar p={p} dismiss={dismiss}>
+      <div className="headings scroller" ref={tree}>
+        {!titles.length && (
+          <div className="empty">
+            <ListTree />
+            正文中的标题会显示在这里
+          </div>
+        )}
+        {rows}
+      </div>
+    </Sidebar>
+  )
+}
+export function PaneView({ p }: { p: Pane }) {
+  const m = meta(p.doc),
+    d = docs[p.doc],
+    multi = panes(s.layout).length > 1
+  const notify = useRef<((offset: number) => void) | null>(null)
+  const live = !!d && p.mode === 'edit' && !s.prefs.compareSource && !d.missing
+  const renderLive = useMemo(
+    () => (p.mode !== 'read' ? liveParser(p.doc, live) : null),
+    [p.mode, live, p.doc, m?.path],
+  )
+  const blocks = useMemo(
+    () => (renderLive && d ? renderLive(d.text) : preview(d?.text || '', p.doc)),
+    [p.doc, d?.text, m?.path, renderLive],
+  )
+  // A docked outline would leave only a few letters per heading in a narrow
+  // split. Temporarily show it over the text without changing the saved layout.
+  const paneRef = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(false)
+  const [peek, setPeek] = useState(false)
+  const transient = multi && compact
+  const showOutline = transient ? peek && s.active === p.id : p.outline
+  useLayoutEffect(() => {
+    if (!multi) return
+    const el = paneRef.current!
+    const resize = () => setCompact(el.clientWidth < 380)
+    const observer = new ResizeObserver(resize)
+    resize()
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [multi])
+  useEffect(() => {
+    if (!peek) return
+    if (!transient || s.active !== p.id || ui.focus) {
+      setPeek(false)
+      return
+    }
+    const close = (e: Event) => {
+      if (
+        e instanceof KeyboardEvent
+          ? e.key === 'Escape'
+          : !(e.target as Element).closest('.transient,.paneTitle [aria-label="章节大纲"]')
+      )
+        setPeek(false)
+    }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', close)
+    }
+  }, [peek, transient, s.active, ui.focus, p.id])
+  const outline =
+    showOutline && !ui.focus && m && !d?.missing ? (
+      <Outline p={p} blocks={blocks} notify={notify} dismiss={transient ? () => setPeek(false) : undefined} />
+    ) : null
+  const lib = !multi && !s.outer && s.library && !ui.focus ? <Library /> : null
+  const side = (side: 'left' | 'right') => (
+    <>
+      {side === 'left' && p.side === side && outline}
+      {s.side === side && lib}
+      {side === 'right' && p.side === side && outline}
+    </>
+  )
+  return (
+    <div
+      className={'pane ' + (s.active === p.id ? 'active ' : '') + (multi ? 'multiple' : '')}
+      ref={paneRef}
+      data-pane={p.id}
+      onMouseDownCapture={(e) => {
+        if (!(e.target as Element).closest('.library,.closePane')) select(p)
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+      }}
+      onDrop={async (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        const paths = await dropped(e.dataTransfer)
+        if (paths.length) files(paths, p)
+      }}
+    >
+      {side('left')}
+      <div className="center">
+        {!ui.focus && multi && (
+          <header className="paneTitle" onContextMenu={(e) => e.preventDefault()}>
+            <DocumentTitle p={p} position="tab" />
+            {m && !d?.missing && (
+              <Btn
+                label="章节大纲"
+                on={showOutline}
+                onClick={() => {
+                  if (transient) return setPeek(!peek)
+                  p.outline = !p.outline
+                  change()
+                }}
+              >
+                <ListTree />
+              </Btn>
+            )}
+            {m && (
+              <Btn
+                popup
+                label="分区菜单"
+                onClick={(e) => {
+                  select(p)
+                  fileMenu(p, e.clientX, e.clientY, e.currentTarget)
+                }}
+              >
+                <MoreHorizontal />
+              </Btn>
+            )}
+            <Btn
+              cls="closePane"
+              label="关闭分区"
+              onMouseDown={(e) => {
+                if (s.active !== p.id) e.preventDefault()
+              }}
+              onClick={() => close(p)}
+            >
+              <X />
+            </Btn>
+          </header>
+        )}
+        {!m || !d ? (
+          <Welcome p={p} />
+        ) : (
+          <Reader key={p.doc} p={p} blocks={blocks} setOffset={(n) => notify.current?.(n)} />
+        )}
+      </div>
+      {side('right')}
+    </div>
+  )
+}
+function FindPanel({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null)
+  usePopupPosition(panel, (el) => {
+    const area = el.parentElement!.getBoundingClientRect()
+    const header = el.parentElement!.querySelector('.paneTitle')
+    return {
+      x: area.right - 12 - el.offsetWidth,
+      y: (header?.getBoundingClientRect().bottom ?? area.top) + 8,
+    }
+  })
+  return (
+    <div
+      className="find pop"
+      role="search"
+      ref={panel}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          e.stopPropagation()
+          onClose()
+        }
+      }}
+    >
+      {children}
+    </div>
+  )
+}
+
+function WordCount({ blocks }: { blocks: Block[] }) {
+  const count = useMemo(() => blocks.reduce((sum, b) => sum + b.words, 0).toLocaleString('zh-CN'), [blocks])
+  return (
+    <span className="wordCount" aria-label={'总字数 ' + count + ' 字'}>
+      {count} 字
+    </span>
+  )
+}
+function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset: (n: number) => void }) {
+  const d = docs[p.doc],
+    m = meta(p.doc),
+    isEdit = p.mode === 'edit' || p.mode === 'raw',
+    raw = p.mode === 'raw',
+    live = isEdit && !raw && !s.prefs.compareSource && !d.missing
+  const scroll = useRef<HTMLDivElement>(null),
+    paper = useRef<HTMLDivElement>(null),
+    input = useRef<HTMLTextAreaElement>(null)
+  const sourceView = useRef<HTMLDivElement>(null)
+  const sync = useRef(new WeakMap<HTMLElement, number>())
+  const scrollLeader = useRef<HTMLElement | null>(null)
+  // A blank-area double click has no reading row to preserve. Reveal the
+  // insertion point instead of restoring the old scroll offset after mounting.
+  const targetSpot = useRef<
+    | 'end'
+    | {
+        at: number
+        y: number
+        lineY?: number
+        row?: number
+        anchor?: ReturnType<typeof readAnchor>
+      }
+    | null
+  >(null)
+  type EditorRange = { at: number; end: number; backward?: boolean }
+  const caret = useRef<
+    | (EditorRange & { moved?: boolean; outside?: boolean; background?: boolean; previewDiagram?: boolean })
+    | null
+  >(null)
+  const [revision, refresh] = useState<Repair>({ index: -1, generation: 0 })
+  const [linkTarget, setLinkTarget] = useState<{ from: number; to: number; text: string } | null>(null)
+  const [picker, showPicker] = useState<{
+    anchor: HTMLElement
+    start: number
+    lang: string
+    text: string
+    mode: string
+  } | null>(null)
+  useLayoutEffect(() => {
+    if (
+      picker &&
+      (picker.text !== d.text || picker.mode !== p.mode || !picker.anchor.isConnected || s.active !== p.id)
+    )
+      showPicker(null)
+  }, [picker, d.text, p.mode, s.active, live, revision, s.prefs.theme])
+  const [ratio, setRatio] = useState(0.48)
+  const [find, setFind] = useState(false),
+    [replace, setReplace] = useState(false),
+    [q, setQ] = useState(''),
+    [sub, setSub] = useState(''),
+    [hitOffset, setHitOffset] = useState(0)
+  const queryInput = useRef<HTMLInputElement>(null)
+  const [flash, setFlash] = useState(''),
+    [photo, setPhoto] = useState<HTMLElement | null>(null)
+  const restoring = useRef(false),
+    composing = useRef(false)
+  // Distinguish the position applied by the browser from the requested
+  // bookmark. A short, still loading page can temporarily clamp it to zero.
+  const applied = useRef<{ spot: Pane['spot']; y: number } | null>(null)
+  function restoredHere(view: HTMLElement) {
+    return applied.current?.spot === p.spot && applied.current.y === view.scrollTop
+  }
+  const [cell, setCell] = useState<HTMLTableCellElement | null>(null)
+  const [preedit, setPreedit] = useState<string | null>(null)
+  type SourceSelection = { at: number; end: number; direction: HTMLTextAreaElement['selectionDirection'] }
+  const sourceStart = useRef<(SourceSelection & { text: string }) | null>(null)
+  const beforeInput = useRef<(SourceSelection & { kind: string }) | null>(null)
+  function sourceSelection(el: HTMLTextAreaElement): SourceSelection {
+    return { at: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection }
+  }
+  const horizontal = useRef<number | null>(null)
+  const lastSelection = useRef<EditorRange | null>(null)
+  function backwardSelection() {
+    if (input.current) return input.current.selectionDirection === 'backward'
+    const sel = getSelection()
+    const r = paper.current && selected(paper.current)
+    return r
+      ? !r.collapsed && sel?.anchorNode === r.endContainer && sel.anchorOffset === r.endOffset
+      : !!lastSelection.current?.backward
+  }
+  const notes = useNotes(p, paper, () => setPhoto(null), live ? toggleStyle : undefined)
+  const pair = useRef<ReturnType<typeof pairInput>>(undefined)
+  useLayoutEffect(() => {
+    const el = live ? paper.current : input.current
+    if (!el || (!s.prefs.pairBrackets && !s.prefs.pairMarkdown)) return
+    const handle = (event: Event) => {
+      const e = event as InputEvent
+      if (e.defaultPrevented || !e.cancelable || composing.current || e.isComposing || e.target !== el) return
+      if (e.inputType !== 'insertText' && e.inputType !== 'deleteContentBackward') return
+      const [from, to] = range()
+      if (from !== to) return
+      const block = blocks.findLast((b) => b.from <= from)
+      const literal =
+        !!block && block.to >= from && ['fence', 'code_block', 'math', 'table_open'].includes(block.type)
+      pair.current = pairInput(e, d, from, pair.current, literal, commit, begin)
+    }
+    el.addEventListener('beforeinput', handle, true)
+    return () => el.removeEventListener('beforeinput', handle, true)
+  })
+  useLayoutEffect(
+    () => () => {
+      pair.current?.release()
+      pair.current = undefined
+    },
+    [live, p.mode, d, s.prefs.pairBrackets, s.prefs.pairMarkdown],
+  )
+  useLayoutEffect(
+    () => restoreZoom(section, m.codeZoom, m.formulaZoom, m.codeSize),
+    [blocks, p.mode, live, revision, s.prefs.theme, m.codeZoom, m.formulaZoom, m.codeSize],
+  )
+  useLive(live, paper, {
+    value: d.text,
+    block: (node) => blocks[Number(elementOf(node)?.closest('section')?.dataset.block)],
+    offsets: range,
+    commit,
+    begin,
+    setCell,
+    table: operate,
+    composing,
+    refresh: (at, end, index) => {
+      caret.current = { at, end }
+      refresh((old) => ({ index, generation: old.generation + 1 }))
+    },
+  })
+  const pasteQueue = useRef(Promise.resolve())
+  const cutting = useRef(false)
+  const [exact, setExact] = useState(false),
+    [regex, setRegex] = useState(false)
+  const { hits, lengths, message } = useMatches(find && q ? d.text : '', find ? q : '', exact, regex)
+  const hit = useMemo(() => {
+    const i = hits.findIndex((offset) => offset >= hitOffset)
+    return i < 0 ? 0 : i
+  }, [hits, hitOffset])
+  function closeFind() {
+    setFind(false)
+    setFlash('')
+    if (s.active !== p.id || !isEdit) return
+    if (input.current) {
+      input.current.focus({ preventScroll: true })
+      showLine(input.current, input.current.selectionStart, true)
+    } else if (live && lastSelection.current) {
+      caret.current = lastSelection.current
+      applyCaret()
+    }
+  }
+  // Sections stay in source and layout order. Avoid walking every paragraph on scroll.
+  function blockTop(item: HTMLElement) {
+    return item.offsetTop + (raw ? input.current!.parentElement!.offsetTop : 0)
+  }
+  function nearest(value: number, byHeight = false) {
+    const list = raw
+      ? input.current?.parentElement?.querySelector('.mirror')?.children
+      : paper.current?.children
+    if (!list?.length) return
+    let lo = 0,
+      hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1,
+        item = list[mid] as HTMLElement
+      if ((byHeight ? blockTop(item) : Number(item.dataset.from || 0)) <= value) lo = mid + 1
+      else hi = mid
+    }
+    return list[Math.max(0, lo - 1)] as HTMLElement
+  }
+  function section(at: number) {
+    return nearest(at)
+  }
+  function couple(view: HTMLDivElement) {
+    const sc = scroll.current,
+      source = sourceView.current
+    if (!sc || !source || restoring.current) return
+    const expected = sync.current.get(view)
+    sync.current.delete(view)
+    if (expected === view.scrollTop) return
+    scrollLeader.current = view
+    const other = view === sc ? source : sc
+    align(view, other)
+    sync.current.set(other, other.scrollTop)
+  }
+  function capture() {
+    const sc = scroll.current
+    if (!sc || restoring.current || p.doc !== d.id || restoredHere(sc)) return
+    applied.current = null
+    const y = sc.scrollTop,
+      ratio = y / Math.max(1, sc.scrollHeight - sc.clientHeight)
+    // Two short source rows can fit inside the outline's 58px lookahead.
+    // Keep a just-restored block until the user actually scrolls away.
+    const previous = raw ? section(p.spot.offset) : undefined
+    const n = previous && Math.abs(blockTop(previous) + p.spot.dy - y) < 1 ? previous : nearest(y + 58, true)
+    p.spot = { y, ratio, offset: Number(n?.dataset.from || 0), dy: n ? y - blockTop(n) : 0 }
+    if (n && p.spot.dy > 0 && n.offsetHeight) {
+      if (raw) p.spot.rawProgress = p.spot.dy / n.offsetHeight
+      if (!isEdit && n.firstElementChild?.firstElementChild?.classList.contains('codebox'))
+        p.spot.codeProgress = p.spot.dy / n.offsetHeight
+      else if (!isEdit && n.offsetHeight > 58) p.spot.line = readingLine(sc, n)
+    }
+    setOffset(p.spot.offset)
+    schedule()
+  }
+  function restore() {
+    const sc = scroll.current
+    if (!sc) return
+    if (targetSpot.current === 'end') {
+      // The focused editor reveals its own caret. In comparison mode the
+      // companion preview may be much taller than the source (e.g. images).
+      if (sourceView.current) {
+        sc.scrollTop = sc.scrollHeight
+        sync.current.set(sc, sc.scrollTop)
+      }
+      return
+    }
+    if (targetSpot.current && !raw) {
+      const { at, y, row, lineY } = targetSpot.current
+      // A list is one section. Its preceding items can rewrap on entering
+      // edit mode, so restoring its top can put the actual caret off screen.
+      if (live && lineY !== undefined && paper.current) {
+        const rect = selected(paper.current)?.getBoundingClientRect()
+        if (rect?.height) {
+          sc.scrollTop += rect.top + rect.height / 2 - lineY
+          sync.current.set(sc, sc.scrollTop)
+          return
+        }
+      }
+      const block = section(at)
+      const item = (row !== undefined ? block?.querySelectorAll('tr')[row] : block) ?? block
+      if (item) {
+        sc.scrollTop += item.getBoundingClientRect().top - sc.getBoundingClientRect().top - y
+        sync.current.set(sc, sc.scrollTop)
+        return
+      }
+    }
+    const spot = p.spot,
+      n = section(spot.offset)
+    // A previous layout (especially a 1.5.13 fixed-height code box) can
+    // leave a bookmark in space no longer occupied by the current block.
+    let dy = spot.dy
+    if (n && !raw && spot.rawProgress !== undefined) dy = spot.rawProgress * n.offsetHeight
+    if (n && raw && spot.codeProgress !== undefined) dy = spot.codeProgress * n.offsetHeight
+    const code = !raw && n?.querySelector('.codebox')
+    if (n && code) {
+      if (!isEdit && spot.codeProgress !== undefined) dy = spot.codeProgress * n.offsetHeight
+      else if (dy > n.offsetHeight) dy = Math.max(0, n.offsetHeight - sc.clientHeight * 0.65)
+    }
+    const line = !isEdit && n && spot.line ? lineScroll(sc, n, spot.line) : undefined
+    const target = spot.y === 0 ? 0 : (line ?? (n ? blockTop(n) + dy : spot.y))
+    sc.scrollTop = target
+    // Keep the requested section through *all* intermediate layouts, even
+    // when a placeholder and the paragraphs below it already fill the view.
+    // Code and source conversions need a fresh bookmark after migration.
+    applied.current =
+      !isEdit && !code && spot.y > 0 && spot.rawProgress === undefined ? { spot, y: sc.scrollTop } : null
+    setOffset(spot.offset)
+  }
+  function finish() {
+    notes.cancelAttach()
+    window.getSelection()?.removeAllRanges()
+    caret.current = null
+    setCell(null)
+    setPhoto(null)
+    notes.dismiss()
+  }
+  function showDiagram(frame: Element) {
+    const edit = frame.querySelector<HTMLButtonElement>('[data-act="diagramEdit"]')
+    if (!edit || !paper.current) return
+    window.getSelection()?.removeAllRanges()
+    expose(paper.current, null)
+    edit.focus({ preventScroll: true })
+    edit.scrollIntoView({ block: 'nearest' })
+  }
+  function editDiagram(frame: Element) {
+    if (composing.current || d.missing || active() !== p) return
+    const section = frame.closest('section')!
+    const block = blocks[Number(section.dataset.block)]
+    if (block?.type !== 'fence') return
+    const body = fenceBody(d.text, block.from, block.to)
+    const errorLine = Number(frame.querySelector<HTMLElement>('.diagram')?.dataset.errorLine)
+    let at = body?.h.body ?? block.to
+    for (let i = 1; body && i < errorLine; i++) {
+      const next = d.text.indexOf('\n', at)
+      if (next < 0 || next >= body.limit) break
+      at = next + 1
+    }
+    if (!isEdit) {
+      targetSpot.current = {
+        at: block.from,
+        y: section.getBoundingClientRect().top - scroll.current!.getBoundingClientRect().top,
+      }
+      mode(p, 'edit')
+    }
+    // Adjacent fences have no physical body line. Do not change the document
+    // just to show the source. Put the caret at the end of the header.
+    begin(body?.adjacent ? body.h.body - 1 : at)
+  }
+  function applyCaret() {
+    const el = input.current
+    // While a native dialog is open the editor is inert. Keep the requested
+    // source range pending until the replacement editor can actually focus.
+    if (ui.settings || composing.current || !caret.current) return
+    const { backward, background } = caret.current
+    if (live && paper.current) {
+      const { moved, outside, previewDiagram } = caret.current
+      let { at, end } = caret.current
+      // Dropping or restoring an object is not a request to edit a
+      // neighbouring equation. Use the first typing position after the
+      // equation run (including the virtual stop at the end of the file).
+      if (moved) {
+        let i = blocks.findLastIndex((b) => b.from <= at)
+        while (blocks[i]?.type === 'math' && at < blocks[i].to) {
+          at = end = blocks[i++].to
+        }
+      }
+      const a = section(at),
+        b = section(end)
+      if (!a || !b) return
+      caret.current = null
+      lastSelection.current = { at, end, backward }
+      // Restoring a DOM selection would also focus the contenteditable.
+      if (background) return
+      const diagram = previewDiagram && a.querySelector('.diagramBlock')
+      if (diagram) return showDiagram(diagram)
+      const spot = targetSpot.current === 'end' ? null : targetSpot.current
+      const append =
+        (targetSpot.current === 'end' || (moved && at === d.text.length)) &&
+        a.querySelector('.afterBlock [data-run]')?.firstChild
+      const left = append
+        ? { node: append, offset: 0 }
+        : (livePoint(a, spot?.anchor) ?? pointAt(a, at, { moved, outside }))
+      if (spot) spot.anchor = undefined
+      const wide = elementOf(left.node)?.closest('.wide')
+      if (wide && horizontal.current !== null) wide.scrollLeft = horizontal.current
+      horizontal.current = null
+      // Either endpoint of a restored selection can touch a hidden diagram or formula.
+      const right = at === end ? left : pointAt(b, end, { outside })
+      setLiveRange(paper.current, backward ? right : left, backward ? left : right, !spot)
+      setCell(cellAt(right.node) ?? null)
+      return
+    }
+    if (!el) return
+    const { at, end } = caret.current
+    caret.current = null
+    if (!background) el.focus({ preventScroll: true })
+    el.setSelectionRange(at, end, backward ? 'backward' : 'forward')
+    if (!background) showLine(el, backward ? at : end, true)
+  }
+  function begin(at: number, end = at) {
+    caret.current = { at, end }
+    window.getSelection()?.removeAllRanges()
+    applyCaret()
+  }
+  function commit(op: Edit, merge = false, insertion?: Insertion) {
+    const original = op
+    op = listEdit(d.text, blocks, op, d.exit, live)
+    if (
+      live &&
+      op.from === op.to &&
+      op.from === d.text.length &&
+      !op.separated &&
+      paper.current &&
+      elementOf(selected(paper.current)?.startContainer ?? null)?.closest('.afterBlock') &&
+      !op.text.startsWith('\n')
+    ) {
+      const gap = d.text.endsWith('\n') ? '\n' : '\n\n'
+      op = {
+        ...op,
+        text: gap + op.text,
+        caret: op.caret === undefined ? undefined : op.caret + gap.length,
+        end: op.end === undefined ? undefined : op.end + gap.length,
+      }
+    }
+    const focus = live && paper.current ? elementOf(selected(paper.current)?.startContainer ?? null) : null
+    if (op.from === op.to && op.text && focus?.closest('.emptyFence') && op.from === range()[0]) {
+      op = { ...op, caret: op.caret ?? op.from + op.text.length, text: op.text + '\n' }
+    }
+    const { from, to, text } = op
+    let at = op.caret ?? from + text.length,
+      end = op.end ?? at
+    const keep = insertion && range()
+    const backward = backwardSelection()
+    const owner = document.activeElement
+    const background =
+      !!insertion && owner !== document.body && owner !== input.current && !paper.current?.contains(owner)
+    if (keep && (keep[0] !== insertion.from || keep[1] !== insertion.to)) {
+      const map = (x: number) => (x < from ? x : Math.max(from, x + text.length - (to - from)))
+      at = map(keep[0])
+      end = map(keep[1])
+    }
+    if (live && paper.current) {
+      horizontal.current = focus?.closest('.wide')?.scrollLeft ?? null
+    }
+    const next = d.text.slice(0, from) + text + d.text.slice(to)
+    if (next === d.text) {
+      if (!background) begin(at, end)
+      return
+    }
+    if (photo) setPhoto(null)
+    notes.dismiss()
+    caret.current = {
+      at,
+      end,
+      backward: !!keep && backward,
+      background,
+      previewDiagram: op.previewDiagram,
+      outside: from < to && !text && !focus?.closest('.expression.expose'),
+    }
+    const start = op.undoCaret ?? from
+    const prior = keep ?? (original.from !== original.to && !merge ? range() : undefined)
+    const typing =
+      merge && op === original && !text.includes('\n')
+        ? { owner: paper, kind: text ? 'insert' : start > from ? 'backspace' : 'delete', start, end: at }
+        : undefined
+    edit(d, next, {
+      from,
+      to,
+      typing,
+      undoCaret: keep?.[0] ?? start,
+      undoEnd: keep?.[1] ?? (prior?.[0] === start && prior[1] === original.to ? prior[1] : undefined),
+      undoBackward: backward,
+      exit: op.exit,
+      paragraphBreak: op.paragraphBreak,
+      insertion,
+    })
+  }
+  function write(from: number, to: number, str: string) {
+    commit({ from, to, text: str })
+  }
+  function toggleStyle(mark: string) {
+    const [a, b] = range()
+    if (d.text.slice(a, b).includes('\n')) return toast('请在同一行内选择要设置格式的文字')
+    commit(format(d.text, a, b, mark))
+  }
+  function insertLink() {
+    if (composing.current) return
+    if (live && paper.current) {
+      const r = selected(paper.current)
+      if (!r || elementOf(r.startContainer)?.closest('.codebox,.expression,a,code,.mdLiteral')) return
+    }
+    const [from, to] = range()
+    if (/[\n\[\]]/.test(d.text.slice(from, to))) return toast('请选择同一行内的普通文字')
+    notes.dismiss()
+    setLinkTarget({ from, to, text: d.text })
+  }
+  function addBlock(kind: BlockKind, at: number | 'start') {
+    const [, , before, label, after] = blockTemplates[kind]
+    const body = before + label + after
+    const block = at === 'start' ? undefined : blocks.findLast((b) => b.from <= at)
+    const below = at !== 'start' && block && block.type !== 'empty' && at < block.to
+    const i = at === 'start' ? 0 : below ? block.to : at
+    if (block?.type === 'fence' && !fenceBody(d.text, block.from, block.to)?.closed)
+      return toast('请先补全代码块的结束标记，再插入新内容')
+    if (!isEdit) mode(p, 'edit')
+    const caret = before.length,
+      end = caret + label.length
+    if (kind === 'fence' || kind === 'mermaid') {
+      // A fenced block interrupts a paragraph. Keep its original line ending
+      // on the far side of the new block, including any authored blank rows.
+      const start = below && d.text[i - 1] === '\n' ? i - 1 : i
+      commit(insertFence(d.text, start, start, body, caret, end, d.paragraphBreak))
+      return
+    }
+    const separate = (near: string, far: string) =>
+      !near || (near === '\n' && far === '\n') ? '' : near === '\n' ? '\n' : '\n\n'
+    const head = separate(d.text[i - 1], d.text[i - 2])
+    const tail = body.endsWith('\n\n') ? '' : separate(d.text[i], d.text[i + 1])
+    const start = i + head.length
+    commit({ from: i, to: i, text: head + body + tail, caret: start + caret, end: start + end })
+  }
+  function runCommand(id: Action) {
+    const [from, to] = range()
+    const block = blocks.findLast((b) => b.from <= from)
+    const target = live && paper.current ? elementOf(selected(paper.current)?.startContainer ?? null) : null
+    const cell = !!target?.closest('td,th')
+    const literal =
+      !!target?.closest('pre,.mdBlock,.mdLiteral') ||
+      (!live && block && block.to > from && ['fence', 'code_block', 'math'].includes(block.type))
+    // Ctrl+{ shares a physical key with the default ordered-list shortcut.
+    // In a blank nested row, allow it to step back to the parent column.
+    if (
+      id === 'ordered' &&
+      !s.shortcuts?.ordered &&
+      s.shortcuts?.outdent === undefined &&
+      !literal &&
+      !cell &&
+      from === to &&
+      block?.items
+    ) {
+      const draft = listDraft(d.text, block, from)
+      if (draft?.empty && draft.index + 1 < draft.stops.length) id = 'outdent'
+    }
+    if (id === 'indent' || id === 'outdent') {
+      if (cell) return
+      const op = indentLines(d.text, blocks, from, to, id === 'outdent', literal)
+      if (op) commit(op)
+      return
+    }
+    if (id === 'link') return insertLink()
+    if (literal) return
+    const marks: Partial<Record<Action, string>> = { italic: '*', bold: '**', inline: '`', strike: '~~' }
+    if (marks[id]) return toggleStyle(marks[id]!)
+    if (cell) return
+    if (id === 'table') return addBlock('table', from)
+    if (id === 'math' || id === 'fence') {
+      if (from === to) return addBlock(id, from)
+      const selectedText = d.text.slice(from, to)
+      const math = id === 'math'
+      let delimiter = '$$'
+      if (!math) {
+        let width = 3
+        for (const match of selectedText.matchAll(/^ *~+/gm))
+          width = Math.max(width, match[0].trim().length + 1)
+        delimiter = '~'.repeat(width)
+      }
+      const head = delimiter + (math && !selectedText.includes('\n') ? '' : '\n')
+      const body = head + selectedText + (head.endsWith('\n') ? '\n' : '') + delimiter
+      if (!math)
+        return commit(insertFence(d.text, from, to, body, head.length, head.length + selectedText.length))
+      const left = from && d.text[from - 1] !== '\n' ? '\n\n' : ''
+      const right = to < d.text.length && d.text[to] !== '\n' ? '\n\n' : ''
+      const start = from + left.length + head.length
+      return commit({ from, to, text: left + body + right, caret: start, end: start + selectedText.length })
+    }
+    if (id !== 'palette') {
+      const op = styleLines(d.text, from, to, id, blocks)
+      if (op) commit(op)
+    }
+  }
+  async function operate(target: HTMLTableCellElement, what: Command | string[][]) {
+    const block = blocks[Number(target.closest('section')?.dataset.block)]
+    if (!block || block.type !== 'table_open') return toast('嵌套表格请在源码中编辑')
+    const { row, col } = cellIndex(target)
+    if (!row && (what === '删除行' || what === '上方插入行')) return toast('Markdown 表格需要保留首行表头')
+    if (target.closest('table')!.rows[0].cells.length === 1 && what === '删除列')
+      return toast('仅剩一列，可选择删除表格')
+    const before = d.text
+    if (what === '删除表格') {
+      const answer = await ask(
+        '删除整张表格？',
+        '将移除表头及所有数据行，可按 Ctrl+Z 撤销。',
+        undefined,
+        ['删除表格', '取消'],
+        true,
+      )
+      if (answer !== '删除表格') return
+    }
+    if (before !== d.text || !target.isConnected) return toast('表格已更新，请重新选择单元格')
+    const { at, text } = tableEdit(d.text.slice(block.from, block.to), row, col, what)
+    commit({ from: block.from, to: block.to, text, caret: block.from + at })
+  }
+  function selection() {
+    const r = window.getSelection()
+    return r?.rangeCount && !r.isCollapsed && paper.current?.contains(r.getRangeAt(0).commonAncestorContainer)
+      ? r.getRangeAt(0)
+      : null
+  }
+  function offsetFor(node: Node, offset: number) {
+    if (live) {
+      // A range ending on the table wrapper is outside the cells. The
+      // first/last cell run omits the pipes and alignment row.
+      if (
+        node instanceof Element &&
+        node.matches('.wide,table') &&
+        (offset === 0 || offset === node.childNodes.length)
+      ) {
+        const block = blocks[Number(node.closest<HTMLElement>('section')!.dataset.block)]
+        return offset ? block.to - Number(d.text[block.to - 1] === '\n') : block.from
+      }
+      const at = runOffset(node, offset)
+      if (at !== undefined) return at
+    }
+    const element = node instanceof Element ? node : node.parentElement
+    if (element && element === paper.current)
+      return Number((element.children[offset] as HTMLElement)?.dataset.from ?? d.text.length)
+    const el = element?.closest<HTMLElement>('td[data-start],th[data-start],section')
+    if (!el) return 0
+    if (!live && el.tagName === 'SECTION') {
+      const at = readingOffset(node, offset, el, blocks[Number(el.dataset.block)]?.origin)
+      if (at !== undefined) return at
+    }
+    const from = Number(el.dataset.start ?? el.dataset.from)
+    const to = Number(el.dataset.end ?? blocks[Number(el.dataset.block)]?.to)
+    const raw = d.text.slice(from, to).trimEnd()
+    const index = textIndex(el)
+    return from + rawOffset(raw, index.plain, index.offset(node, offset))
+  }
+  function wholePaper(r = selection()) {
+    const root = paper.current
+    return (
+      !!root &&
+      r?.startContainer === root &&
+      !r.startOffset &&
+      r.endContainer === root &&
+      r.endOffset === root.childNodes.length
+    )
+  }
+  function range() {
+    const r = live && paper.current ? selected(paper.current) : selection()
+    if (r && wholePaper(r)) return [0, d.text.length]
+    if (r) return [offsetFor(r.startContainer, r.startOffset), offsetFor(r.endContainer, r.endOffset)]
+    const el = input.current
+    if (el) return [el.selectionStart, el.selectionEnd]
+    const pic = photo && pictureMatch(photo)
+    if (!pic && live) return [lastSelection.current?.at ?? 0, lastSelection.current?.end ?? 0]
+    const at = pic ? pic.index + pic[0].length : d.text.length
+    return [at, at]
+  }
+  function insert(str: string, target: Insertion) {
+    if (!str) return
+    if (
+      target.invalid ||
+      !isEdit ||
+      composing.current ||
+      active() !== p ||
+      document.querySelector('dialog[open]')
+    )
+      return toast('插入位置已变化，请重新粘贴或拖入')
+    const { from: a, to: b } = target
+    const apply = (text: string) => commit({ from: a, to: b, text }, false, target)
+    if (target.cell && live && paper.current) {
+      const [start, end] = range()
+      const cell = start === a && end === b && cellInput(paper.current, a, b, str)
+      if (!cell) return toast('目标单元格已变化，请重新粘贴')
+      if (cell.rows) return void operate(cell.cell, cell.rows)
+      return apply(cell.value)
+    }
+    if (str.startsWith('![')) {
+      const pictures = listPictures(d.text, blocks, a, b, str)
+      if (pictures) return apply(pictures)
+    }
+    const blockPaste =
+      str.includes('![') ||
+      /^\s*\|[^\n]+\n\s*\|[ :|-]+\|/.test(str) ||
+      /^(?:\$\$|~~~mermaid|```mermaid)/.test(str)
+    if (blockPaste && a > 0 && d.text[a - 1] !== '\n') str = '\n\n' + str
+    if (blockPaste && b < d.text.length && d.text[b] !== '\n') str += '\n\n'
+    apply(str)
+  }
+  async function copy(
+    kind: 'both' | 'text' | 'images' | 'rich' | 'raw' = 'both',
+    quiet = false,
+  ): Promise<boolean | void> {
+    const r = selection()
+    let el = document.createElement('div')
+    const all = wholePaper(r)
+    const single = photo && photo.isConnected && !r
+    if (single) {
+      if (kind === 'raw') return copyText(pictureMatch(photo)?.[0] || '')
+      return copyPicture(photo)
+    }
+    const writer = input.current
+    const inWriter = writer && writer === document.activeElement
+    if (!r && (!writer || writer.selectionStart === writer.selectionEnd)) return
+    if (kind === 'raw' || (inWriter && !r)) {
+      const [a, b] = range()
+      if (a !== b) await copyText(d.text.slice(a, b))
+      return
+    }
+    if (r && !all) el.append(r.cloneContents())
+    else el = fromRaw(all ? d.text : d.text.slice(writer!.selectionStart, writer!.selectionEnd), p.doc)
+    if (r)
+      for (const i of el.querySelectorAll('img'))
+        if (!i.closest('.photo')) {
+          const original = [...paper.current!.querySelectorAll('img')].find((v) => v.src === i.src)
+          if (original) i.replaceWith(original.closest('.photo')!.cloneNode(true))
+        }
+    if (kind !== 'text') {
+      for (const item of el.querySelectorAll<HTMLElement>('.photo[data-wiki]')) {
+        const loaded = [...(paper.current?.querySelectorAll<HTMLElement>('.photo[data-wiki]') || [])].find(
+          (n) => n.dataset.src === item.dataset.src && n.querySelector('img')?.naturalWidth,
+        )
+        item.dataset.path = loaded?.dataset.path || (await lookup(item.dataset.src!, p.doc, true))
+      }
+    }
+    let markup = ''
+    if (kind === 'both' || kind === 'rich') {
+      if (all) markup = d.text
+      else if (live && r && el.querySelector('img')) {
+        const [from, to] = range()
+        markup = d.text.slice(from, to)
+      }
+    }
+    return transfer(el, kind, p.doc, markup, quiet)
+  }
+  function jump(j: Jump) {
+    if (j.caret !== undefined) {
+      if (isEdit) begin(j.caret, j.select)
+      return
+    }
+    if (!Object.keys(j).length) {
+      restore()
+      return
+    }
+    let n: HTMLElement | null | undefined
+    if (j.heading) {
+      const b = findHeading(blocks, j.heading)
+      n = b ? section(b.from) : paper.current?.querySelector<HTMLElement>('#' + CSS.escape(j.heading))
+    } else if (j.note) {
+      n = paper.current?.querySelector<HTMLElement>('[data-note="' + j.note + '"]')
+      const note = m.notes.find((x) => x.id === j.note)
+      if (note) requestAnimationFrame(() => notes.show(note, n || undefined))
+    } else {
+      n = section(j.offset || 0)
+      if (j.word) setFlash(j.word)
+    }
+    if (raw && input.current) {
+      if (j.remember) {
+        push(p)
+        change()
+      }
+      begin(j.offset || 0, (j.offset || 0) + (j.word?.length || 0))
+      return
+    }
+    if (n) {
+      const sc = scroll.current!
+      if (ui.toast === '未找到目标章节') toast('')
+      if (j.remember) cancelOpen(p)
+      const target = Math.max(
+        0,
+        Math.min(
+          sc.scrollHeight - sc.clientHeight,
+          sc.scrollTop + n.getBoundingClientRect().top - sc.getBoundingClientRect().top - 40,
+        ),
+      )
+      const remember = j.remember && Math.abs(target - sc.scrollTop) > 1
+      if (remember) push(p)
+      applied.current = null
+      sc.scrollTop = target
+      restoring.current = false
+      capture()
+      if (remember) change()
+    } else if (!j.note) toast('未找到目标章节')
+  }
+  useLayoutEffect(() => {
+    actions[p.id] = {
+      capture,
+      commitTags: notes.commitTags,
+      closeNote: notes.closePopup,
+      jump,
+      finish,
+      insert,
+      find: (replace = false) => {
+        setFind(true)
+        setReplace(replace)
+        queryInput.current?.select()
+      },
+    }
+    return () => {
+      delete actions[p.id]
+    }
+  })
+  useLayoutEffect(() => {
+    if ((!input.current && !live) || d.missing || s.active !== p.id) return
+    caret.current ??= lastSelection.current ?? { at: p.spot.offset, end: p.spot.offset }
+    applyCaret()
+  }, [p.mode, p.doc, d.missing, live])
+  useLayoutEffect(() => {
+    const el = input.current
+    if (!el) return
+    const rememberInput = (event: InputEvent) => {
+      if (!event.defaultPrevented && !composing.current && !event.isComposing)
+        beforeInput.current = { ...sourceSelection(el), kind: event.inputType }
+    }
+    el.addEventListener('beforeinput', rememberInput)
+    const update = () => {
+      if (!el.isConnected || document.activeElement !== el) return
+      showLine(el, el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd)
+    }
+    const resize = new ResizeObserver(update)
+    resize.observe(el)
+    document.addEventListener('selectionchange', update)
+    return () => {
+      resize.disconnect()
+      el.removeEventListener('beforeinput', rememberInput)
+      beforeInput.current = null
+      document.removeEventListener('selectionchange', update)
+    }
+  }, [p.mode, d.missing, live])
+
+  // Reattaching a lost quote can change only its offset. An identical quote
+  // at two positions must still redraw as soon as the reader chooses one.
+  const noteKey = JSON.stringify(
+    notes.visible.map((n) => [n.id, n.color, n.kind, n.at, n.quote, n.pictures, n.imagesOnly]),
+  )
+  // Remembering the search field after dismissal must not keep searching
+  // the whole document on every subsequent keystroke. Clear old marks once.
+  const hadAnnotations = useRef(false)
+  const highlight = find ? (regex ? '' : q) : flash
+  useLayoutEffect(() => {
+    if (!paper.current || raw) return
+    const root = paper.current
+    diagrams(root, s.prefs.theme === 'dark')
+    const needed = !!notes.visible.length || !!highlight
+    if (needed || hadAnnotations.current) annotate(root, notes.visible, highlight, find && exact)
+    hadAnnotations.current = needed
+  }, [blocks, noteKey, p.mode, highlight, s.prefs.theme, revision, exact, find])
+  useLayoutEffect(applyCaret, [d.text, revision, ui.settings])
+  useLayoutEffect(() => {
+    if (!isEdit) return
+    const remember = () => {
+      if (ui.settings || composing.current) return
+      if (!live && input.current) {
+        const el = input.current
+        lastSelection.current = { at: el.selectionStart, end: el.selectionEnd, backward: backwardSelection() }
+        if (!raw && document.activeElement === el) {
+          const sec = section(el.selectionStart)
+          const cells = sec?.querySelectorAll<HTMLTableCellElement>('td[data-start],th[data-start]') || []
+          setCell(
+            [...cells].find(
+              (x) =>
+                Number(x.dataset.start) <= el.selectionStart && Number(x.dataset.end) >= el.selectionStart,
+            ) ?? null,
+          )
+        }
+      } else if (live && paper.current && selected(paper.current)) {
+        const [at, end] = range()
+        lastSelection.current = { at, end, backward: backwardSelection() }
+      }
+    }
+    document.addEventListener('selectionchange', remember)
+    return () => document.removeEventListener('selectionchange', remember)
+  })
+  useLayoutEffect(() => {
+    const el = scroll.current
+    if (!el) return
+    const sheet = paper.current
+    restoring.current = true
+    applied.current = null
+    scrollLeader.current = null
+    restore()
+    const observer = new ResizeObserver(() => {
+      trimResizeEnd(el, sheet)
+      if (el.dataset.resizing) return
+      // Late images and diagrams can resize the preview without either pane
+      // emitting scroll. Focus may still be in the textarea after a wheel scroll.
+      const source = sourceView.current
+      if (source && scrollLeader.current === source) {
+        align(source, el)
+        sync.current.set(el, el.scrollTop)
+      } else if (
+        (scrollLeader.current === el || !input.current || document.activeElement !== input.current) &&
+        (restoredHere(el) || Math.abs(el.scrollTop - p.spot.y) < 2)
+      )
+        restore()
+    })
+    if (paper.current) observer.observe(paper.current)
+    if (!isEdit) observer.observe(el)
+    const initialY = el.scrollTop
+    const id = requestAnimationFrame(() => {
+      if (isEdit || el.scrollTop === initialY || restoredHere(el)) restore()
+      targetSpot.current = null
+      restoring.current = false
+      capture()
+    })
+    return () => {
+      observer.disconnect()
+      if (sheet) sheet.style.marginBottom = ''
+      cancelAnimationFrame(id)
+    }
+  }, [p.mode, m.path, !!d.missing, live])
+  useEffect(() => {
+    if (!photo) return
+    photo.classList.add('selected')
+    return () => photo.classList.remove('selected')
+  }, [photo])
+  useEffect(() => {
+    const outside = (e: MouseEvent) => {
+      const el = e.target as Element
+      if (!el.closest('.bubble,.annotator,.notelist,dialog,.menu')) notes.dismiss()
+      if (!el.closest('.photo,.menu')) setPhoto(null)
+      if (!el.closest('td,th,.tableTools,.menu,dialog')) setCell(null)
+    }
+    document.addEventListener('mousedown', outside)
+    return () => document.removeEventListener('mousedown', outside)
+  }, [])
+  useEffect(() => {
+    function outsideEditor(e: KeyboardEvent | ClipboardEvent) {
+      return (
+        e.defaultPrevented ||
+        active() !== p ||
+        ui.search ||
+        ui.lightbox ||
+        document.querySelector('dialog[open]') ||
+        (e.target instanceof Element &&
+          e.target.closest(
+            'input,select,textarea:not(.writer),[contenteditable=true]:not(.live),.bubble,.annotator,.menu,.notelist',
+          ))
+      )
+    }
+    function key(e: KeyboardEvent) {
+      if (!e.ctrlKey && !e.altKey && e.key.length === 1) return
+      if (e.isComposing || composing.current || outsideEditor(e)) return
+      const k = e.key.toLowerCase()
+      if (isEdit && (e.target === paper.current || e.target === input.current)) {
+        const id =
+          e.key === 'Tab' && !e.ctrlKey && !e.altKey
+            ? e.shiftKey
+              ? 'outdent'
+              : 'indent'
+            : resolveKey(e, s.shortcuts)
+        if (id && ['列表', '格式', '插入'].includes(bindings[id][2])) {
+          e.preventDefault()
+          if (!e.repeat || id === 'indent' || id === 'outdent') runCommand(id)
+          return
+        }
+      }
+      if (e.ctrlKey && k === 'a') {
+        e.preventDefault()
+        if (isEdit && !raw && !e.shiftKey && paper.current) {
+          const r = live && selected(paper.current)
+          const writer = input.current
+          const local = r
+            ? liveScope(r, d.text)
+            : writer && writer === document.activeElement
+              ? sourceScope(
+                  d.text,
+                  section(writer.selectionStart),
+                  blocks,
+                  writer.selectionStart,
+                  writer.selectionEnd,
+                )
+              : undefined
+          if (local) {
+            setPhoto(null)
+            notes.dismiss()
+            if (local.from !== undefined) begin(local.from, local.to)
+            return
+          }
+        }
+        if (input.current === document.activeElement) input.current?.select()
+        else if (paper.current) {
+          const range = document.createRange()
+          range.selectNodeContents(paper.current)
+          window.getSelection()?.removeAllRanges()
+          window.getSelection()?.addRange(range)
+        }
+        return
+      }
+      if (e.ctrlKey && k === 'x' && photo?.isConnected && !selection()) {
+        e.preventDefault()
+        cutPicture(photo).catch(warn)
+        return
+      }
+      if (e.ctrlKey && k === 'x' && live && selection() && paper.current) {
+        const r = selection()!
+        if (
+          wholePaper(r) ||
+          Array.from(paper.current.querySelectorAll('.photo')).some((el) => r.intersectsNode(el))
+        ) {
+          e.preventDefault()
+          cutSelection(r).catch(warn)
+          return
+        }
+      }
+      if (e.ctrlKey && k === 'c') {
+        e.preventDefault()
+        copy(e.shiftKey ? 'raw' : 'both').catch(warn)
+      }
+      if (e.ctrlKey && ['z', 'y'].includes(k) && isEdit) {
+        e.preventDefault()
+        pair.current?.release()
+        pair.current = undefined
+        const restored = history(p, k === 'y' || e.shiftKey, range(), backwardSelection())
+        if (restored) {
+          // History stores source offsets. At a block boundary restore the
+          // outside caret too, or undo opens its notation and shifts the
+          // rows under the pointer as soon as a new selection starts.
+          caret.current = { ...restored, outside: true }
+        }
+      }
+      if (e.key === 'Escape') {
+        const at = live ? range()[1] : undefined
+        finish()
+        setFind(false)
+        setFlash('')
+        if (at !== undefined && !ui.lightbox) begin(at)
+      }
+      if (isEdit && photo?.isConnected && ['Delete', 'Backspace'].includes(e.key)) {
+        e.preventDefault()
+        replacePicture(photo, '')
+      }
+    }
+    function onPaste(e: ClipboardEvent) {
+      if (d.missing || !e.clipboardData || outsideEditor(e)) return
+      e.preventDefault()
+      if (composing.current) return toast('请先完成输入法选字再粘贴')
+      const doc = p.doc
+      const [from, to] = range()
+      const selectedText = live && paper.current && selected(paper.current)
+      const rich =
+        !!selectedText &&
+        !elementOf(selectedText.startContainer)?.closest(
+          'pre,code,.codebox,.mdLiteral,.expression,.mdBlock,a',
+        )
+      const label =
+        rich &&
+        selectedText &&
+        selectedText.startContainer === selectedText.endContainer &&
+        selectedText.startContainer instanceof Text
+          ? d.text.slice(from, to)
+          : ''
+      // A literal paste is synchronous. Keep code containing image URLs, Markdown
+      // examples, tabs and HTML out of attachment import and paragraph splitting.
+      const plain = e.clipboardData.getData('text/plain')
+      if (isEdit && plain && !wholePaper()) {
+        const block = blocks.findLast((v) => v.from <= from)
+        const literal = plain.replace(/\r\n?/g, '\n')
+        if (block?.type === 'fence') {
+          const op = pasteInFence(d.text, block.from, block.to, from, to, literal)
+          if (op) return commit({ ...op, undoCaret: from })
+        }
+        // Do not reformat a source editor, an explicit language, inline prose
+        // or a selection. Only a standalone empty writing line accepts a graph.
+        if (
+          live &&
+          from === to &&
+          !e.clipboardData.files.length &&
+          selectedText &&
+          elementOf(selectedText.startContainer)?.closest('.mdLine') &&
+          (!from || d.text[from - 1] === '\n') &&
+          (from === d.text.length || d.text[from] === '\n')
+        ) {
+          const op = pasteDiagramLine(literal, from)
+          if (op) return commit(op)
+        }
+      }
+      if (!isEdit) {
+        mode(p, 'edit')
+        begin(from, to)
+      }
+      // Read clipboard formats during this event. Commit asynchronous image pastes in input order.
+      const inCell = !!(live && cellAt(getSelection()?.focusNode ?? null))
+      const anchor = { from, to, cell: inCell }
+      const release = trackInsertion(d, anchor)
+      const pending = paste(e.clipboardData, doc, e.isTrusted, inCell, rich, label).catch((error) => {
+        warn(error)
+        return ''
+      })
+      pasteQueue.current = pasteQueue.current
+        .then(async () => {
+          const str = await pending
+          if (p.doc === doc && docs[doc] === d && (input.current || paper.current?.isContentEditable))
+            actions[p.id]?.insert(str, anchor)
+          else if (str) toast('文档已切换，未插入粘贴内容')
+        })
+        .catch(warn)
+        .finally(release)
+    }
+    window.addEventListener('keydown', key)
+    window.addEventListener('paste', onPaste)
+    return () => {
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('paste', onPaste)
+    }
+  })
+  function pictureMatch(el: HTMLElement) {
+    return pictureSpan(el, d.text)
+  }
+  function copyPicture(el: HTMLElement, quiet = false) {
+    return copyImage(el.dataset.path!, p.doc, pictureMatch(el)?.[0] || '', quiet)
+  }
+  async function copyObject(el: HTMLElement) {
+    if (el.matches('.photo')) {
+      await copyPicture(el, true)
+      return true
+    }
+    const block = blocks[Number(el.closest('section')?.dataset.block)]
+    if (!block) return false
+    if (el.matches('.codebox')) {
+      const code = block.code?.[Number(el.dataset.codeAt)]
+      if (!code) return false
+      await copyText(code)
+      return true
+    }
+    const source = d.text.slice(block.from, block.to).trimEnd()
+    if (el.matches('.wide')) {
+      const root = document.createElement('div')
+      root.append(el.querySelector('table')!.cloneNode(true))
+      return transfer(root, 'both', p.doc, block.type === 'table_open' ? source : '', true)
+    }
+    const text = objectText(el, source, block.type)
+    if (!text) return false
+    await copyText(text)
+    return true
+  }
+  function chooseLanguage(id: string) {
+    showPicker(null)
+    if (
+      !picker ||
+      picker.text !== d.text ||
+      p.mode !== picker.mode ||
+      !picker.anchor.isConnected ||
+      composing.current ||
+      d.missing ||
+      active() !== p
+    )
+      return
+    const op = setLanguage(d.text, picker.start, id)
+    if (!op) return
+    if (id === 'mermaid' && picker.lang.toLowerCase() === 'mermaid')
+      return showDiagram(picker.anchor.closest('.diagramBlock')!)
+    if (!isEdit) {
+      targetSpot.current = {
+        at: picker.start,
+        y:
+          picker.anchor.closest('section')!.getBoundingClientRect().top -
+          scroll.current!.getBoundingClientRect().top,
+      }
+      mode(p, 'edit')
+    }
+    const block = blocks.find((b) => b.from === picker.start)
+    const body = block && fenceBody(d.text, block.from, block.to)
+    const previewDiagram = id === 'mermaid' && !!body && !!d.text.slice(body.h.body, body.limit).trim()
+    commit({ ...op, previewDiagram })
+  }
+  async function prettyCode(button: HTMLElement) {
+    const block = blocks[Number(button.closest('section')?.dataset.block)]
+    if (block?.type !== 'fence' || button.hasAttribute('aria-busy') || composing.current) return
+    const from = block.from,
+      before = d.text,
+      initialMode = p.mode
+    const range = formatRange(before, block.from, block.to)
+    if (!range) return
+    button.setAttribute('aria-busy', 'true')
+    try {
+      const result = await formatCode(button.dataset.parser!, range.code)
+      if (
+        !button.isConnected ||
+        p.doc !== d.id ||
+        docs[p.doc] !== d ||
+        d.missing ||
+        active() !== p ||
+        p.mode !== initialMode ||
+        composing.current ||
+        d.text !== before
+      ) {
+        toast('编辑位置已变化，未应用格式化')
+        return
+      }
+      const text = range.indent ? result.replace(/^(?=.)/gm, range.indent) : result
+      if (
+        !text.trim() ||
+        text
+          .split('\n')
+          .some(
+            (line) =>
+              line.trim().startsWith(range.delimiter) && !line.trim().replaceAll(range.delimiter[0], ''),
+          )
+      ) {
+        toast('格式化结果可能改变代码块边界，已保留原文')
+        return
+      }
+      if (text === before.slice(range.from, range.to)) return toast('代码格式已整齐')
+      if (!isEdit) {
+        targetSpot.current = {
+          at: from,
+          y:
+            button.closest('section')!.getBoundingClientRect().top -
+            scroll.current!.getBoundingClientRect().top,
+        }
+        mode(p, 'edit')
+      }
+      commit({ from: range.from, to: range.to, text, caret: range.from })
+    } finally {
+      button.removeAttribute('aria-busy')
+    }
+  }
+  async function cutSelection(r: Range) {
+    if (cutting.current) return
+    const [a, b] = range()
+    if (a === b) return
+    if (
+      !wholePaper(r) &&
+      cellAt(r.startContainer) !== cellAt(r.endContainer) &&
+      (cellAt(r.startContainer) || cellAt(r.endContainer))
+    )
+      return toast('跨单元格修改请使用表格工具')
+    const text = d.text
+    cutting.current = true
+    try {
+      if (!(await copy('both', true))) return
+      const [start, end] = range()
+      if (
+        d.text !== text ||
+        p.mode !== 'edit' ||
+        active() !== p ||
+        p.doc !== d.id ||
+        !selection() ||
+        start !== a ||
+        end !== b
+      )
+        return toast('选区已变更，已复制，未剪切')
+      write(a, b, '')
+      toast('已剪切选区')
+    } finally {
+      cutting.current = false
+    }
+  }
+  async function cutPicture(el: HTMLElement) {
+    if (cutting.current) return
+    const match = pictureMatch(el)
+    if (!match) return toast('请在源码中剪切该引用')
+    const text = d.text,
+      initialMode = p.mode
+    cutting.current = true
+    try {
+      await copyPicture(el, true)
+      if (d.text !== text || p.doc !== d.id || !el.isConnected || p.mode !== initialMode || active() !== p)
+        return toast('文档已变更，图片已复制，未剪切')
+      if (!isEdit) mode(p, 'edit')
+      replacePicture(el, '')
+      toast('已剪切图片')
+    } finally {
+      cutting.current = false
+    }
+  }
+  function replacePicture(el: HTMLElement, next: string) {
+    const match = pictureMatch(el)
+    if (!match) return toast('请在原文中调整此图片')
+    write(match.index, match.index + match[0].length, next)
+  }
+  function resize(el: HTMLElement, size: string) {
+    const match = pictureMatch(el)
+    if (!match) return
+    let source = match[0]
+    const short = source.match(/^!\[([^\[\]]+)\](?:\[\])?$/)
+    if (short) source = '![' + short[1] + '][' + short[1] + ']'
+    const close = source.startsWith('![[')
+      ? source.indexOf(']]')
+      : source.lastIndexOf('](') >= 0
+        ? source.indexOf('](')
+        : source.lastIndexOf('][')
+    if (close < 0) return toast('请在源码中调整此图片')
+    const bar = el.closest('td,th') ? '\\|' : '|'
+    replacePicture(
+      el,
+      source.slice(0, close).replace(/\\?\|(?:\d+|full)$/, '') +
+        (size ? bar + size : '') +
+        source.slice(close),
+    )
+  }
+  function imageItems(el: HTMLElement): Items {
+    const src = el.dataset.src || '',
+      path = el.dataset.path!
+    if (el.classList.contains('failed')) return [['查看来源', () => source(path)]]
+    const items: Items = [['复制图片', () => copyPicture(el), 'Ctrl C']]
+    const editable = !!pictureMatch(el)
+    if (editable) items.push(['剪切图片', () => cutPicture(el), 'Ctrl X'])
+    if (!web(path)) items.push(['在文件资源管理器中打开', () => host('reveal', { path })])
+    else items.push(['查看来源', () => source(path)])
+    if (editable && web(src))
+      items.push([
+        '保存到本地',
+        async () => {
+          const local = await importImage(src, p.doc),
+            match = pictureMatch(el)
+          if (match && el.isConnected) replacePicture(el, match[0].replace(src, local))
+        },
+      ])
+    if (editable) {
+      const width = el.style.width
+      if (width !== 'fit-content') items.push(['恢复原始尺寸', () => resize(el, '')])
+      if (width !== '100%' && el.offsetWidth < el.parentElement!.clientWidth - 1)
+        items.push(['适应栏宽', () => resize(el, 'full')])
+    }
+    return items
+  }
+  async function source(path: string) {
+    const r = await ask('图片来源', path, undefined, ['复制路径', '打开位置', '取消'])
+    if (r === '复制路径') await copyText(path)
+    if (r === '打开位置') await host(web(path) ? 'launch' : 'reveal', { path })
+  }
+  function insertItems(at: number | 'start'): Items {
+    const text = d.text,
+      originalMode = p.mode
+    function entry(kind: BlockKind): NonNullable<Items[number]> {
+      const [label, Icon] = blockTemplates[kind]
+      const keys =
+        kind === 'table' || kind === 'fence' || kind === 'math' ? hint(kind, s.shortcuts) : undefined
+      const name = kind === 'mermaid' ? ' ' + label : kind === 'math' ? '公式块' : label
+      return [
+        '插入' + name,
+        () => {
+          if (
+            active() !== p ||
+            docs[p.doc] !== d ||
+            d.text !== text ||
+            p.mode !== originalMode ||
+            d.missing ||
+            composing.current
+          )
+            return toast('文档已变化，请重新选择插入位置')
+          addBlock(kind, at)
+        },
+        keys,
+        undefined,
+        Icon,
+      ]
+    }
+    return [
+      entry('fence'),
+      entry('table'),
+      entry('mermaid'),
+      entry('math'),
+      null,
+      entry('task'),
+      entry('rule'),
+    ]
+  }
+  function context(e: React.MouseEvent) {
+    e.preventDefault()
+    const target = e.target as HTMLElement,
+      img = target.closest<HTMLElement>('.photo'),
+      a = target.closest('a'),
+      cell = target.closest('td,th') as HTMLTableCellElement
+    const b = blocks[Number(target.closest('section')?.dataset.block)]
+    const items: Items = []
+    notes.dismiss()
+    const r = selection()
+    const writer = target.closest('textarea')
+    const x = e.clientX,
+      y = e.clientY
+    const text = d.text,
+      originalMode = p.mode
+    // Capture the clicked position before the popup covers it. The preview
+    // and its source can have completely different selections.
+    function show(commands: Items, from: number, to = from) {
+      if (!d.missing && !composing.current) {
+        commands.push(null, [
+          '粘贴',
+          () => {
+            if (
+              active() !== p ||
+              docs[p.doc] !== d ||
+              d.text !== text ||
+              p.mode !== originalMode ||
+              d.missing ||
+              composing.current ||
+              document.querySelector('dialog[open]')
+            )
+              return toast('文档已变化，请重新选择粘贴位置')
+            if (isEdit) begin(from, to)
+            else
+              flushSync(() => {
+                mode(p, 'edit')
+                if (p.mode === 'edit') begin(from, to)
+              })
+            return pasteInto(input.current ?? paper.current)
+          },
+          'Ctrl V',
+          undefined,
+          ClipboardPaste,
+        ])
+      }
+      menu(x, y, commands)
+    }
+    function insertMenu(at: number | 'start', position = at === 'start' ? 0 : at) {
+      if (!d.missing && !composing.current) show(insertItems(at), position)
+    }
+    if (writer) {
+      const at = writer.selectionStart
+      if (at !== writer.selectionEnd)
+        return show([['复制', () => copy('raw'), 'Ctrl C']], at, writer.selectionEnd)
+      const block = blocks.findLast((v) => v.from <= at)
+      if (block && at < block.to && ['fence', 'code_block', 'math', 'table_open'].includes(block.type))
+        return show([], at)
+      return insertMenu(at)
+    }
+    if (r) {
+      items.push(['复制', () => copy(), 'Ctrl C'])
+      if (paper.current && mixedSelection(paper.current, wholePaper(r) ? null : r))
+        items.push([
+          '选择性复制…',
+          () =>
+            menu(x, y, [
+              ['仅复制图片', () => copy('images')],
+              ['仅复制文字', () => copy('text')],
+              ['复制为富文本', () => copy('rich')],
+            ]),
+        ])
+      const [from, to] = range()
+      return show(items, from, to)
+    }
+    if (img) {
+      setPhoto(img)
+      const match = pictureMatch(img)
+      return show(imageItems(img), match ? match.index + match[0].length : atPoint(img, null))
+    }
+    if (a?.dataset.href && !web(a.dataset.href) && !a.dataset.href.startsWith('#')) {
+      const src = a.dataset.href.split('#')[0]
+      items.push([
+        '在文件资源管理器中打开',
+        async () => host('reveal', { path: await lookup(src, p.doc, !!a.dataset.wiki) }),
+      ])
+    }
+    if (isEdit && a && b)
+      items.push(
+        [
+          '编辑链接',
+          async () => {
+            const old = a.dataset.href || a.getAttribute('href') || ''
+            const next = await ask('编辑链接', '输入链接或本机路径', old)
+            if (next) {
+              const src = d.text.slice(b.from, b.to)
+              const at = src.indexOf('](' + old + ')')
+              if (at >= 0) write(b.from + at + 2, b.from + at + 2 + old.length, next)
+              else
+                write(
+                  b.from,
+                  b.to,
+                  src.replace(old, () => next),
+                )
+            }
+          },
+        ],
+        null,
+      )
+    if (!a && cell && isEdit && b?.type === 'table_open') {
+      for (const label of tableCommands) {
+        if (!['下方插入行', '右侧插入列', '删除行', '删除列'].includes(label)) continue
+        if (label === '删除行' && cell.tagName === 'TH') continue
+        if (label === '删除列' && cell.parentElement!.childElementCount === 1) continue
+        items.push([label, () => operate(cell, label)])
+      }
+    }
+    if (target.closest('button,input,.handles,.zoomGrip')) return
+    const position = atPoint(target, document.caretRangeFromPoint(x, y))
+    if (items.length || a || cell || target.closest('pre,.codebox,.diagramBlock,.expression,.wide'))
+      return show(items, position)
+    const blank = blankOffset(target)
+    if (blank !== undefined) return insertMenu(blank)
+    if (b && target.matches('section,.rendered,.rendered > :is(p,h1,h2,h3,h4,h5,h6)'))
+      return insertMenu(b.from, position)
+    if (paper.current && (target === paper.current || target === scroll.current)) {
+      // Project a click in the side padding onto the same row, never onto
+      // the last selection, which may be many screens away.
+      const box = paper.current.getBoundingClientRect()
+      const row = document.elementFromPoint(box.left + box.width / 2, y)
+      if (row && paper.current.contains(row)) {
+        const section = row.closest<HTMLElement>('section[data-from]')
+        if (section) return insertMenu(blankOffset(row) ?? Number(section.dataset.from))
+      }
+      const first = paper.current.firstElementChild
+      if (first && y < first.getBoundingClientRect().top) return insertMenu('start')
+      return insertMenu(d.text.length)
+    }
+    if (target.matches('.empty,.sourceScroll,.sourceSheet')) return insertMenu(d.text.length)
+    if (b) show([], position)
+  }
+  const moving = useRef<ReturnType<typeof dragMedia> | undefined>(undefined)
+  const marker = useRef<HTMLDivElement>(null)
+  useEffect(() => () => moving.current?.abort(), [p.doc, p.mode])
+  function pointer(e: React.PointerEvent) {
+    if (e.button || !e.isPrimary || composing.current) return
+    if (scroll.current?.dataset.resizing || moving.current) return
+    const el = e.target as HTMLElement,
+      corner = el.dataset.corner,
+      img = el.closest<HTMLElement>('.photo')
+    const grip = el.closest<HTMLElement>('.zoomGrip')
+    if (!grip && !corner) {
+      const body = img ?? el.closest<HTMLElement>('[data-math-at]')
+      if (!body || !marker.current || !scroll.current || d.missing || el.closest('button,.handles')) return
+      const text = d.text
+      const item = mediaItem(body, text)
+      if (!item) return
+      moving.current = dragMedia(e, {
+        view: scroll.current,
+        source: sourceView.current,
+        marker: marker.current,
+        text,
+        blocks,
+        item,
+        resolve: offsetFor,
+        start() {
+          select(p)
+          notes.dismiss()
+        },
+        commit(next) {
+          if (text !== d.text || p.doc !== d.id) return toast('拖动期间正文发生变化，请重新拖动')
+          const undo =
+            input.current || (live && paper.current && selected(paper.current))
+              ? range()[1]
+              : item.block
+                ? adjacentCaret(text, item.index, item.index + item.token.length)
+                : item.index
+          if (!isEdit) mode(p, 'edit')
+          finish()
+          // Leave the rendered equation intact. There need not be an
+          // empty separator next to it.
+          const at =
+            item.block && !s.prefs.compareSource
+              ? adjacentCaret(next.text, next.move.to, next.caret)
+              : next.caret
+          caret.current = { at, end: at, moved: item.block }
+          edit(d, next.text, { from: item.index, undoCaret: undo, move: next.move })
+        },
+      })
+      moving.current.signal.addEventListener(
+        'abort',
+        () => {
+          moving.current = undefined
+        },
+        { once: true },
+      )
+      return
+    }
+    select(p)
+    notes.dismiss()
+    if (grip) {
+      setPhoto(null)
+      return zoomDrag(e, grip, m, capture)
+    }
+    if (!corner || !img) return
+    const rect = img.getBoundingClientRect(),
+      old = img.style.width
+    const parent = img.closest<HTMLElement>('p,li,td,th,section')!
+    const style = getComputedStyle(parent)
+    // Match the actual content box and CSS cap (including the space a
+    // checkbox or unfinished list marker reserves). clientWidth rounds
+    // fractional columns and includes padding, even at the size limit.
+    const photoStyle = getComputedStyle(img)
+    const reserved =
+      Number(photoStyle.getPropertyValue('--photo-reserve-em')) * parseFloat(photoStyle.fontSize)
+    const limit =
+      parent.getBoundingClientRect().width -
+      parseFloat(style.borderLeftWidth) -
+      parseFloat(style.borderRightWidth) -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight) -
+      reserved
+    const slope = rect.height / rect.width
+    const projection = 1 / (1 + slope * slope)
+    let width = rect.width
+    resizeDrag(
+      e,
+      el,
+      {
+        initial: rect.width,
+        minimum: Math.min(40, rect.width),
+        maximum: Math.max(rect.width, limit),
+        horizontal: corner.endsWith('w') ? -projection : projection,
+        vertical: (corner.startsWith('n') ? -slope : slope) * projection,
+        display(value) {
+          width = value
+          img.style.width = width + 'px'
+        },
+      },
+      (cancel) => {
+        if (cancel || Math.round(width) === Math.round(rect.width)) img.style.width = old
+        else resize(img, String(Math.round(width)))
+      },
+    )
+  }
+  function atPoint(el: Element, pos: Range | null) {
+    const blank = blankOffset(el)
+    if (blank !== undefined) return blank
+    const sec = el.closest<HTMLElement>('td[data-start],th[data-start],section')
+    return sec && pos && sec.contains(pos.startContainer)
+      ? offsetFor(pos.startContainer, pos.startOffset)
+      : sec
+        ? Number(sec.dataset.start ?? sec.dataset.from)
+        : d.text.length
+  }
+  async function click(e: React.MouseEvent) {
+    const el = e.target as HTMLElement,
+      act = el.dataset.act,
+      a = el.closest('a'),
+      img = el.closest<HTMLElement>('.photo'),
+      diagram = el.closest('.diagram'),
+      tag = el.closest<HTMLElement>('mark[data-note]')
+    const grip = el.closest<HTMLElement>('.zoomGrip')
+    if (grip) {
+      if (e.detail === 2) zoomKey(grip, m, 'Home')
+      return
+    }
+    const language = el.closest<HTMLElement>('.languageToggle')
+    const frame = el.closest('.diagramBlock')
+    if (frame && act === 'diagramEdit') return editDiagram(frame)
+    if (frame && diagram?.hasAttribute('data-problem') && !window.getSelection()?.toString())
+      return editDiagram(frame)
+    if (frame && act === 'diagramPreview') {
+      if (!composing.current) showDiagram(frame)
+      return
+    }
+    if (language && !composing.current && !d.missing) {
+      if (picker?.anchor === language) return showPicker(null)
+      const block = blocks[Number(language.closest('section')?.dataset.block)]
+      if (block?.type !== 'fence') return
+      const header = fenceHeader(d.text, block.from)
+      if (!header) return
+      notes.dismiss()
+      showPicker({ anchor: language, start: block.from, lang: header.lang, text: d.text, mode: p.mode })
+      return
+    }
+    const tool = el.closest<HTMLElement>('.codeActions button')
+    if (tool) {
+      if (act === 'code') return copyFeedback(tool, tool.closest<HTMLElement>('.codebox')!, copyObject)
+      if (act === 'formatCode') return prettyCode(tool)
+      return
+    }
+    if (a) e.preventDefault()
+    const sc = scroll.current
+    const section = el.closest('section')
+    const gutter = el === sc || el === paper.current
+    const scope =
+      el.closest('td,th,p,li') ||
+      section ||
+      (gutter && sc ? nearest(e.clientY - sc.getBoundingClientRect().top + sc.scrollTop, true) : null)
+    const edge =
+      scope && !img && !a && !el.closest('button,[data-ui]')
+        ? imageEdge(scope, e.clientX, e.clientY)
+        : undefined
+    if (
+      e.detail === 2 &&
+      !d.missing &&
+      !raw &&
+      !composing.current &&
+      !el.closest('a,button,.photo,.diagram,[data-ui],input')
+    ) {
+      if (isEdit) {
+        targetSpot.current = null
+        mode(p, 'read')
+        return
+      }
+      // The browser can snap an empty margin to unrelated nearby text.
+      // Only a real block, source blank line or picture edge has a local anchor.
+      const row = (edge?.el ?? el).closest('tr')
+      const item =
+        row ||
+        edge?.el.closest('section') ||
+        (el === section || el.classList.contains('rendered') ? null : section)
+      const formula = el.closest<HTMLElement>('[data-math-at]')
+      const mathAt = formula && section ? formulaRange(formula, d.text).from : undefined
+      const hit = item && !edge && !formula ? document.caretRangeFromPoint(e.clientX, e.clientY) : null
+      const mapped =
+        hit && section?.contains(hit.startContainer) && !el.closest('[data-blank]')
+          ? readingOffset(
+              hit.startContainer,
+              hit.startOffset,
+              section,
+              blocks[Number(section.dataset.block)]?.origin,
+            )
+          : undefined
+      const at = mathAt ?? edge?.at ?? mapped ?? (item ? atPoint(el, hit) : d.text.length)
+      const line = hit && mapped !== undefined ? hit.getBoundingClientRect() : null
+      targetSpot.current = item
+        ? {
+            at,
+            y: item.getBoundingClientRect().top - scroll.current!.getBoundingClientRect().top,
+            row: row?.rowIndex,
+            lineY: line?.height ? line.top + line.height / 2 : undefined,
+            anchor: edge || formula || mapped !== undefined ? undefined : readAnchor(el, hit),
+          }
+        : 'end'
+      mode(p, 'edit')
+      begin(at)
+      return
+    }
+    if (
+      !act &&
+      ((selection() && (!img || window.getSelection()?.toString().trim())) || el.closest('textarea'))
+    )
+      return
+    if (isEdit && edge) return begin(edge.at)
+    const blank = blankOffset(el)
+    if (live && blank !== undefined && el.matches('[data-blank]')) return begin(blank)
+    if (img) {
+      if (act === 'retry') {
+        const i = img.querySelector('img')!
+        img.classList.remove('failed')
+        i.src = imgUrl(img.dataset.path!)
+        return
+      }
+      if (act === 'origin') return source(img.dataset.path!)
+      if (el.dataset.corner) return
+      window.getSelection()?.removeAllRanges()
+      setPhoto(img)
+      const match = pictureMatch(img)
+      if (match && input.current)
+        input.current.setSelectionRange(match.index + match[0].length, match.index + match[0].length)
+      if (e.detail === 2) {
+        notes.dismiss()
+        light(img.dataset.path!, p.doc, match?.[0] || '')
+      } else notes.picture(img)
+      return
+    }
+    if (tag && (e.altKey || (!live && !a))) {
+      notes.show(
+        m.notes.find((n) => n.id === tag.dataset.note)!,
+        tag,
+      )
+      return
+    }
+    if (a && (!live || e.ctrlKey))
+      return follow(a.dataset.href || a.getAttribute('href') || '', p, !!a.dataset.wiki)
+    if (diagram?.querySelector('svg') && (!isEdit || e.detail === 2)) {
+      const svg = diagram.querySelector('svg')!.cloneNode(true) as SVGElement
+      svg.style.maxWidth = 'none'
+      svg.setAttribute('width', '1600')
+      light(
+        'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg)),
+      )
+      return
+    }
+    if (!isEdit || raw) return
+    if (el.matches('input[type=checkbox]')) {
+      const index = Number(el.dataset.start)
+      if (Number.isInteger(index) && /^\[[ xX]\]$/.test(d.text.slice(index, index + 3))) {
+        const from = index + 1,
+          to = index + 2
+        const text = d.text[from] === ' ' ? 'x' : ' '
+        commit({ from, to, text }, false, input.current ? { from, to } : undefined)
+      }
+      return
+    }
+    if (live) {
+      const empty = el.closest('pre')?.querySelector<HTMLElement>('.stop')
+      if (empty) return begin(Number(section!.dataset.from) + Number(empty.dataset.run))
+      const formula = el.closest<HTMLElement>('[data-math-at]')
+      const mathAt = formula && formulaRange(formula, d.text).from
+      if (mathAt != null) return begin(mathAt)
+      const expr = el.closest('.expression')
+      const token = expr?.querySelector<HTMLElement>('[data-run]')
+      if (token && el.closest('.result'))
+        return begin(
+          Number(el.closest('section')?.dataset.from) +
+            Number(token.dataset.run) +
+            (token.textContent?.startsWith('$$') ? 2 : 1),
+        )
+      const cell = el.closest<HTMLTableCellElement>('td,th')
+      if (cell && cell.dataset.start && !cell.contains(getSelection()?.focusNode ?? null))
+        begin(Number(cell.dataset.start))
+      return
+    }
+    if (section) begin(atPoint(el, document.caretRangeFromPoint(e.clientX, e.clientY)))
+  }
+  // Keep IME candidates out of the document, undo stack and autosave.
+  // The committed text sees the same empty line as direct insertion.
+  function sourceInput(el: HTMLTextAreaElement, composition?: SourceSelection) {
+    const previous = composition ?? beforeInput.current
+    const kind = !composition && beforeInput.current?.kind
+    beforeInput.current = null
+    const { value, selectionStart } = el
+    const len = value.length - d.text.length
+    const at = selectionStart - len
+    const origin = previous?.at ?? Math.min(at, selectionStart)
+    if (d.exit && len && Math.min(selectionStart, at) >= d.exit.start && at <= d.exit.end) {
+      const from = Math.min(selectionStart, at)
+      const text = value.slice(from, selectionStart)
+      if (value === d.text.slice(0, from) + text + d.text.slice(at))
+        return commit({ from, to: at, text, undoCaret: origin })
+    }
+    if (len < 0 && d.text[at - 1] === '\n') {
+      const op = { from: selectionStart, to: at, text: '' }
+      if (listCut(d.text, blocks, op) !== op && value === d.text.slice(0, selectionStart) + d.text.slice(at))
+        return commit(op)
+    }
+    if (len > 0 && at > 0 && (d.text[at] === '\n' || at === d.text.length)) {
+      const op = { from: at, to: at, text: value.slice(at, selectionStart) }
+      if (
+        separateParagraph(d.text, blocks, op) !== op &&
+        value === d.text.slice(0, at) + op.text + d.text.slice(at)
+      )
+        return commit(op)
+    }
+    const typing =
+      kind &&
+      previous?.at === previous?.end &&
+      ['insertText', 'deleteContentBackward', 'deleteContentForward'].includes(kind)
+        ? { owner: input, kind, start: origin, end: selectionStart }
+        : undefined
+    // A text diff cannot tell which of two equal lines was deleted. The
+    // post-input caret minus the length delta is the old end of this edit.
+    const knownRange =
+      previous &&
+      at >= previous.end &&
+      (composition || (kind && /^(insertText|insertLineBreak|insertParagraph|delete.*)$/.test(kind)))
+    edit(d, value, {
+      from: knownRange ? Math.min(origin, selectionStart) : origin,
+      to: knownRange ? at : undefined,
+      typing,
+      undoCaret: origin,
+      undoEnd: previous?.end,
+      undoBackward: previous?.direction === 'backward',
+    })
+  }
+  function sourceEditor() {
+    return (
+      <div className="sheet source">
+        <div
+          ref={raw ? scroll : sourceView}
+          className={'sourceScroll scroller' + (raw ? ' scroll' : '')}
+          onScroll={(e) => (raw ? capture() : couple(e.currentTarget))}
+          onDrop={(e) => onDrop(e).catch(warn)}
+          onClick={(e) => {
+            if (e.detail === 2 && !raw && !composing.current && !d.missing) mode(p, 'read')
+          }}
+          onContextMenu={context}
+          onMouseUp={(e) => {
+            if (!raw && !e.button && e.detail !== 2) setTimeout(notes.select, 5)
+          }}
+        >
+          <div className="sourceSheet">
+            <SourceMirror blocks={blocks} text={preedit ?? d.text} />
+            <textarea
+              className="writer"
+              ref={input}
+              spellCheck={false}
+              placeholder="从这里开始写作…"
+              aria-label="Markdown 编辑器"
+              value={preedit ?? d.text}
+              onCompositionStart={(e) => {
+                beforeInput.current = null
+                sourceStart.current = { text: d.text, ...sourceSelection(e.currentTarget) }
+                composing.current = true
+              }}
+              onCompositionEnd={(e) => {
+                const start = sourceStart.current
+                sourceStart.current = null
+                composing.current = false
+                setPreedit(null)
+                if (start?.text !== d.text) return toast('输入期间文档发生变化，请重新输入')
+                if (!e.data) {
+                  // Chromium has already removed the preedit range from the textarea.
+                  // Restore the pre-composition selection before a trailing input can see it.
+                  const el = e.currentTarget
+                  el.value = start.text
+                  el.setSelectionRange(start.at, start.end, start.direction)
+                  return
+                }
+                sourceInput(e.currentTarget, start)
+              }}
+              onChange={(e) => {
+                if (composing.current) setPreedit(e.currentTarget.value)
+                else sourceInput(e.currentTarget)
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || composing.current) return
+                if ((e.key === 'Enter' || e.key === 'Backspace') && !e.ctrlKey && !e.altKey) {
+                  const { selectionStart, selectionEnd } = e.currentTarget
+                  const block = blocks.findLast((b) => b.from <= selectionStart)
+                  if (e.key === 'Backspace' && !e.shiftKey && !e.metaKey) {
+                    const clear = eraseEmptyFence(d.text, block, selectionStart, selectionEnd)
+                    if (clear) {
+                      e.preventDefault()
+                      commit(clear)
+                      return
+                    }
+                  }
+                  const op =
+                    block &&
+                    (e.key === 'Enter'
+                      ? (listEnter(d.text, selectionStart, selectionEnd, e.shiftKey, block) ??
+                        (!e.shiftKey &&
+                          block.type === 'blockquote_open' &&
+                          quoteEnter(d.text, selectionStart, selectionEnd)))
+                      : selectionStart === selectionEnd &&
+                        (selectionStart === d.text.length || d.text[selectionStart] === '\n') &&
+                        listErase(d.text, selectionStart, block, true))
+                  if (op) {
+                    e.preventDefault()
+                    commit(op)
+                    return
+                  }
+                }
+              }}
+            />
+          </div>
+        </div>
+        <Rail label="编辑区滚动条" view={raw ? scroll : sourceView} />
+      </div>
+    )
+  }
+  const currentMatch = hits[hit]
+  const matchEnd = currentMatch + (lengths?.[hit] ?? q.length)
+  const searching = find && s.active === p.id
+  useLayoutEffect(() => {
+    if (!searching || !raw || !input.current || currentMatch === undefined) return
+    return showSourceMatch(input.current, currentMatch, matchEnd)
+  }, [searching, raw, currentMatch, matchEnd, d.text])
+  useEffect(() => {
+    if (!searching || raw || currentMatch === undefined) return
+    let current: HTMLElement | undefined
+    const t = setTimeout(() => {
+      jump({ offset: currentMatch })
+      // A Markdown destination may have no visible range. Never count visible
+      // fragments to infer the source hit, even within one paragraph.
+      const node = section(currentMatch)
+      current = Array.from(node?.querySelectorAll<HTMLElement>('mark.match') ?? []).find(
+        (mark) => mark.firstChild instanceof Text && offsetFor(mark.firstChild, 0) === currentMatch,
+      )
+      current?.classList.add('current')
+      current?.scrollIntoView({ block: 'center' })
+    }, 100)
+    return () => {
+      clearTimeout(t)
+      current?.classList.remove('current')
+    }
+  }, [searching, raw, currentMatch, highlight, exact, blocks])
+  function advance(i: number) {
+    if (!hits.length) return
+    const index = (i + hits.length) % hits.length
+    setHitOffset(hits[index])
+  }
+  function dropPoint(e: React.DragEvent) {
+    const view = e.currentTarget,
+      x = e.clientX,
+      y = e.clientY
+    const box = view.getBoundingClientRect()
+    if (view.classList.contains('sourceScroll')) {
+      const mirror = view.querySelector<HTMLElement>('.mirror')!
+      mirror.classList.add('hit')
+      const pos = document.caretRangeFromPoint(x, y)
+      mirror.classList.remove('hit')
+      if (pos && mirror.contains(pos.startContainer)) {
+        const span = pos.startContainer.parentElement!
+        const at = Number(span.dataset.from) + pos.startOffset
+        const line = pos.getBoundingClientRect()
+        if (Number.isFinite(at))
+          return {
+            at: Math.min(d.text.length, atLine(d.text, at)),
+            y: line.top,
+            x: box.left,
+            width: box.width,
+          }
+      }
+    } else {
+      const node = nearest(y - box.top + view.scrollTop, true)
+      const block = blocks[Number(node?.dataset.block)]
+      if (node && block) {
+        const bounds = node.getBoundingClientRect()
+        const row = document.elementFromPoint(x, y)?.closest('[data-blank]')
+        if (row && node.contains(row)) {
+          const at = blankOffset(row)
+          if (at !== undefined)
+            return { at, y: row.getBoundingClientRect().top, x: bounds.left, width: bounds.width }
+        }
+        if (block.type === 'paragraph_open') {
+          const breaks = [...node.querySelectorAll('p>br')]
+          if (breaks.length) {
+            const src = d.text.slice(block.from, block.to).trimEnd()
+            const lines = src.split('\n')
+            if (lines.length === breaks.length + 1) {
+              const edges = [
+                bounds.top,
+                ...breaks.map((br) => br.getBoundingClientRect().bottom),
+                bounds.bottom,
+              ]
+              let i = 0
+              while (i < lines.length && y > (edges[i] + edges[i + 1]) / 2) i++
+              const at =
+                i === lines.length
+                  ? block.to
+                  : block.from + lines.slice(0, i).reduce((n, line) => n + line.length + 1, 0)
+              return { at, y: edges[i], x: bounds.left, width: bounds.width }
+            }
+          }
+        }
+        const after = y > bounds.top + bounds.height / 2
+        return {
+          at: after ? block.to : block.from,
+          y: after ? bounds.bottom : bounds.top,
+          x: bounds.left,
+          width: bounds.width,
+        }
+      }
+    }
+    return { at: d.text.length, y: box.bottom - 6, x: box.left, width: box.width }
+  }
+  async function onDrop(e: React.DragEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!e.dataTransfer.files.length) return
+    const at = dropPoint(e).at
+    const target = { from: at, to: at, invalid: false }
+    const release = trackInsertion(d, target)
+    const paths = await dropped(e.dataTransfer).finally(release)
+    if (paths.some(markdown)) return files(paths, p)
+    if (!paths.length || d.missing) return
+    if (d.id !== p.doc || docs[d.id] !== d || target.invalid || !actions[p.id])
+      return toast('目标已变化，请重新拖入')
+    if (!isEdit) mode(p, 'edit')
+    const str = paths.map((x) => link(x, p.doc)).join('\n\n')
+    const pos = target.from
+    const pictures = listPictures(d.text, blocks, pos, pos, str)
+    write(pos, pos, pictures ?? (pos && d.text[pos - 1] !== '\n' ? '\n\n' : '') + str + '\n\n')
+  }
+  const error = d.error
+  return (
+    <>
+      {error && (
+        <div className="problem">
+          <TriangleAlert />
+          <span title={error}>{error}</span>
+          {d.missing ? (
+            <button onClick={() => relink(p.doc)}>重新定位</button>
+          ) : (
+            <>
+              <button onClick={() => save(p.doc, true)}>重试</button>
+              <button
+                onClick={() => {
+                  ui.compare = p.doc
+                  emit()
+                }}
+              >
+                对比版本
+              </button>
+              <button onClick={() => save(p.doc, true, true)}>另存</button>
+            </>
+          )}
+        </div>
+      )}
+      {searching && (
+        <FindPanel onClose={closeFind}>
+          <div>
+            <Btn
+              label={replace ? '收起替换' : '展开替换'}
+              aria-expanded={replace}
+              onClick={() => setReplace(!replace)}
+            >
+              <Replace />
+            </Btn>
+            <input
+              ref={queryInput}
+              autoFocus
+              aria-label="查找当前文档"
+              value={q}
+              placeholder="查找当前文档"
+              onChange={(e) => {
+                setQ(e.target.value)
+                setHitOffset(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) advance(hit + (e.shiftKey ? -1 : 1))
+              }}
+            />
+            <Btn
+              label="区分大小写"
+              on={exact}
+              onClick={() => {
+                setExact(!exact)
+                setHitOffset(0)
+                queryInput.current?.focus()
+              }}
+            >
+              Aa
+            </Btn>
+            <Btn
+              label="正则表达式"
+              on={regex}
+              onClick={() => {
+                setRegex(!regex)
+                setHitOffset(0)
+                queryInput.current?.focus()
+              }}
+            >
+              .*
+            </Btn>
+            <small>
+              {hits.length ? hit + 1 : 0}/{hits.length}
+            </small>
+            <Btn label="上一个" disabled={!hits.length} onClick={() => advance(hit - 1)}>
+              <ChevronUp />
+            </Btn>
+            <Btn label="下一个" disabled={!hits.length} onClick={() => advance(hit + 1)}>
+              <ChevronDown />
+            </Btn>
+            <Btn label="关闭查找" onClick={closeFind}>
+              <X />
+            </Btn>
+          </div>
+          {replace && (
+            <div>
+              <input
+                aria-label="替换为"
+                placeholder="替换为"
+                value={sub}
+                onChange={(e) => setSub(e.target.value)}
+              />
+              <button
+                disabled={!hits.length}
+                onClick={() => {
+                  if (!isEdit) mode(p, 'edit')
+                  write(currentMatch, matchEnd, sub)
+                  setHitOffset(hits[hit] + sub.length)
+                }}
+              >
+                替换
+              </button>
+              <button
+                disabled={!hits.length}
+                onClick={() => {
+                  if (!isEdit) mode(p, 'edit')
+                  let start = 0
+                  const chunks: string[] = []
+                  for (const [index, i] of hits.entries()) {
+                    chunks.push(d.text.slice(start, i), sub)
+                    start = i + (lengths?.[index] ?? q.length)
+                  }
+                  chunks.push(d.text.slice(start))
+                  write(0, d.text.length, chunks.join(''))
+                  setHitOffset(0)
+                }}
+              >
+                全部替换
+              </button>
+            </div>
+          )}
+          {message && <output role="status">{message}</output>}
+          {!raw && currentMatch !== undefined && (
+            <output aria-label="当前匹配的源码">
+              <span>源码</span>
+              {d.text
+                .slice(Math.max(0, currentMatch - 24), currentMatch)
+                .split('\n')
+                .at(-1)}
+              <mark>{d.text.slice(currentMatch, matchEnd)}</mark>
+              {d.text.slice(matchEnd, matchEnd + 18).split('\n')[0]}
+            </output>
+          )}
+        </FindPanel>
+      )}
+      <div
+        className={'sheets ' + p.mode}
+        key={live ? 'live' : p.mode}
+        onKeyDown={(e) => {
+          if (
+            searching &&
+            e.key === 'Escape' &&
+            !e.defaultPrevented &&
+            !e.nativeEvent.isComposing &&
+            !composing.current
+          ) {
+            e.preventDefault()
+            e.stopPropagation()
+            closeFind()
+          }
+        }}
+      >
+        {isEdit && !live && !d.missing && (
+          <div className="sourceSide" style={{ width: raw ? '100%' : ratio * 100 + '%' }}>
+            {sourceEditor()}
+          </div>
+        )}
+        {isEdit && !raw && !live && !d.missing && (
+          <div
+            className="editDivider"
+            title="拖动调整编辑与预览宽度"
+            onPointerDown={(e) => {
+              const start = ratio,
+                width = e.currentTarget.parentElement!.clientWidth
+              drag(
+                e,
+                (_x, _y, dx) => setRatio(Math.max(0.22, Math.min(0.78, start + dx / width))),
+                (cancel) => {
+                  if (cancel) setRatio(start)
+                },
+              )
+            }}
+          />
+        )}
+        {(!raw || d.missing) && (
+          <div className="sheet preview">
+            <div
+              className="scroll scroller"
+              ref={scroll}
+              onScroll={(e) => {
+                const view = e.currentTarget
+                // A code drag captures its final bookmark on release. Keep
+                // the original one intact for Escape and avoid saving frames.
+                if (view.dataset.resizing === 'code') return couple(view)
+                trimResizeEnd(view, paper.current)
+                // Shrinking the scroll range can dispatch scroll before the
+                // resize observer. Don't overwrite a reading bookmark with the
+                // browser's forced position in the following paragraph.
+                if (
+                  !isEdit &&
+                  !restoring.current &&
+                  (applied.current?.y ?? p.spot.y) > view.scrollTop + 1 &&
+                  !view.dataset.resizing &&
+                  view.scrollTop + view.clientHeight >= view.scrollHeight - 1
+                )
+                  restore()
+                capture()
+                couple(view)
+              }}
+              onDragStart={(e) => {
+                if ((e.target as Element).closest('.photo,[data-math-at],.zoomGrip')) e.preventDefault()
+              }}
+              onDrop={(e) => onDrop(e).catch(warn)}
+              onMouseDown={(e) => {
+                if (
+                  e.target === paper.current ||
+                  e.target === scroll.current ||
+                  (e.target as Element).closest('.codeActions,.languageToggle,.diagramBar')
+                )
+                  e.preventDefault()
+                if ((e.target as Element).closest('a')) e.stopPropagation()
+              }}
+              onContextMenu={context}
+              onClick={(e) => click(e).catch(warn)}
+              onPointerDown={pointer}
+              onKeyDown={(e) => {
+                const el = e.target as HTMLElement
+                if (el.matches('.zoomGrip') && zoomKey(el, m, e.key)) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                }
+              }}
+              onMouseUp={(e) => {
+                if (
+                  e.button === 0 &&
+                  e.detail !== 2 &&
+                  !raw &&
+                  !(e.target as Element).closest('button,[data-ui]')
+                )
+                  setTimeout(notes.select, 5)
+              }}
+            >
+              <div
+                className={'paper ' + p.mode + (live ? ' live' : '')}
+                data-searching={searching || undefined}
+                contentEditable={live || undefined}
+                role={live ? 'textbox' : undefined}
+                aria-multiline={live || undefined}
+                aria-label={live ? '原位编辑' : undefined}
+                suppressContentEditableWarning
+                spellCheck={false}
+                ref={paper}
+                onErrorCapture={async (e) => {
+                  const i = e.target as HTMLImageElement,
+                    el = i.closest<HTMLElement>('.photo')
+                  if (!el) return
+                  if (el.dataset.wiki && !el.dataset.tried) {
+                    el.dataset.tried = '1'
+                    const path = await lookup(el.dataset.src!, p.doc, true)
+                    if (path !== el.dataset.path) {
+                      el.dataset.path = path
+                      i.src = imgUrl(path)
+                      return
+                    }
+                  }
+                  el.classList.add('failed')
+                }}
+              >
+                {!d.missing && (
+                  <RenderedBlocks paper={paper} blocks={blocks} theme={s.prefs.theme} revision={revision} />
+                )}
+                {!isEdit && !d.text && !d.missing && (
+                  <div className="empty">
+                    空白文档<button onClick={() => mode(p, 'edit')}>开始编辑</button>
+                  </div>
+                )}
+              </div>
+              {!d.missing && !!m.notes.length && (
+                <MarginNotes paper={paper} notes={m.notes} show={notes.show} pane={p} />
+              )}
+            </div>
+            <ObjectCopy copy={copyObject} />
+            <Rail label="正文滚动条" view={scroll} />
+          </div>
+        )}
+      </div>
+      <div className="dropLine" hidden ref={marker} />
+      {cell?.isConnected && isEdit && !raw && s.active === p.id && !photo && !ui.menu && (
+        <TableTools cell={cell} act={(action) => operate(cell, action).catch(warn)} />
+      )}
+      {live && s.active === p.id && !photo && !cell && (
+        <Insert paper={paper} insert={addBlock} link={insertLink} />
+      )}
+      {linkTarget && (
+        <InternalLink
+          doc={p.doc}
+          blocks={blocks}
+          close={(title, destination) => {
+            setLinkTarget(null)
+            const { from, to, text } = linkTarget
+            if (text !== d.text) return toast('文档已更新，请重新选择插入位置')
+            if (!destination || !title) return begin(from, to)
+            const label = text.slice(from, to) || title.replaceAll('[', '［').replaceAll(']', '］')
+            commit({ from, to, text: '[' + label + '](' + destination + ')' })
+          }}
+        />
+      )}
+      {picker && (
+        <LanguagePicker
+          anchor={picker.anchor}
+          initial={picker.lang}
+          choose={chooseLanguage}
+          close={(restore) => {
+            showPicker(null)
+            if (restore) {
+              if (isEdit && lastSelection.current) begin(lastSelection.current.at, lastSelection.current.end)
+              else picker.anchor.focus({ preventScroll: true })
+            }
+          }}
+        />
+      )}
+      {notes.overlay}
+      {s.active === p.id && notes.drawer}
+      {!ui.focus && !d.missing && <WordCount blocks={blocks} />}
+    </>
+  )
+}

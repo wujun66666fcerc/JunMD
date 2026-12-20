@@ -1,0 +1,557 @@
+import 'katex/dist/katex.min.css'
+import {
+  ArrowLeft,
+  ArrowRight,
+  CaseSensitive,
+  Code2,
+  ClipboardPaste,
+  Columns2,
+  Maximize,
+  Settings as SettingsIcon,
+  FolderOpen,
+  ListTree,
+  NotebookPen,
+  PanelLeft,
+  PanelRight,
+  Rows2,
+  Search,
+} from 'lucide-react'
+import React, { useEffect, useSyncExternalStore } from 'react'
+import { createRoot } from 'react-dom/client'
+import { dropped, host, pasteInto, practicing } from './bridge'
+import { Btn, Menu, Question, Welcome, drag } from './common'
+import { PaneView } from './editor'
+import { DocumentTitle } from './documentTitle'
+import { ExportDialog, openExport } from './exportDialog'
+import { DeleteDialog, Library, fileMenu } from './library'
+import { Layout, imgUrl, panes } from './model'
+import { Compare, GlobalSearch, Recovery, ReadingPreferences, Viewer, UpdateNotice } from './panels'
+import {
+  actions,
+  active,
+  boot,
+  browse,
+  capture,
+  change,
+  close,
+  create,
+  docs,
+  emit,
+  files,
+  hide,
+  locateEntry,
+  menu,
+  meta,
+  mode,
+  s,
+  save,
+  snapshot,
+  split,
+  subscribe,
+  toggleLibrary,
+  travel,
+  ui,
+  warn,
+} from './store'
+import './style.css'
+import './writing.css'
+import './tags.css'
+import { TagDialog } from './tags'
+import { hint, resolveKey, type Action } from './shortcuts'
+import { SettingsCenter } from './settingsCenter'
+import { WhatsNew } from './whatsNew'
+import { TourWindow } from './tourWindow'
+import { installHints } from './hints'
+
+// Moving even a keyed DOM subtree can reset native scroll offsets and selection.
+// Keep mount order stable and change only the rectangles assigned to panes.
+function LayoutView({ layout }: { layout: Layout }) {
+  const [order, setOrder] = React.useState(() => panes(layout).map((p) => p.id))
+  const views = new Map<string, React.ReactElement>(),
+    dividers: React.ReactElement[] = []
+  const pct = (value: number) => value * 100 + '%'
+  function place(l: Layout, x: number, y: number, w: number, h: number) {
+    if ('pane' in l) {
+      views.set(
+        l.pane.id,
+        <div
+          key={l.pane.id}
+          className="paneSlot"
+          style={{ left: pct(x), top: pct(y), width: pct(w), height: pct(h), readingOrder: views.size }}
+        >
+          <PaneView p={l.pane} />
+        </div>,
+      )
+      return
+    }
+    const row = l.axis === 'row'
+    const edge = row ? x + w * l.ratio : y + h * l.ratio
+    const line = row
+      ? { left: pct(edge), top: pct(y), height: pct(h) }
+      : { top: pct(edge), left: pct(x), width: pct(w) }
+    dividers.push(
+      <i
+        key={l.id}
+        className={l.axis}
+        style={line}
+        onPointerDown={(e) => {
+          const rect = e.currentTarget.parentElement!.getBoundingClientRect(),
+            old = l.ratio,
+            span = row ? rect.width * w : rect.height * h
+          drag(
+            e,
+            (_, __, dx, dy) => {
+              l.ratio = Math.max(0.13, Math.min(0.87, old + (row ? dx : dy) / span))
+              emit()
+            },
+            (cancel) => {
+              if (cancel) l.ratio = old
+            },
+          )
+        }}
+      />,
+    )
+    if (row) {
+      place(l.a, x, y, edge - x, h)
+      place(l.b, edge, y, x + w - edge, h)
+    } else {
+      place(l.a, x, y, w, edge - y)
+      place(l.b, x, edge, w, y + h - edge)
+    }
+  }
+  place(layout, 0, 0, 1, 1)
+  if (order.length !== views.size || order.some((id) => !views.has(id))) {
+    const mounted = order.filter((id) => views.has(id))
+    setOrder([...mounted, ...[...views.keys()].filter((id) => !mounted.includes(id))])
+  }
+  return (
+    <div className="split">
+      {order.map((id) => views.get(id))}
+      {dividers}
+    </div>
+  )
+}
+function toolbarMenu(e: React.MouseEvent<HTMLButtonElement>) {
+  menu(
+    e.clientX,
+    e.clientY,
+    [
+      ['打开文件', () => browse(), hint('open', s.shortcuts)],
+      ['新建文档', () => create(), hint('new', s.shortcuts)],
+    ],
+    e.currentTarget,
+  )
+}
+function openSettings() {
+  if (practicing) return
+  hide()
+  ui.settings = true
+  emit()
+}
+let focusOrigin = ''
+function focus() {
+  capture()
+  ui.focus = !ui.focus
+  const id = active().doc
+  if (ui.focus) focusOrigin = id
+  else if (s.library && id && id !== focusOrigin) locateEntry(id)
+  hide()
+}
+function Toolbar() {
+  const p = active(),
+    m = meta(p.doc),
+    multi = panes(s.layout).length > 1
+  const readable = !!m && !docs[p.doc]?.missing
+  function file(e: React.MouseEvent) {
+    e.preventDefault()
+    fileMenu(p, e.clientX, e.clientY, e.currentTarget as HTMLElement)
+  }
+  return (
+    <header className="top">
+      <Btn label="文档库" on={s.library} onClick={toggleLibrary}>
+        {s.side === 'left' ? <PanelLeft /> : <PanelRight />}
+      </Btn>
+      <Btn popup label="打开与新建" onClick={toolbarMenu}>
+        <FolderOpen />
+      </Btn>
+      <i />
+      <Btn
+        label="后退"
+        cls="historyBtn"
+        disabled={!p.past.length}
+        data-tip={['后退到上一处', hint('back', s.shortcuts)].filter(Boolean).join(' · ')}
+        onClick={() => travel(p).catch(warn)}
+      >
+        <ArrowLeft />
+      </Btn>
+      <Btn
+        label="前进"
+        cls="historyBtn"
+        disabled={!p.future.length}
+        data-tip={['前进到下一处', hint('forward', s.shortcuts)].filter(Boolean).join(' · ')}
+        onClick={() => travel(p, true).catch(warn)}
+      >
+        <ArrowRight />
+      </Btn>
+      <DocumentTitle p={p} menu={file} position={multi ? 'toolbar' : 'single'} />
+      <div className="spacer" />
+      {readable && (
+        <Btn
+          cls="sourceToggle"
+          on={p.mode === 'raw'}
+          label="源码"
+          onClick={() => mode(p, p.mode === 'raw' ? 'read' : 'raw')}
+        >
+          <Code2 />
+          <span>源码</span>
+        </Btn>
+      )}
+      {m && (
+        <Btn
+          label="私人笔记"
+          on={ui.notes}
+          onClick={() => {
+            ui.notes = !ui.notes
+            emit()
+          }}
+        >
+          <NotebookPen />
+        </Btn>
+      )}
+      <Btn
+        label={readable ? '搜索' : '全库搜索'}
+        popup={readable}
+        onClick={(e) => {
+          const global = () => {
+            ui.search = true
+            emit()
+          }
+          if (!readable) return global()
+          menu(
+            e.clientX,
+            e.clientY,
+            [
+              ['查找当前文档', () => actions[p.id]?.find(), hint('find', s.shortcuts)],
+              ['查找与替换', () => actions[p.id]?.find(true), hint('replace', s.shortcuts)],
+              ['全库搜索', global, hint('search', s.shortcuts)],
+            ],
+            e.currentTarget,
+          )
+        }}
+      >
+        <Search />
+      </Btn>
+      <Btn
+        label="阅读偏好"
+        on={ui.prefs}
+        onClick={() => {
+          ui.prefs = !ui.prefs
+          emit()
+        }}
+      >
+        <CaseSensitive />
+      </Btn>
+      <i />
+      <Btn label="左右分栏" onClick={() => split(p, 'row')}>
+        <Columns2 />
+      </Btn>
+      <Btn label="上下分栏" onClick={() => split(p, 'column')}>
+        <Rows2 />
+      </Btn>
+      {!multi && readable && (
+        <Btn
+          label="章节大纲"
+          on={p.outline}
+          onClick={() => {
+            capture()
+            p.outline = !p.outline
+            change()
+          }}
+        >
+          <ListTree />
+        </Btn>
+      )}
+      <Btn
+        label="专注阅读"
+        disabled={!readable}
+        data-tip={['专注阅读', hint('focus', s.shortcuts)].filter(Boolean).join(' · ')}
+        onClick={focus}
+      >
+        <Maximize />
+      </Btn>
+      <Btn
+        aria-haspopup="dialog"
+        label="设置中心"
+        data-tip={['设置中心', ui.update ? '发现新版本 ' + ui.update.version : hint('settings', s.shortcuts)]
+          .filter(Boolean)
+          .join(' · ')}
+        cls={ui.update ? 'hasUpdate' : ''}
+        onClick={openSettings}
+      >
+        <SettingsIcon />
+      </Btn>
+    </header>
+  )
+}
+// WinForms hosts just one WebView. At either end of the native tab order
+// Windows can move focus out of the document with nowhere else to put it.
+// Only inspect controls on wrap, leaving normal tabs and editor indentation alone.
+function TabBoundary({ reverse = false }: { reverse?: boolean }) {
+  function wrap() {
+    const controls = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'button, input, select, textarea, a[href], [tabindex], [contenteditable=true]',
+      ),
+    )
+    if (reverse) controls.reverse()
+    for (const el of controls) {
+      if (
+        el.classList.contains('tabBoundary') ||
+        (el.tabIndex < 0 && !el.isContentEditable) ||
+        el.matches(':disabled') ||
+        !el.checkVisibility({ visibilityProperty: true })
+      )
+        continue
+      el.focus({ preventScroll: true })
+      if (document.activeElement === el) break
+    }
+  }
+  return <span className="tabBoundary" tabIndex={0} onFocus={wrap} />
+}
+function App() {
+  useSyncExternalStore(subscribe, snapshot)
+  const p = active(),
+    m = meta(p.doc),
+    t = s.prefs
+  React.useInsertionEffect(() => {
+    document.documentElement.dataset.theme = t.theme
+    const css = document.documentElement.style
+    css.setProperty('--size', t.size + 'px')
+    css.setProperty('--line', String(t.line))
+    css.setProperty('--measure', t.width + 'px')
+    css.setProperty('--wall', t.picture ? 'url("' + imgUrl(t.picture) + '")' : 'none')
+    css.setProperty('--alpha', String(t.opacity / 100))
+    css.setProperty('--dim', String(1 - t.light / 100))
+  }, [JSON.stringify(t)])
+  useEffect(() => {
+    if (ui.loaded) host('title', { text: m ? m.name + '   ·   ' : '', dark: t.theme === 'dark' })
+  }, [m?.name, t.theme, ui.loaded])
+  useEffect(() => {
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!
+    icon.type = ui.appIcon ? 'image/x-icon' : 'image/png'
+    icon.href = ui.appIcon || 'mark.png'
+  }, [ui.appIcon])
+  if (!ui.loaded) return null
+  const lib = s.library && !ui.focus && (s.outer || panes(s.layout).length > 1) ? <Library /> : null
+  return (
+    <>
+      <TabBoundary reverse />
+      {!s.started ? (
+        <div
+          className="first"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={async (e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            await files(await dropped(e.dataTransfer))
+          }}
+        >
+          <Welcome p={p} />
+        </div>
+      ) : (
+        <>
+          {!ui.focus && <Toolbar />}
+          <main className="work">
+            {s.side === 'left' && lib}
+            <LayoutView layout={s.layout} />
+            {s.side === 'right' && lib}
+          </main>
+        </>
+      )}
+      {ui.prefs && <ReadingPreferences />}
+      {ui.settings && <SettingsCenter />}
+      {ui.exportDoc && <ExportDialog id={ui.exportDoc} />}
+      {ui.previousVersion !== null && !ui.recovery.length && !ui.question && (
+        <WhatsNew previous={ui.previousVersion} />
+      )}
+      {ui.tour && ui.previousVersion === null && !ui.recovery.length && !ui.question && !ui.settings && (
+        <TourWindow tour={ui.tour} />
+      )}
+      <UpdateNotice />
+      <GlobalSearch />
+      {ui.tagEditor && <TagDialog {...ui.tagEditor} />}
+      {ui.lightbox && <Viewer />}
+      {ui.compare && <Compare />}
+      {ui.deleting.length > 0 && <DeleteDialog />}
+      {ui.recovery.length > 0 && <Recovery />}
+      {ui.menu && <Menu />}
+      {ui.question && <Question />}
+      {ui.toast && (
+        <div className="toast" role="status">
+          {ui.toast}
+        </div>
+      )}
+      <div className="dim" />
+      <TabBoundary />
+    </>
+  )
+}
+// Catch writable fields before an ancestor (notably a library row) opens its own menu.
+// The Markdown writer and live editor add paste alongside their existing commands.
+window.addEventListener(
+  'contextmenu',
+  (e) => {
+    const field = e.target
+    if (
+      e.defaultPrevented ||
+      !(
+        field instanceof HTMLTextAreaElement ||
+        (field instanceof HTMLInputElement &&
+          /^(text|search|url|tel|email|password|number)$/.test(field.type))
+      ) ||
+      field.matches(':disabled,[readonly],.writer')
+    )
+      return
+    e.preventDefault()
+    e.stopPropagation()
+    field.focus({ preventScroll: true })
+    if (field !== document.activeElement) return
+    ui.menu = {
+      x: e.clientX,
+      y: e.clientY,
+      field,
+      items: [['粘贴', () => pasteInto(field), 'Ctrl V', undefined, ClipboardPaste]],
+    }
+    emit()
+  },
+  true,
+)
+window.addEventListener(
+  'pointerdown',
+  (e) => {
+    const target = e.target as HTMLElement
+    // Clicking Paste belongs to the input, including transient pickers and rename.
+    if (ui.menu?.field && target.closest('.menu')) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      return
+    }
+    if (ui.menu && !target.closest('.menu') && !ui.menu.anchor?.contains(target)) {
+      ui.menu = null
+      emit()
+    }
+    if (ui.prefs && !target.closest('.preferences,[aria-label="阅读偏好"]')) {
+      ui.prefs = false
+      emit()
+    }
+    if (ui.notes && !target.closest('.notelist,[aria-label="私人笔记"]')) {
+      ui.notes = false
+      emit()
+    }
+  },
+  true,
+)
+// WebView can send a native undo to the previously edited textarea when
+// a select or button owns focus. Never move edits across controls.
+window.addEventListener(
+  'beforeinput',
+  (e) => {
+    if (
+      (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') &&
+      e.target !== document.activeElement
+    )
+      e.preventDefault()
+  },
+  true,
+)
+window.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey && !e.altKey && e.key !== 'Escape' && !e.key.startsWith('F')) return
+  if (e.defaultPrevented || e.isComposing || !ui.loaded || document.querySelector('dialog[open]')) return
+  const p = active(),
+    k = e.key.toLowerCase(),
+    input = ui.search || (e.target as HTMLElement)?.matches('input,select,textarea:not(.writer)')
+  if (k === 'escape') {
+    if (ui.lightbox) ui.lightbox = null
+    else if (ui.search || ui.notes || ui.prefs) return hide()
+    else if (actions[p.id]?.closeNote()) {
+      e.preventDefault()
+      return
+    } else if (ui.focus) focus()
+    else return hide()
+    emit()
+    return
+  }
+  if (ui.lightbox) return
+  const id = resolveKey(e, s.shortcuts)
+  if (!id) return
+  if (
+    input &&
+    !['find', 'search', 'save', 'saveAs', 'settings', 'focus'].includes(id) &&
+    !(id === 'replace' && (e.target as HTMLElement).closest('.find'))
+  )
+    return
+  function search() {
+    actions[p.id]?.closeNote()
+    ui.notes = false
+    ui.search = true
+    emit()
+  }
+  const map: Partial<Record<Action, () => unknown>> = {
+    settings: openSettings,
+    focus,
+    back: () => travel(p).catch(warn),
+    forward: () => travel(p, true).catch(warn),
+    open: () => browse(),
+    new: () => create(),
+    save: () => p.doc && save(p.doc, true),
+    saveAs: () => p.doc && save(p.doc, true, true),
+    export: () => openExport(p.doc),
+    close: () => close(p),
+    edit: () => p.doc && mode(p, p.mode === 'read' ? 'edit' : 'read'),
+    source: () => p.doc && mode(p, p.mode === 'raw' ? 'read' : 'raw'),
+    find: () => (!p.doc || docs[p.doc]?.missing ? search() : actions[p.id]?.find()),
+    replace: () => !docs[p.doc]?.missing && actions[p.id]?.find(true),
+    search,
+    library: toggleLibrary,
+    outline: () => {
+      if (p.doc && !docs[p.doc]?.missing) {
+        capture()
+        p.outline = !p.outline
+        change()
+      }
+    },
+    bold:
+      p.mode === 'read' && s.shortcuts?.bold === undefined && s.shortcuts?.library === undefined
+        ? toggleLibrary
+        : undefined,
+  }
+  const run = map[id]
+  if (run) {
+    e.preventDefault()
+    if (!e.repeat) run()
+  }
+})
+document.addEventListener('dragover', (e) => {
+  e.preventDefault()
+  if (!e.dataTransfer?.types.includes('Files') || !s.started) return
+  const edge = s.side === 'left' ? e.clientX : innerWidth - e.clientX
+  if (edge < 42 && (ui.focus || !s.library)) {
+    ui.focus = false
+    s.library = true
+    change()
+  }
+})
+document.addEventListener('drop', (e) => {
+  e.preventDefault()
+  if (e.dataTransfer?.files.length && !document.querySelector('dialog[open]'))
+    dropped(e.dataTransfer)
+      .then((paths) => files(paths))
+      .catch(warn)
+})
+window.addEventListener('unhandledrejection', (e) => warn(e.reason))
+installHints()
+createRoot(document.getElementById('app')!).render(<App />)
+const start = practicing ? import('./practice').then(({ startPractice }) => startPractice()) : boot()
+start.catch((e) => {
+  document.getElementById('app')!.textContent = '工作区读取失败 · ' + e.message
+})

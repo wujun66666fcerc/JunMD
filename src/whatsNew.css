@@ -1,0 +1,153 @@
+dialog:has(.releaseTitle) {
+  width: min(554px, 94vw);
+  max-width: 94vw;
+  min-width: 0;
+  max-height: calc(100dvh - 24px);
+  border-radius: 16px;
+  font-variant-numeric: tabular-nums;
+}
+dialog:has(.releaseTitle)::backdrop {
+  background: #0c1d2852;
+}
+dialog:has(.releaseTitle) > div {
+  --gutter: clamp(16px, 4vw, 26px);
+  display: flex;
+  flex-direction: column;
+  max-height: min(640px, 84dvh);
+  padding: 0;
+}
+dialog:has(.releaseTitle) header {
+  padding: 22px var(--gutter) 18px;
+  margin: 0;
+  border-bottom: 1px solid var(--edge);
+}
+.releaseTitle {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin-right: auto;
+}
+.releaseTitle img {
+  width: 44px;
+  height: 44px;
+}
+.releaseTitle strong {
+  font-size: 20px;
+  line-height: 1.4;
+}
+.releaseVersions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  color: var(--soft);
+  font-size: 13px;
+}
+.releaseVersions svg {
+  width: 14px;
+}
+.releaseVersions b {
+  color: var(--accent);
+}
+.releaseBody {
+  padding: 18px var(--gutter) 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.releaseRow + .releaseRow {
+  margin-top: 24px;
+}
+.releaseRow h2 {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 12px;
+  font-size: 17px;
+  line-height: 1.35;
+}
+.releaseRow h2::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--edge);
+}
+.releaseRow > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.releaseRow > div + div {
+  margin-top: 12px;
+}
+.releaseRow h3 {
+  margin: 0;
+  padding: 0 8px;
+  flex: none;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 23px;
+  color: var(--category);
+  background: color-mix(in srgb, var(--category) 8%, var(--raised));
+}
+.releaseRow [data-category='新增'] {
+  --category: var(--accent);
+}
+.releaseRow [data-category='优化'] {
+  --category: #315e9a;
+}
+.releaseRow [data-category='修复'] {
+  --category: #8a511c;
+}
+.releaseRow [data-category='其他'] {
+  --category: #695286;
+}
+[data-theme='dark'] .releaseRow [data-category='优化'] {
+  --category: #9fc6ff;
+}
+[data-theme='dark'] .releaseRow [data-category='修复'] {
+  --category: #f2bf86;
+}
+[data-theme='dark'] .releaseRow [data-category='其他'] {
+  --category: #c9b8ec;
+}
+.releaseBody ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.releaseBody li {
+  text-wrap: pretty;
+}
+.releaseBody li + li {
+  margin-top: 4px;
+}
+.releaseBody + footer {
+  margin: 0;
+  border-top: 1px solid var(--edge);
+  padding: 13px var(--gutter);
+}
+.releaseBody + footer button {
+  min-width: 92px;
+}
+@media (max-height: 480px) {
+  dialog:has(.releaseTitle) > div {
+    max-height: calc(100dvh - 26px);
+  }
+  dialog:has(.releaseTitle) header,
+  .releaseBody + footer {
+    padding-block: 9px;
+  }
+  .releaseTitle strong {
+    font-size: 16px;
+  }
+  .releaseTitle img {
+    width: 36px;
+    height: 36px;
+  }
+  .releaseBody {
+    padding-block: 12px;
+  }
+}

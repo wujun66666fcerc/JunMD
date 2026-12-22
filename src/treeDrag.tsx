@@ -4,7 +4,7 @@ import { Database, FileText, Folder, FolderOpen } from 'lucide-react'
 import { Arrow, trackPointer } from './common'
 import { dropped, messages } from './bridge'
 import { Entry, homeId, prepareMove, uid } from './model'
-import { active, cancelOpen, change, get, meta, rememberTree, s, ui, warn } from './store'
+import { active, applyTree, cancelOpen, get, meta, s, ui, warn } from './store'
 import { endAt, layoutTree, Placement, rowAt, rowHeight, slotAt, TreeLayout } from './treeLayout'
 
 // Share the exact row geometry, hierarchy guides and icons with the resting tree.
@@ -335,10 +335,7 @@ function begin(
       flushSync(() => {
         paint(null)
         if (commit && !external) {
-          rememberTree('撤销移动')
-          s.tree = current.tree
-          ui.selected = Array.from(roots)
-          change()
+          void applyTree(current.tree, Array.from(roots), '撤销移动')
         }
       })
     box.scrollTop = scroll

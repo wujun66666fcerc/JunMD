@@ -10,6 +10,7 @@ import { Asset, type Pane, panes, base, Entry, flatten, homeId, move, prune, ste
 import { editTags } from './tags'
 import {
   active,
+  applyTree,
   cancelOpen,
   collectFiles,
   close,
@@ -35,18 +36,17 @@ import {
   s,
   save,
   toast,
+  treeBusy,
   ui,
   warn,
 } from './store'
 
-export function undoTree() {
+export async function undoTree() {
   if (ui.previous) {
-    s.tree = ui.previous.tree
+    if (!(await applyTree(ui.previous.tree, []))) return
     for (const { node } of flatten(s.tree)) {
       if (node.doc && meta(node.doc)?.removedFromLibrary) delete meta(node.doc).removedFromLibrary
     }
-    ui.previous = null
-    ui.selected = []
     change()
   }
 }
@@ -66,8 +66,7 @@ async function addFiles(paths: string[], parent?: Entry, before?: string, positi
   ) {
     const next = move(s.tree, old, parent.id, before)
     if (next) {
-      remember('撤销移动')
-      s.tree = next
+      if (!(await applyTree(next, old, '撤销移动'))) return
       parent = get(parent.id)
     }
   }
@@ -81,10 +80,15 @@ export function addCurrent(id: string) {
   locate(id)
 }
 function addGroup(parent?: Entry) {
+  if (treeBusy()) return
   remember()
-  const node = { id: uid(), name: parent ? '新建文件夹' : '新建数据库', children: [] }
+  const siblings = parent?.children ?? s.tree
+  const title = parent ? '新建文件夹' : '新建数据库'
+  let name = title
+  for (let i = 2; siblings.some((item) => !item.doc && item.name === name); i++) name = title + ' (' + i + ')'
+  const node = { id: uid(), name, children: [] }
   if (parent) parent.fold = false
-  ;(parent?.children || s.tree).push(node)
+  siblings.push(node)
   ui.rename = node.id
   ui.selected = [node.id]
   change()
@@ -111,9 +115,15 @@ function Rename({ entry }: { entry: Entry }) {
       emit()
       renameFile(entry.doc, name).catch(warn)
     } else if (entry.name !== name) {
-      remember()
-      entry.name = name
-      change()
+      const next = structuredClone(s.tree)
+      const row = flatten(next).find(({ node }) => node.id === entry.id)
+      if (!row) return emit()
+      const siblings = row.parents.length ? get(row.parents.at(-1)!)!.children : s.tree
+      if (siblings.some((n) => !n.doc && n.id !== entry.id && n.name.toLowerCase() === name.toLowerCase()))
+        return toast('同级已有同名分类，请换一个名称')
+      row.node.name = name
+      emit()
+      void applyTree(next, ui.selected)
     } else emit()
   }
   return (
@@ -234,6 +244,7 @@ async function remove(nodes: Entry[]) {
     ))
   )
     return
+  if (treeBusy()) return
   remember('撤销移除')
   for (const id of documents) if (meta(id)) meta(id).removedFromLibrary = true
   s.tree = prune(
@@ -604,6 +615,7 @@ export function DeleteDialog() {
     })()
   }, [])
   async function execute() {
+    if (treeBusy()) return
     setBusy(true)
     const errors: typeof failed = [],
       gone: string[] = []

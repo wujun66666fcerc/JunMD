@@ -223,7 +223,7 @@ try {
   await page.keyboard.press('Control+n')
   await page.waitForSelector('.live')
   await title.click()
-  assert.deepEqual(await labels(), ['保存…', '导出…', '关闭文档'])
+  assert.deepEqual(await labels(), saved)
   await escape()
   await page.keyboard.press('Control+w')
   await page.waitForSelector('.welcome')
@@ -234,7 +234,7 @@ try {
   await button('左右分栏').click()
   assert.equal(await page.locator('.paneTitle [aria-label="分区菜单"]').count(), 0)
   assert.equal(await page.locator('.closePane').count(), 2)
-  console.log('PASS one first save entry, empty pane without document actions, direct library search')
+  console.log('PASS new file actions, empty pane without document actions, direct library search')
   assert.deepEqual(errors, [])
 } finally {
   await quit()

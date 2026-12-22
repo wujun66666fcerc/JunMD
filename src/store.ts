@@ -187,6 +187,7 @@ export const known = (file: string) => {
 }
 export const folder = (id: string) => dir(meta(id)?.path || '') || drafts
 let drafts = '',
+  userData = '',
   version = 0,
   changes = 0,
   writeTimer = 0,
@@ -338,7 +339,7 @@ function hydrate(id: string, f: FileData) {
 }
 const reads = new Map<string, { path: string; task: Promise<void> }>()
 export async function load(id: string, refresh = false) {
-  if (renames.has(id)) await renames.get(id)
+  if (renames.has(id)) await waitForPath(id)
   const m = meta(id)
   if (!m || (!refresh && docs[id] && !docs[id].missing)) return
   const { path } = m
@@ -457,6 +458,7 @@ export async function adoptDisk(d: Doc, shown: FileData) {
 }
 export async function relink(id: string) {
   const m = meta(id),
+    prior = m.path,
     [path] = await choose(false, false, dir(m.path))
   if (!path) return
   if (known(path) && known(path) !== m) return toast('文件已关联其他条目')
@@ -466,6 +468,8 @@ export async function relink(id: string) {
     return
   }
   const data = await host<FileData>('read', { path })
+  if (m.path !== prior || renames.has(id)) return toast('文件位置已变化，请重新定位')
+  delete m.userFile
   m.path = path
   m.name = base(path)
   hydrate(id, data)
@@ -490,6 +494,9 @@ function scheduleAutosave(d: Doc, now: number) {
 }
 const ongoing = new Map<string, Promise<boolean>>()
 const renames = new Map<string, Promise<void>>()
+export async function waitForPath(id: string) {
+  while (renames.has(id)) await renames.get(id)
+}
 export type Insertion = { from: number; to: number; invalid?: boolean; cell?: boolean }
 const insertions = new WeakMap<Doc, Set<Insertion>>()
 // Pending paste, drop or image download belongs to its document. Pairing anchors are tracked
@@ -718,7 +725,9 @@ async function commit(id: string, as: boolean) {
       notes: structuredClone(m.notes),
       tags: [...m.tags],
       removedFromLibrary: m.removedFromLibrary,
+      userFile: m.userFile,
     })
+    delete m.userFile
     const item = managed(id)
     if (item) item.doc = old.id
   }
@@ -950,6 +959,79 @@ export async function travel(p: Pane, forward = false) {
 export function rememberTree(label?: string) {
   ui.previous = label ? { tree: structuredClone(s.tree), label } : null
 }
+let organizing: Promise<void> | undefined
+let creating = false
+export function treeBusy() {
+  if (!organizing && !creating) return false
+  toast('正在整理文档，请稍后重试')
+  return true
+}
+// A library entry alone never grants permission to move an original.
+// Wait for previous writes and hold the same writer as rename until both
+// the native batch and all in-memory paths have been committed.
+export async function applyTree(next: Entry[], selected: string[], label?: string) {
+  if (treeBusy()) return false
+  const rows = flatten(next)
+  const groups = new Map(rows.map(({ node }) => [node.id, node.name]))
+  const moves = rows.flatMap(({ node, parents }) => {
+    const m = node.doc && meta(node.doc)
+    if (!m || !m.userFile || m.removedFromLibrary || !key(m.path).startsWith(key(userData) + '\\')) return []
+    const folders = parents.map((id) => groups.get(id)!)
+    const dest = [userData, ...folders, base(m.path)].join('\\')
+    if (key(dest) === key(m.path)) return []
+    return [{ id: m.id, path: m.path, dest, folders, assets: m.assets.map((a) => a.path) }]
+  })
+  function commitTree() {
+    rememberTree(label)
+    s.tree = next
+    ui.selected = selected
+    change()
+  }
+  if (!moves.length) {
+    commitTree()
+    return true
+  }
+  if (moves.some(({ id }) => renames.has(id) || inserting(docs[id]))) {
+    toast('正在改名或插入内容，请稍后再移动')
+    return false
+  }
+  const original = s.tree
+  const relocate = async () => {
+    const pending = moves.flatMap(({ id }) => [ongoing.get(id), reads.get(id)?.task]).filter(Boolean)
+    if (pending.length) await Promise.all(pending)
+    const occupied = new Set(Object.values(s.records).map((m) => key(m.path)))
+    for (const { id, path, dest } of moves) {
+      if (original !== s.tree || meta(id)?.path !== path || !meta(id).userFile)
+        throw Error('文件位置已变化，请重新整理')
+      if (inserting(docs[id])) throw Error('正在插入内容，请稍后再移动')
+      if (occupied.has(key(dest))) throw Error('目标目录已有同名文档，请先改名再移动')
+    }
+    await host('moveDocuments', { moves })
+    for (const { id, path, dest } of moves) {
+      const m = meta(id)
+      m.path = dest
+      for (const asset of m.assets)
+        if (key(dir(asset.path)) === key(dir(path) + '\\img'))
+          asset.path = dir(dest) + '\\img\\' + base(asset.path)
+    }
+    commitTree()
+    await persist().catch(warn)
+  }
+  let ok = true
+  const operation = relocate().catch((error) => {
+    ok = false
+    warn(error)
+  })
+  organizing = operation
+  for (const { id } of moves) renames.set(id, operation)
+  try {
+    await operation
+    return ok
+  } finally {
+    for (const { id } of moves) renames.delete(id)
+    organizing = undefined
+  }
+}
 // A removed file can stay open and in history without being added back.
 function includeDocument(id: string, explicit = false) {
   const m = meta(id)
@@ -964,10 +1046,15 @@ export function enrollRecords(files: Meta[], parent = s.tree[0], before?: string
   if (insertRecords(files, parent, before, append)) change()
 }
 function insertRecords(files: Meta[], parent = s.tree[0], before?: string, append = false) {
+  if (organizing) {
+    void organizing.then(() => enrollRecords(files, get(parent.id), before, append))
+    return false
+  }
   const nodes: Entry[] = []
   const existing = new Set(list().map((n) => n.doc))
   for (const m of files) {
     if (existing.has(m.id)) continue
+    if (m.removedFromLibrary) delete m.userFile
     delete m.removedFromLibrary
     existing.add(m.id)
     nodes.push({ id: uid(), name: '', doc: m.id, children: [] })
@@ -1025,23 +1112,28 @@ export async function browse(p = active()) {
   const paths = await choose(true, false, s.dir)
   if (paths.length) await files(paths, p)
 }
-export async function create(parent?: Entry, p = active()) {
-  if (waitForInsertion(p)) return
-  const m = record()
-  if (parent) {
-    const dest = await host('destination', { path: parent.dir || s.dir, name: '新建文档.md' })
-    if (!dest || dest.hash) {
-      delete s.records[m.id]
-      if (dest) toast('文件已存在，请使用新名称')
-      return
-    }
-    await host('save', { ...dest, text: '' })
-    m.path = dest.path
-    m.name = base(m.path)
-    parent.dir = s.dir = dir(m.path)
-    enroll([m.path], get(parent.id))
+export async function create(parent = s.tree[0], p = active()) {
+  if (closing || ui.updating || waitForInsertion(p) || treeBusy()) return
+  const row = flatten(s.tree).find(({ node }) => node.id === parent.id)
+  if (!row || row.node.doc) return
+  const folders = [...row.parents.map((id) => get(id)!.name), row.node.name]
+  const target = key([userData, ...folders].join('\\'))
+  const reserved = Object.values(s.records)
+    .map((m) => m.path)
+    .filter((path) => key(dir(path)) === target)
+  creating = true
+  try {
+    const path = await host<string>('createDocument', { folders, reserved })
+    const m = record(path)
+    m.userFile = true
+    enrollRecords([m], get(parent.id))
+    if (await open(m.id, p)) mode(p, 'edit')
+    await persist()
+  } catch (error) {
+    warn(error)
+  } finally {
+    creating = false
   }
-  await open(m.id, p)
 }
 export function mode(p: Pane, m: Mode) {
   if (p.mode === m || docs[p.doc]?.missing || waitForInsertion(p)) return
@@ -1205,6 +1297,7 @@ export function cancelDownload() {
 export async function installUpdate() {
   const offer = ui.update
   if (closing || ui.updating || !offer?.official || !offer.canInstall || ui.recovery.length) return
+  if (creating) return toast('正在新建文档，请稍后更新')
   const attempt = ++updateAttempt
   checkId++
   const version = offer.version
@@ -1241,6 +1334,7 @@ export async function installUpdate() {
 }
 async function shutdown() {
   if (closing || ui.updating) return
+  if (creating) return toast('正在新建文档，请稍后再关闭')
   if (pendingInsertions.size) return toast('正在插入内容或保存图片，请稍后再关闭')
   closing = true
   try {
@@ -1264,6 +1358,7 @@ export async function boot() {
   ui.iconUnreadable = !!b.iconUnreadable
   ui.source = b.source
   drafts = b.drafts
+  userData = b.userData
   s.dir = b.documents
   let migrated = false
   if (b.state) {

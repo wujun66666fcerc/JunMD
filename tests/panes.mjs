@@ -190,8 +190,11 @@ try {
   assert.equal(await p.locator('.active .outline.left').count(), 1)
   assert.equal(await p.locator('.active .wordCount').innerText(), '251 字')
   await p.keyboard.press('Control+n')
-  await p.waitForSelector('.active .saveDot')
+  await p.waitForSelector('.active .live:focus')
+  assert.equal(await p.locator('.active .saveDot').count(), 0)
   assert.equal(await p.locator('.active .wordCount').innerText(), '0 字')
+  await p.keyboard.insertText('新稿')
+  await p.waitForSelector('.active .saveDot')
   await p.setViewportSize({ width: 720, height: 460 })
   for (let i = 0; i < 2; i++)
     await p.locator('.pane:has(.paneTab[data-save-state="saved"]) [aria-label="关闭分区"]').first().click()
@@ -199,7 +202,7 @@ try {
   assert.equal(await p.locator('.paneTitle').count(), 0)
   assert.equal(await p.locator('.saveDot').count(), 1)
   assert.deepEqual(again.errors, [])
-  console.log('PASS persisted exchanged layout, active document, and unsaved empty draft')
+  console.log('PASS persisted exchanged layout and save dot after editing a new document')
 } finally {
   await again.quit()
 }

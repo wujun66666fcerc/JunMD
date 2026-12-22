@@ -71,7 +71,8 @@ DialogFontSize=9
 
 [Files]
 Source: "..\.build\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
-Source: "..\.build\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "..\.build\app\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\.build\app\ui\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{#DesktopFolder}\JunMD"; Filename: "{app}\JunMD.exe"; WorkingDir: "{app}"; IconFilename: "{code:UserIcon}"
@@ -261,7 +262,11 @@ begin
   if not FindFirst(Folder + '*', Item) then exit;
   try
     repeat
-      if (Item.Name <> '.') and (Item.Name <> '..') then exit;
+      // Uninstall retains Markdown originals. A reinstall can reuse this
+      // directory if the only remaining entry is the untouched data folder.
+      if (Item.Name <> '.') and (Item.Name <> '..') and
+        not ((CompareText(Item.Name, 'UserData') = 0) and
+          ((Item.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0)) then exit;
     until not FindNext(Item);
     Result := True;
   finally

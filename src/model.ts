@@ -22,6 +22,7 @@ export type Meta = {
   path: string
   name: string
   removedFromLibrary?: true
+  userFile?: true
   tags: string[]
   notes: Mark[]
   assets: Asset[]
@@ -35,7 +36,6 @@ export type Entry = {
   doc?: string
   children: Entry[]
   fold?: boolean
-  dir?: string
 }
 export type Spot = {
   y: number

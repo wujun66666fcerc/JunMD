@@ -331,6 +331,7 @@ class Window : Form
                                restarted = generation != 0,
                                home = Disk.Home,
                                drafts = Disk.Drafts,
+                               userData = UserDocuments.Root,
                                tourVersion = Disk.TourVersion(),
                                version = AppVersion,
                                appIcon = AppIcon.Preview,

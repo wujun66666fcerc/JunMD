@@ -16,6 +16,7 @@ import {
   s,
   toast,
   ui,
+  waitForPath,
 } from './store'
 
 export const light = (path: string, doc = '', markup = '') => {
@@ -109,6 +110,7 @@ export function link(path: string, id: string) {
   )
 }
 export async function importImage(src: string, id: string, reuse = false) {
+  await waitForPath(id)
   const m = meta(id)
   const known = new Set(m.assets.map((a) => a.path))
   if (reuse && m.path) {

@@ -5,6 +5,16 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.8.8',
+    {
+      新增: [
+        '在正文文字处右键，可直接插入行内公式、内链和行内代码。',
+        '新建文档保存在安装目录的 UserData 中，移动文档或调整上级分类时同步更新文件位置，外部导入的文档保留原位。',
+      ],
+      修复: ['原位编辑和源码对照时，单击渲染好的 Mermaid 图表也能看大图、缩放和平移。'],
+    },
+  ],
+  [
     '1.8.7',
     {
       新增: ['其他工具保存文件后，JunMD 会自动刷新各分区中没有待保存修改的正文。'],

@@ -49,7 +49,7 @@ try {
   )
   assert(!fs.existsSync(file))
   await page.locator('.filename').click()
-  const save = page.locator('.menu button').filter({ hasText: '保存…' })
+  const save = page.locator('.menu button').filter({ hasText: '另存为…' })
   await save.click()
   await delay(800)
   const script =
@@ -75,7 +75,7 @@ try {
     0,
   )
   await key('Escape')
-  console.log('PASS 01 new document, live preview, buffered image, first save via Windows dialog')
+  console.log('PASS 01 new document, live preview, image, save as via Windows dialog')
   await key('Control+e')
   await key('Control+e')
   await page.locator('td').first().click({ button: 'right' })

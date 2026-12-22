@@ -35,13 +35,13 @@
 
 ## 安装与上手
 
-1. 下载 [JunMD 1.8.7 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.7/JunMD-Setup-1.8.7-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.7/JunMD-Setup-1.8.7-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
+1. 下载 [JunMD 1.8.8 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.8/JunMD-Setup-1.8.8-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.8/JunMD-Setup-1.8.8-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
 2. 运行安装包，选择「快速安装」或指定目录。运行需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。缺少合适的 WebView2 时，安装向导会联网补装。
 3. 按 `Ctrl+O` 打开本地文档，或按 `Ctrl+N` 新建。双击正文开始写作，再双击回到阅读并保存。首次启动的交互引导可以用示例文档练习这些操作。
 
 升级时先保存并退出旧版本，沿用原目录安装即可。安装版默认检查官方更新，可以在「设置中心 → 关于与更新」关闭。更新前会验证清单签名、安装包版本和 SHA-256。
 
-1.8.7 支持自动同步外部保存的文档。其他工具改稿时，可以留在原来的分区阅读。JunMD 有未保存的修改时会保留本地内容，保存冲突时可对比两份稿件。普通行尾回车只换一行，滚动条松手后恢复灰色。
+1.8.8 可以在字间右键插入行内公式、内链和行内代码。新建文档会按文档库的分类自动存放。单击渲染好的 Mermaid 图表可打开大图，用滚轮缩放、按住左键平移。
 
 ## 界面实录
 
@@ -79,13 +79,13 @@
 
 ## 文件与备份
 
-- 原文保存在你选择的位置。文档库里的分类只在 JunMD 内生效。「从文档库移除」会保留磁盘原件。
+- 新建文档保存在安装目录的 `UserData` 下。顶部新建默认放入 `Home`，在分类中右键新建则放入相应子目录。改名或拖动分类会同步整理其中新建的文档。外部导入和另存的文件保留在原位置。「从文档库移除」和卸载都会保留磁盘原件。
 - 工作区位于 `%LOCALAPPDATA%\JunMD`，包含标签、批注、阅读位置和未保存的内容。备份前先保存并退出，再一起备份工作区、Markdown 原件和附件。
 - 本地文档可以离线编辑。官方更新检查只读取公开版本清单，不上传正文或批注。文档内的远程图片加载时会访问其来源网站。
 
 ## 从源码运行
 
-在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.8.7) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
+在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.8.8) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell
 npm.cmd ci --cache .build/npm --no-audit --no-fund

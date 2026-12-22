@@ -16,6 +16,9 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
+  Code,
+  Link2,
+  Sigma,
   ListTree,
   MoreHorizontal,
   Replace,
@@ -1769,9 +1772,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (r === '复制路径') await copyText(path)
     if (r === '打开位置') await host(web(path) ? 'launch' : 'reveal', { path })
   }
-  function insertItems(at: number | 'start'): Items {
-    const text = d.text,
-      originalMode = p.mode
+  function insertItems(at: number | 'start', valid: () => boolean): Items {
     function entry(kind: BlockKind): NonNullable<Items[number]> {
       const [label, Icon] = blockTemplates[kind]
       const keys =
@@ -1780,16 +1781,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       return [
         '插入' + name,
         () => {
-          if (
-            active() !== p ||
-            docs[p.doc] !== d ||
-            d.text !== text ||
-            p.mode !== originalMode ||
-            d.missing ||
-            composing.current
-          )
-            return toast('文档已变化，请重新选择插入位置')
-          addBlock(kind, at)
+          if (valid()) addBlock(kind, at)
         },
         keys,
         undefined,
@@ -1823,28 +1815,69 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       originalMode = p.mode
     // Capture the clicked position before the popup covers it. The preview
     // and its source can have completely different selections.
-    function show(commands: Items, from: number, to = from) {
+    function valid() {
+      if (
+        active() === p &&
+        docs[p.doc] === d &&
+        d.text === text &&
+        p.mode === originalMode &&
+        !d.missing &&
+        !composing.current &&
+        !document.querySelector('dialog[open]')
+      )
+        return true
+      toast('文档已变化，请重新选择插入位置')
+      return false
+    }
+    function show(commands: Items, from: number, to = from, inline = false) {
       if (!d.missing && !composing.current) {
+        function place() {
+          if (!valid()) return false
+          if (isEdit) begin(from, to)
+          else
+            flushSync(() => {
+              mode(p, 'edit')
+              if (p.mode === 'edit') begin(from, to)
+            })
+          return p.mode !== 'read'
+        }
+        if (inline)
+          commands.unshift(
+            [
+              '插入行内公式',
+              () => {
+                if (!place()) return
+                const sample = blockTemplates.math[3]
+                commit({ from, to, text: '$' + sample + '$', caret: from + 1, end: from + 1 + sample.length })
+              },
+              undefined,
+              undefined,
+              Sigma,
+            ],
+            [
+              '插入内链',
+              () => {
+                if (place()) setLinkTarget({ from, to, text })
+              },
+              hint('link', s.shortcuts),
+              undefined,
+              Link2,
+            ],
+            [
+              '插入行内代码',
+              () => {
+                if (place()) commit(format(text, from, to, '`'))
+              },
+              hint('inline', s.shortcuts),
+              undefined,
+              Code,
+            ],
+            null,
+          )
         commands.push(null, [
           '粘贴',
           () => {
-            if (
-              active() !== p ||
-              docs[p.doc] !== d ||
-              d.text !== text ||
-              p.mode !== originalMode ||
-              d.missing ||
-              composing.current ||
-              document.querySelector('dialog[open]')
-            )
-              return toast('文档已变化，请重新选择粘贴位置')
-            if (isEdit) begin(from, to)
-            else
-              flushSync(() => {
-                mode(p, 'edit')
-                if (p.mode === 'edit') begin(from, to)
-              })
-            return pasteInto(input.current ?? paper.current)
+            if (place()) return pasteInto(input.current ?? paper.current)
           },
           'Ctrl V',
           undefined,
@@ -1854,7 +1887,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       menu(x, y, commands)
     }
     function insertMenu(at: number | 'start', position = at === 'start' ? 0 : at) {
-      if (!d.missing && !composing.current) show(insertItems(at), position)
+      if (!d.missing && !composing.current) show(insertItems(at, valid), position)
     }
     if (writer) {
       const at = writer.selectionStart
@@ -1863,6 +1896,8 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       const block = blocks.findLast((v) => v.from <= at)
       if (block && at < block.to && ['fence', 'code_block', 'math', 'table_open'].includes(block.type))
         return show([], at)
+      if ((at > 0 && text[at - 1] !== '\n') || (at < text.length && text[at] !== '\n'))
+        return show(insertItems(at, valid), at, at, true)
       return insertMenu(at)
     }
     if (r) {
@@ -1923,11 +1958,26 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       }
     }
     if (target.closest('button,input,.handles,.zoomGrip')) return
-    const position = atPoint(target, document.caretRangeFromPoint(x, y))
-    if (items.length || a || cell || target.closest('pre,.codebox,.diagramBlock,.expression,.wide'))
+    const hit = document.caretRangeFromPoint(x, y)
+    const position = atPoint(target, hit)
+    if (a || target.closest('pre,code,.codebox,.diagramBlock,.expression,.mdLiteral,[data-math-at]'))
       return show(items, position)
+    if (cell) return show(items, position, position, true)
+    if (target.closest('.wide')) return show(items, position)
     const blank = blankOffset(target)
     if (blank !== undefined) return insertMenu(blank)
+    // Chromium also returns the last character for a click in the far margin.
+    // Keep the paragraph menu there and use the actual text hit for inline edits.
+    if (b && hit && target.closest('section')?.contains(hit.startContainer)) {
+      const caret = hit.getBoundingClientRect()
+      if (
+        caret.height &&
+        Math.abs(x - caret.x) <= Math.max(12, caret.height / 2) &&
+        y >= caret.top - 8 &&
+        y <= caret.bottom + 8
+      )
+        return show([], position, position, true)
+    }
     if (b && target.matches('section,.rendered,.rendered > :is(p,h1,h2,h3,h4,h5,h6)'))
       return insertMenu(b.from, position)
     if (paper.current && (target === paper.current || target === scroll.current)) {
@@ -1944,7 +1994,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       return insertMenu(d.text.length)
     }
     if (target.matches('.empty,.sourceScroll,.sourceSheet')) return insertMenu(d.text.length)
-    if (b) show([], position)
+    if (b) show([], position, position, true)
   }
   const moving = useRef<ReturnType<typeof dragMedia> | undefined>(undefined)
   const marker = useRef<HTMLDivElement>(null)
@@ -2081,6 +2131,16 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (!composing.current) showDiagram(frame)
       return
     }
+    const chart = diagram?.querySelector('svg')
+    if (chart) {
+      const svg = chart.cloneNode(true) as SVGElement
+      svg.style.maxWidth = 'none'
+      svg.setAttribute('width', '1600')
+      light(
+        'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg)),
+      )
+      return
+    }
     if (language && !composing.current && !d.missing) {
       if (picker?.anchor === language) return showPicker(null)
       const block = blocks[Number(language.closest('section')?.dataset.block)]
@@ -2192,15 +2252,6 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     }
     if (a && (!live || e.ctrlKey))
       return follow(a.dataset.href || a.getAttribute('href') || '', p, !!a.dataset.wiki)
-    if (diagram?.querySelector('svg') && (!isEdit || e.detail === 2)) {
-      const svg = diagram.querySelector('svg')!.cloneNode(true) as SVGElement
-      svg.style.maxWidth = 'none'
-      svg.setAttribute('width', '1600')
-      light(
-        'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg)),
-      )
-      return
-    }
     if (!isEdit || raw) return
     if (el.matches('input[type=checkbox]')) {
       const index = Number(el.dataset.start)
@@ -2691,7 +2742,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
                 if (
                   e.target === paper.current ||
                   e.target === scroll.current ||
-                  (e.target as Element).closest('.codeActions,.languageToggle,.diagramBar')
+                  (e.target as Element).closest('.codeActions,.languageToggle,.diagramBar,.diagram:has(svg)')
                 )
                   e.preventDefault()
                 if ((e.target as Element).closest('a')) e.stopPropagation()

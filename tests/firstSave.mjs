@@ -4,7 +4,7 @@ import path from 'node:path'
 import { launch, root } from './driver.mjs'
 const dir = fs.mkdtempSync(path.join(root, 'firstSave-'))
 const original = path.join(dir, '原文.md'),
-  dest = path.join(dir, '首次保存.md')
+  dest = path.join(dir, 'profile', 'UserData', 'Home', '新建文档.md')
 fs.writeFileSync(original, '原文')
 const { page, quit, errors, delay } = await launch([original], path.basename(dir) + '/profile')
 const key = async (k) => {
@@ -18,20 +18,17 @@ try {
   await page.waitForSelector('.paper.read')
   await key('Control+n')
   await page.waitForSelector('.paper.live', { timeout: 3500 })
+  assert.equal(fs.existsSync(dest), true, 'Ctrl+N 应立即在独立配置下创建 Home 文档')
   await page.keyboard.insertText('第一份')
-  // Simulate only the path choice and hold one outgoing request. Both writes use the real native host.
-  await page.evaluate((path) => {
+  // Hold the first content write. Both writes use the real native host.
+  await page.evaluate(() => {
     const send = chrome.webview.postMessage.bind(chrome.webview)
     chrome.webview.postMessage = (m) => {
-      if (m.op === 'destination')
-        return chrome.webview.dispatchEvent(
-          new MessageEvent('message', { data: { id: m.id, result: { path, hash: '' } } }),
-        )
       if (m.op !== 'save') return send(m)
       chrome.webview.postMessage = send
       window.finishFirstSave = () => send(m)
     }
-  }, dest)
+  })
   await key('Control+s')
   await status('saving')
   await page.waitForFunction(() => typeof window.finishFirstSave === 'function')

@@ -428,6 +428,11 @@ static class Disk
             return Refresh(path, m);
         case "save":
             return Save(m);
+        case "createDocument":
+            lock (Gate) return UserDocuments.Create(m);
+        case "moveDocuments":
+            lock (Gate) UserDocuments.Move(m);
+            return true;
         case "exists":
             return File.Exists(path) || Directory.Exists(path);
         case "image":

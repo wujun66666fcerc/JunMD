@@ -35,6 +35,8 @@ try {
   await page.keyboard.press('Control+e')
   await page.waitForSelector('.paper.live')
   await page.locator('.paper p').first().click()
+  // The heading marker is hidden by WebView's asynchronous selectionchange.
+  await page.locator('.paper.live h1 .headingPrefix').first().waitFor({ state: 'hidden' })
   assert.equal(await page.locator('.paper.live h1').first().innerText(), title)
   assert.deepEqual(app.errors, [])
   await shot('edit')

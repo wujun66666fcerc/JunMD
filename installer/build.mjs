@@ -33,7 +33,7 @@ for (let y = 0; y < size; y++)
 fs.writeFileSync('.build/wizard.bmp', bmp)
 const { version, author } = JSON.parse(fs.readFileSync('package.json', 'utf8'))
 const sha = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
-const run = (exe, ...args) => execFileSync(exe, args, { stdio: 'inherit' })
+const run = (exe, ...args) => execFileSync(exe, args, { stdio: 'inherit', windowsHide: true })
 if (!fs.existsSync(compiler)) {
   const zip = '.build/inno.zip'
   run(

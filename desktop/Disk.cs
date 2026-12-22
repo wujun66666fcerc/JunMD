@@ -188,22 +188,52 @@ static class Disk
     {
         return enc.CodePage == 65001 && enc.GetPreamble().Length != 0 ? "bom" : enc.WebName;
     }
-    static object Read(string path)
+    static object Read(string path, string knownHash = null)
     {
         if (!Markdown(path))
             throw new IOException("请选择 Markdown 文档");
         var bytes = File.ReadAllBytes(path);
+        var hash = Hash(bytes);
+        if (hash == knownHash)
+            return null;
         Encoding enc = Decode(bytes);
         int skip = enc.GetPreamble().Length;
         try
         {
             string text = enc.GetString(bytes, skip, bytes.Length - skip);
-            return new { text = text, hash = Hash(bytes), encoding = Name(enc) };
+            return new { text = text, hash = hash, encoding = Name(enc) };
         }
         catch (DecoderFallbackException)
         {
             throw new InvalidDataException("文件编码不完整或不匹配，请检查原件或转换编码后重试");
         }
+    }
+    static string Stamp(FileInfo f)
+    {
+        return f.LastWriteTimeUtc.Ticks + ":" + f.Length + ":" + f.CreationTimeUtc.Ticks;
+    }
+    // Called on the disk worker only for visible files. Idle checks read
+    // metadata, never the body. Retry transient locks and replace-by-rename.
+    static object Refresh(string path, Map m)
+    {
+        if (!Markdown(path))
+            return null;
+        var f = new FileInfo(path);
+        if (!f.Exists)
+            return null;
+        string stamp = Stamp(f);
+        if (stamp == m.S("stamp"))
+            return null;
+        // Some writers truncate and then reopen. Allow a longer settling
+        // interval for an empty file, without hiding an intentional clear.
+        var age = (DateTime.UtcNow - f.LastWriteTimeUtc).TotalMilliseconds;
+        if (age >= 0 && age < (f.Length == 0 ? 1100 : 150))
+            return null;
+        var data = Read(path, m.S("hash"));
+        f.Refresh();
+        if (!f.Exists || Stamp(f) != stamp)
+            return null;
+        return new { stamp, data };
     }
     public static string StreamHash(Stream stream)
     {
@@ -394,6 +424,8 @@ static class Disk
             return true;
         case "read":
             return Read(path);
+        case "refresh":
+            return Refresh(path, m);
         case "save":
             return Save(m);
         case "exists":

@@ -23,7 +23,7 @@ public class VerifyDrop {
 }
 '@
 [void][VerifyDrop]::SetProcessDpiAwarenessContext([IntPtr](-4))
-$target=(Get-Process -Id $AppId).MainWindowHandle
+$target=& "$PSScriptRoot/windowHandle.ps1" $AppId
 if(!$target -or (Get-Process -Id $AppId).Name -ne 'JunMD'){throw 'missing test window'}
 $folder=Split-Path -Parent $File
 $name=[IO.Path]::GetFileNameWithoutExtension($File)

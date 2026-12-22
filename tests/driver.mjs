@@ -2,7 +2,7 @@ import './qaRuntime.mjs'
 import { chromium } from 'playwright-core'
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 export const root = path.resolve('.build', 'qa')
 const isolate = process.platform === 'win32' && process.env.JUNMD_TEST_ISOLATE !== '0'
@@ -124,29 +124,6 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
     }
     if (!page) throw Error('No main frame')
     phase('main frame ready')
-    // CDP and the desktop mouse share a pointer id in WebView2. Move
-    // only our child beyond all monitors. Even a small visible corner
-    // can receive a zero-button hover, which revokes CDP pointer capture.
-    if (isolate) {
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-Command',
-          `
-        Add-Type -AssemblyName System.Windows.Forms
-        Add-Type -Name Position -Namespace Test -MemberDefinition '
-          [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-          [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr order,int x,int y,int w,int h,uint flags);'
-        [void][Test.Position]::SetProcessDPIAware()
-        $area=[System.Windows.Forms.SystemInformation]::VirtualScreen
-        $handle=(Get-Process -Id ${child.pid}).MainWindowHandle
-        if(-not [Test.Position]::SetWindowPos($handle,[IntPtr]::Zero,($area.Right+48),$area.Top,0,0,21)){exit 1}
-      `,
-        ],
-        { windowsHide: true },
-      )
-    }
     page.on('crash', () => phase('WebView renderer crashed'))
     page.on('pageerror', (e) => {
       errors.push(e.message)

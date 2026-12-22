@@ -73,6 +73,12 @@ try {
   fs.appendFileSync(path.join(cache, fs.readdirSync(cache)[0]), 'tamper')
   await assert.rejects(app.rpc('installUpdate', { version }), /已变化/)
   console.log('PASS rejects forged manifest, stale version and changed download before/after staging')
+  // Wait for the debounced first save before shutting down the simulated old client.
+  const saved = () =>
+    fs.existsSync(stateFile) &&
+    Object.values(JSON.parse(fs.readFileSync(stateFile)).records).some((m) => m.path === file)
+  for (let i = 0; i < 100 && !saved(); i++) await delay(50)
+  assert.ok(saved(), 'first workspace snapshot contains the opened document')
   await app.quit()
   await delay(300)
   const state = JSON.parse(fs.readFileSync(stateFile))

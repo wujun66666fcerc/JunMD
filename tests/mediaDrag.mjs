@@ -95,11 +95,14 @@ async function verify(expected) {
   assert.equal(await marker.isVisible(), false)
 }
 try {
-  await page.setViewportSize({ width: 1510, height: 1100 })
+  // Keep the table outside the edge-scroll band even with all authored
+  // blank rows present. This checks a stationary glyph against its caret.
+  await page.setViewportSize({ width: 1510, height: 1220 })
   await page.waitForSelector('.photo img')
   await page.waitForSelector('.formula .katex')
   await traceGrip(page)
   await delay(220)
+  assert((await point('单元格', 2))[1] < 1220 - 88)
   // Track the same row from the marker, including the whole indent.
   // A code span is atomic even when the opening fence has two backticks.
   for (const live of [false, true]) {

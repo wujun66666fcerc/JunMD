@@ -5,6 +5,16 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.8.7',
+    {
+      新增: ['其他工具保存文件后，JunMD 会自动刷新各分区中没有待保存修改的正文。'],
+      修复: [
+        '在普通文本行尾按一次回车只换一行，继续输入时光标不再上下跳动。',
+        '拖动正文或源码滚动条后松开鼠标，滑块会恢复灰色。',
+      ],
+    },
+  ],
+  [
     '1.8.6',
     {
       新增: ['在常规设置里开启「自动补全括号」，也能补全中文括号、书名号和中文引号。'],

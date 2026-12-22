@@ -43,8 +43,8 @@ try {
   await app.shot('spacing-read')
   const disk = fs.readFileSync(file, 'utf8')
   console.log('Spacing', JSON.stringify({ initial, live, read, disk }))
-  assert.equal(disk, before + '\r\n'.repeat(6) + list + '\r\n')
-  assert(Math.abs(live.gap - initial.gap - 4 * initial.line) < 1)
+  assert.equal(disk, before + '\r\n'.repeat(5) + list + '\r\n')
+  assert(Math.abs(live.gap - initial.gap - 3 * initial.line) < 1)
   savedLayout = read
   assert(Math.abs(live.gap - read.gap) < 1, 'read/edit gap mismatch')
   assert.deepEqual(read, live)
@@ -61,7 +61,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.filename')?.dataset.saveState === 'saved')
   assert.equal(
     fs.readFileSync(file, 'utf8'),
-    before + '\r\n'.repeat(3) + '补充说明' + '\r\n'.repeat(3) + list + '\r\n',
+    before + '\r\n'.repeat(3) + '补充说明' + '\r\n'.repeat(2) + list + '\r\n',
   )
   await press('Control+z')
   await press('Control+e')
@@ -93,7 +93,7 @@ try {
   await page.waitForSelector('.paper.read ol')
   const expected = await measure(page)
   assert.deepEqual(expected, savedLayout)
-  assert.equal(expected.blanks, 5)
+  assert.equal(expected.blanks, 4)
   const click = async (name) => page.getByRole('button', { name, exact: true }).first().click()
   await click('设置中心')
   await click('源码对照模式')
@@ -158,6 +158,36 @@ try {
   assert(first.every((g) => g > 30))
   await page.keyboard.press('Control+e')
   assert.equal(fs.readFileSync(extra, 'utf8'), fixture)
+  const tail = path.join(dir, '行尾.md')
+  fs.writeFileSync(tail, '\ufeff末尾')
+  await page.evaluate(
+    (path) =>
+      chrome.webview.dispatchEvent(new MessageEvent('message', { data: { action: 'files', data: [path] } })),
+    tail,
+  )
+  await page.locator('.paper.read p').filter({ hasText: '末尾' }).dblclick()
+  await page.keyboard.press('End')
+  const caret = () =>
+    page.evaluate(() => {
+      const p = document.querySelector('.live p')
+      return (
+        (getSelection().getRangeAt(0).getBoundingClientRect().top - p.getBoundingClientRect().top) /
+        parseFloat(getComputedStyle(p).lineHeight)
+      )
+    })
+  const y = await caret()
+  for (let i = 1; i <= 2; i++) {
+    await page.keyboard.press('Enter')
+    await delay(60)
+    assert(Math.abs((await caret()) - y - i) < 0.05)
+    assert.equal(await page.locator('.live .mdLine').count(), i)
+  }
+  await page.keyboard.press('Control+z')
+  await page.keyboard.insertText('续写')
+  await page.keyboard.press('Control+s')
+  await page.waitForSelector('.filename[data-save-state="saved"]')
+  assert.equal(fs.readFileSync(tail, 'utf8'), '\ufeff末尾\r\n续写')
+  console.log('PASS one physical row per Enter at EOF, undo, BOM and CRLF')
   assert.deepEqual(reopened.errors, [])
   console.log(
     'PASS spacing across leading, trailing, headings, list items, table, fenced code and paragraphs',

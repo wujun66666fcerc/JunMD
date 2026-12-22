@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { chromium } from 'playwright-core'
@@ -15,6 +16,32 @@ for (let i = 0; i < 2; i++) {
   const app = await launch([], path.basename(profile))
   try {
     await app.page.waitForSelector('body')
+    if (process.platform === 'win32' && process.env.JUNMD_TEST_ISOLATE !== '0') {
+      const desktop = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          `
+        Add-Type -Name Desktop -Namespace QA -MemberDefinition '
+          [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint id);
+          [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr unused);
+          [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr h, int index, System.Text.StringBuilder text, int size, out int needed);'
+        $handle = & ./tests/windowHandle.ps1 ${app.child.pid}
+        $thread = [QA.Desktop]::GetWindowThreadProcessId($handle,[IntPtr]::Zero)
+        $desk = [QA.Desktop]::GetThreadDesktop($thread)
+        $name = New-Object Text.StringBuilder 256
+        $size = 0
+        if (!$thread -or ![QA.Desktop]::GetUserObjectInformation($desk, 2, $name, 512, [ref]$size)) { exit 1 }
+        $name.ToString()
+      `,
+        ],
+        { windowsHide: true, encoding: 'utf8' },
+      ).trim()
+      assert.match(desktop, /^JunMD-QA-[a-f0-9]{32}$/)
+      assert.equal(desktop, process.env.JUNMD_QA_DESKTOP)
+      console.log('PASS application window on private Windows desktop')
+    }
     assert.deepEqual(app.errors, [])
   } finally {
     await app.quit()

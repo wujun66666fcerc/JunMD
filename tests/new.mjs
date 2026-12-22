@@ -106,11 +106,13 @@ try {
   console.log('PASS 04 nested splits, same document sync')
   await key('Control+s')
   await delay(450)
-  execFileSync('powershell.exe', [
-    '-NoProfile',
-    '-Command',
-    '(Get-Process -Id ' + child.pid + ').CloseMainWindow()',
-  ])
+  execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-File', 'tests/windowHandle.ps1', String(child.pid), '-Close'],
+    {
+      windowsHide: true,
+    },
+  )
   for (let i = 0; i < 40 && child.exitCode === null; i++) await delay(120)
   assert.equal(child.exitCode, 0)
   const again = await launch([], path.basename(dir) + '/user')

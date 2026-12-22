@@ -467,7 +467,9 @@ export function enter(
   const fence = line.match(/^\s*(\x60{3,}|~{3,})[^~\x60]*$/)
   if (fence && !text.slice(to).includes('\n' + fence[1]))
     return { from, to, text: '\n\n' + fence[1], caret: from + 1 }
-  if (!line.trim()) return replace('\n')
+  // At a physical line end each Return adds one row. Only splitting
+  // existing prose in the middle needs a new paragraph separator.
+  if (!line.trim() || to === text.length || text[to] === '\n') return replace('\n')
   // Only this auto-generated paragraph boundary can be shortened by a
   // subsequent fenced block. Identical whitespace in a file belongs to its author.
   return { ...replace('\n\n'), paragraphBreak: from + 2 }

@@ -112,7 +112,8 @@ try {
     assert.equal(fs.readFileSync(multi, 'utf8'), expected)
     assert.equal(await page.locator('.paper li li').count(), 2)
     assert.equal(await page.locator('.paper li .formula').count(), Number(inside))
-    assert.equal(await page.locator('.paper .mdLine:not(.afterBlock)').count(), 1)
+    // The two authored rows between ordinary paragraphs survive the move.
+    assert.equal(await page.locator('.paper .mdLine:not(.afterBlock)').count(), 2)
     assert(await object.isVisible())
   }
   await drag(word('子乙'))

@@ -31,7 +31,7 @@ function windowPixel(child) {
         "$ErrorActionPreference='Stop'",
         'Add-Type -AssemblyName System.Drawing',
         'Add-Type -Namespace Test -Name Icons -MemberDefinition \'[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);\'',
-        '$h=(Get-Process -Id ' + child.pid + ').MainWindowHandle',
+        '$h=& ./tests/windowHandle.ps1 ' + child.pid,
         '$icon=[Test.Icons]::SendMessage($h,127,[IntPtr]1,[IntPtr]::Zero)',
         '$bmp=[Drawing.Icon]::FromHandle($icon).ToBitmap()',
         // Sample inside the ivory J, away from its curved left edge.

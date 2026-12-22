@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
 import { suggestions } from './src/codeLanguage.ts'
-const run = (exe, args) => execFileSync(exe, args, { stdio: 'inherit' })
+const run = (exe, args) => execFileSync(exe, args, { stdio: 'inherit', windowsHide: true })
 const out = '.build/app',
   sdk = '.build/wv',
   lib = sdk + '/lib/net462'

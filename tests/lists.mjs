@@ -645,8 +645,11 @@ try {
     nest,
     '二级',
     [...resume, ...chain('1', '=啊'), 'Enter', track, ...chain('=新')],
-    nest + '\n\n1啊\n\n新',
+    nest + '\n\n1啊\n新',
   )
+  await trial('- 上\n\n正文', '正文', ['Enter', 'Enter', '=末尾'], '- 上\n\n正文\n\n末尾')
+  await trial('- 上\n\n正文\n续文', '正文', ['Enter', '=补'], '- 上\n\n正文\n补\n续文')
+  await trial('- 上\n\n正文\n- 下', '正文', ['Enter', '=补'], '- 上\n\n正文\n补\n- 下')
   for (const mode of ['live', 'raw']) {
     const cycle = ['1', '=啊', 'Backspace', 'Backspace']
     await trial(
@@ -669,7 +672,7 @@ try {
         track,
         ...chain('=三', 'Backspace', '=三'),
       ],
-      mixed + '\n\n1啊\n\n正文\n\n三' + suffix,
+      mixed + '\n\n1啊\n正文\n三' + suffix,
     )
   }
   console.log('PASS list exit geometry', { checks, maxDrift })

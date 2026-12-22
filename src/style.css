@@ -1048,8 +1048,11 @@ button[aria-haspopup='true'][aria-expanded='true'] {
 .rendered li ol {
   margin: 0;
 }
+/* A single trailing newline is already a full row. Typing its first
+   character turns it into a soft break without a paragraph margin. */
+.rendered > p:has(+ .mdLine:last-child:not(.gap, .listSuffix)),
 .rendered > .listBoundary,
-.rendered > .listTail:not(:last-child),
+.rendered > .listTail:not(:last-child, :has(+ .listSuffix:not(.expose))),
 .rendered blockquote > :is(ol, ul):has(+ :is(ol, ul)),
 .rendered blockquote > :is(ol, ul):has(+ p),
 .rendered blockquote > :is(ol, ul) + p:has(+ :is(ol, ul)) {
@@ -1817,12 +1820,12 @@ textarea.writer {
     width 0.12s,
     background 0.12s;
 }
-.rail:is(:hover, .held, :focus) > div:before {
+.rail:is(:hover, .held, :focus-visible:not([data-pointer])) > div:before {
   width: 11px;
   background: var(--thumb-hover);
 }
 .sheet > .scroller:focus-visible ~ .rail > div:before,
-.rail:is(.held, :focus-visible) > div:before {
+.rail:is(.held, :focus-visible:not([data-pointer])) > div:before {
   background: var(--thumb-focus);
 }
 @media (forced-colors: active) {

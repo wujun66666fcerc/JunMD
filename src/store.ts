@@ -98,6 +98,8 @@ export type Jump = {
 }
 export type Actions = {
   capture: () => void
+  composing: () => boolean
+  beforeRefresh: (map: (offset: number) => number) => void
   commitTags: () => void
   closeNote: () => boolean
   jump: (j: Jump) => void
@@ -376,6 +378,64 @@ export async function load(id: string, refresh = false) {
     if (reads.get(id)?.task === task) reads.delete(id)
   }
 }
+// Check each visible document once, even across splits. A slow network
+// drive must not block other files or queue additional reads of this one.
+const checking = new Set<string>()
+const stamps = new WeakMap<Doc, string>()
+function refreshVisible(verify = false) {
+  for (const id of new Set(panes(s.layout).map((p) => p.doc))) {
+    const d = docs[id],
+      path = meta(id)?.path
+    if (!d || !path || checking.has(id)) continue
+    const hash = d.hash
+    const current = () =>
+      !closing &&
+      !ui.updating &&
+      !pending[id] &&
+      !renames.has(id) &&
+      !reads.has(id) &&
+      docs[id] === d &&
+      meta(id)?.path === path &&
+      d.hash === hash &&
+      !d.busy &&
+      !dirty(d) &&
+      !inserting(d) &&
+      !panes(s.layout).some((p) => p.doc === id && actions[p.id]?.composing())
+    if (!current()) continue
+    checking.add(id)
+    host<{ stamp: string; data: FileData | null } | null>('refresh', {
+      path,
+      hash,
+      stamp: verify ? '' : stamps.get(d),
+    })
+      .then(
+        (result) => {
+          if (!result || !current()) return
+          const views = panes(s.layout).filter((p) => p.doc === id)
+          if (!views.length) return
+          stamps.set(d, result.stamp)
+          if (!result.data) return
+          const disk = normalize(result.data)
+          if (disk.text === d.text) {
+            // A BOM or EOL-only change still determines the next save.
+            Object.assign(d, disk, { missing: false, error: '' })
+            emit()
+            return
+          }
+          const [from, to] = changedRange(d.text, disk.text)
+          const delta = disk.text.length - d.text.length
+          const map = (at: number) => (at < from ? at : at >= to ? at + delta : Math.min(at, to + delta))
+          for (const p of views) actions[p.id]?.beforeRefresh(map)
+          edit(d, disk.text, { from, to, disk })
+        },
+        () => {
+          // Sharing violation or incomplete bytes during an external write.
+          // Retain the last readable copy and retry on the next check.
+        },
+      )
+      .finally(() => checking.delete(id))
+  }
+}
 // Only adopt the exact version shown in Compare, after verifying it still exists.
 export async function adoptDisk(d: Doc, shown: FileData) {
   const m = meta(d.id)
@@ -491,6 +551,7 @@ function shiftAnchors<T>(
   return Object.keys(next).length ? next : undefined
 }
 type Change = {
+  disk?: ReturnType<typeof normalize>
   paragraphBreak?: number
   from: number
   to?: number
@@ -549,7 +610,7 @@ export function edit(d: Doc, text: string, op: Change) {
         target.to += delta
       } else target.invalid = true
     }
-    if (history && d.endings) {
+    if (history && d.endings && !op.disk) {
       const count = (s: string) => s.split('\n').length - 1
       const removed = count(d.text.slice(a, b)),
         added = count(text.slice(a, b + delta))
@@ -576,9 +637,13 @@ export function edit(d: Doc, text: string, op: Change) {
   d.text = text
   d.paragraphBreak = op.paragraphBreak
   d.exit = exit
-  d.changed ||= now
   cancelAutosave(d)
-  scheduleAutosave(d, now)
+  if (op.disk) {
+    Object.assign(d, op.disk, { clean: text, changed: 0, missing: false, error: '' })
+  } else {
+    d.changed ||= now
+    scheduleAutosave(d, now)
+  }
   change()
 }
 export function history(p: Pane, redo: boolean, [caret, end]: number[], backward: boolean) {
@@ -662,6 +727,7 @@ async function commit(id: string, as: boolean) {
   m.path = path
   m.name = base(path)
   d.hash = next
+  stamps.delete(d)
   d.clean = snap
   d.error = ''
   d.missing = false
@@ -1281,7 +1347,9 @@ export async function boot() {
     if (Date.now() - lastCheck >= interval - 2000) auto()
   }, 60000)
   window.addEventListener('online', auto)
+  window.setInterval(() => refreshVisible(), 500)
   window.addEventListener('focus', () => {
+    refreshVisible(true)
     if (!s.feed && !s.localUpdates && Date.now() - lastCheck >= 60000) auto()
   })
 }

@@ -507,6 +507,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     [photo, setPhoto] = useState<HTMLElement | null>(null)
   const restoring = useRef(false),
     composing = useRef(false)
+  const refreshed = useRef(false)
   // Distinguish the position applied by the browser from the requested
   // bookmark. A short, still loading page can temporarily clamp it to zero.
   const applied = useRef<{ spot: Pane['spot']; y: number } | null>(null)
@@ -753,7 +754,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     // just to show the source. Put the caret at the end of the header.
     begin(body?.adjacent ? body.h.body - 1 : at)
   }
-  function applyCaret() {
+  function applyCaret(reveal = true) {
     const el = input.current
     // While a native dialog is open the editor is inert. Keep the requested
     // source range pending until the replacement editor can actually focus.
@@ -793,7 +794,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       horizontal.current = null
       // Either endpoint of a restored selection can touch a hidden diagram or formula.
       const right = at === end ? left : pointAt(b, end, { outside })
-      setLiveRange(paper.current, backward ? right : left, backward ? left : right, !spot)
+      setLiveRange(paper.current, backward ? right : left, backward ? left : right, reveal && !spot)
       setCell(cellAt(right.node) ?? null)
       return
     }
@@ -802,7 +803,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     caret.current = null
     if (!background) el.focus({ preventScroll: true })
     el.setSelectionRange(at, end, backward ? 'backward' : 'forward')
-    if (!background) showLine(el, backward ? at : end, true)
+    if (!background) showLine(el, backward ? at : end, reveal)
   }
   function begin(at: number, end = at) {
     caret.current = { at, end }
@@ -1196,6 +1197,21 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   useLayoutEffect(() => {
     actions[p.id] = {
       capture,
+      composing: () => composing.current,
+      beforeRefresh: (map) => {
+        capture()
+        p.spot.offset = map(p.spot.offset)
+        refreshed.current = true
+        if (!isEdit) return
+        const [at, end] = range()
+        const owner = live ? paper.current : input.current
+        caret.current = {
+          at: map(at),
+          end: map(end),
+          backward: backwardSelection(),
+          background: active() !== p || document.activeElement !== owner,
+        }
+      },
       commitTags: notes.commitTags,
       closeNote: notes.closePopup,
       jump,
@@ -1259,7 +1275,15 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     }
     hadAnnotations.current = needed
   }, [blocks, noteKey, p.mode, highlight, s.prefs.theme, revision, exact, find])
-  useLayoutEffect(applyCaret, [d.text, revision, ui.settings])
+  useLayoutEffect(() => {
+    if (refreshed.current) {
+      refreshed.current = false
+      restore()
+      applyCaret(false)
+    } else {
+      applyCaret()
+    }
+  }, [d.text, revision, ui.settings])
   useLayoutEffect(() => {
     if (!isEdit) return
     const remember = () => {

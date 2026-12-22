@@ -65,7 +65,7 @@ try {
     await saved(first + '\n~~~\nx\n~~~')
     await key('Control+z')
     await key('Control+z')
-    await saved(first + (method === 'entered' ? '\n\n' : ''))
+    await saved(first + (method === 'entered' ? '\n' : ''))
     if (method === 'entered') {
       await key('Control+y')
       await saved(first + '\n' + fence)

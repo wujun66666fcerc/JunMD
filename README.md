@@ -35,11 +35,13 @@
 
 ## 安装与上手
 
-1. 下载 [JunMD 1.8.6 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.6/JunMD-Setup-1.8.6-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.6/JunMD-Setup-1.8.6-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
+1. 下载 [JunMD 1.8.7 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.7/JunMD-Setup-1.8.7-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.8.7/JunMD-Setup-1.8.7-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
 2. 运行安装包，选择「快速安装」或指定目录。运行需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。缺少合适的 WebView2 时，安装向导会联网补装。
 3. 按 `Ctrl+O` 打开本地文档，或按 `Ctrl+N` 新建。双击正文开始写作，再双击回到阅读并保存。首次启动的交互引导可以用示例文档练习这些操作。
 
 升级时先保存并退出旧版本，沿用原目录安装即可。安装版默认检查官方更新，可以在「设置中心 → 关于与更新」关闭。更新前会验证清单签名、安装包版本和 SHA-256。
+
+1.8.7 支持自动同步外部保存的文档。其他工具改稿时，可以留在原来的分区阅读。JunMD 有未保存的修改时会保留本地内容，保存冲突时可对比两份稿件。普通行尾回车只换一行，滚动条松手后恢复灰色。
 
 ## 界面实录
 
@@ -83,7 +85,7 @@
 
 ## 从源码运行
 
-在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.8.6) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
+在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.8.7) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell
 npm.cmd ci --cache .build/npm --no-audit --no-fund
@@ -101,7 +103,7 @@ npm.cmd run build
 | [installer](installer/) | Inno Setup 安装脚本和版本说明 |
 | [tests](tests/) | 单元测试、隔离样稿和桌面回归测试 |
 
-构建后可运行 `node tests/panes.mjs` 验证分栏。桌面测试使用独立配置，部分完整回归用例会访问系统剪贴板或启动安装程序，请在独立测试环境运行。自行试用时可为启动进程设置 `JUNMD_PROFILE`，指定单独的工作区目录。
+构建后可运行 `node tests/panes.mjs` 验证分栏。桌面测试默认使用独立配置，在独立 Windows 桌面运行。部分完整回归用例会访问系统剪贴板或启动安装程序，请在专用测试环境运行。需要真实前台输入的专项可在专用环境临时设置 `JUNMD_TEST_ISOLATE=0`。自行试用时可为启动进程设置 `JUNMD_PROFILE`，指定单独的工作区目录。
 
 ## 反馈与许可
 

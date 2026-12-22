@@ -45,6 +45,7 @@ export function Rail({ view, label }: { view: React.RefObject<HTMLDivElement | n
       aria-valuemin={0}
       aria-valuemax={100}
       tabIndex={0}
+      onBlur={(e) => delete e.currentTarget.dataset.pointer}
       onKeyDown={(e) => {
         const sc = view.current!,
           step = sc.clientHeight * 0.9
@@ -58,6 +59,7 @@ export function Rail({ view, label }: { view: React.RefObject<HTMLDivElement | n
         }
         if (e.key in delta) {
           e.preventDefault()
+          delete e.currentTarget.dataset.pointer
           sc.scrollTop += delta[e.key]
         }
       }}
@@ -68,6 +70,9 @@ export function Rail({ view, label }: { view: React.RefObject<HTMLDivElement | n
           thumb = track.firstElementChild as HTMLElement
         // The entire rail is a relative drag handle. Focusing it must leave
         // both the reading position and the editor's selection untouched.
+        // Scripted focus during pointerdown can keep :focus-visible in
+        // WebView2 even after release. Keep the rail usable with the keys.
+        track.dataset.pointer = ''
         track.focus({ preventScroll: true })
         const ratio =
           (sc.scrollHeight - sc.clientHeight) / (track.clientHeight - thumb.getBoundingClientRect().height)

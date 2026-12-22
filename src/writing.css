@@ -33,6 +33,7 @@
   white-space: inherit;
 }
 .live .notation,
+.live .listSuffix:not(.expose),
 .live .headingPrefix,
 .live .expression.expose > .result {
   display: none;

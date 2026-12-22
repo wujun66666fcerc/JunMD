@@ -297,7 +297,7 @@ try {
       [
         '-NoProfile',
         '-Command',
-        `Add-Type -Name Visibility -Namespace Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hwnd,int show);'; [Win32.Visibility]::ShowWindowAsync((Get-Process -Id ${child.pid}).MainWindowHandle,${n})`,
+        `Add-Type -Name Visibility -Namespace Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hwnd,int show);'; [Win32.Visibility]::ShowWindowAsync((& ./tests/windowHandle.ps1 ${child.pid}),${n})`,
       ],
       { windowsHide: true },
     )

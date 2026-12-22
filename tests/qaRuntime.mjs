@@ -2,6 +2,26 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// Start before any test can create a window. Descendants (including an
+// installer restarting JunMD) inherit the desktop. Fail closed on errors.
+if (process.platform === 'win32' && process.env.JUNMD_TEST_ISOLATE !== '0' && !process.env.JUNMD_QA_DESKTOP) {
+  if (!process.argv[1]) throw Error('请通过桌面测试脚本启动验收')
+  const quote = (arg) => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, '$&$&') + '"'
+  const command = [process.execPath, ...process.execArgv, ...process.argv.slice(1)].map(quote).join(' ')
+  const result = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('./desktop.ps1', import.meta.url))],
+    {
+      stdio: 'inherit',
+      windowsHide: true,
+      env: { ...process.env, JUNMD_QA_COMMAND: command },
+    },
+  )
+  if (result.error) throw result.error
+  process.exit(result.status ?? 1)
+}
 
 // Windows Node 24.15.0 can terminate inside a TCP connect, before JS can
 // catch an error (nodejs/node#63620, #62561). Switch before any test work,

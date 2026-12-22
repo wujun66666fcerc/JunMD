@@ -39,6 +39,7 @@ try {
   await delay(130)
   await check('开头abcdef' + src.slice(2))
   await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
   await page.keyboard.insertText('新的一段')
   await delay(150)
   await check('开头abcdef\n\n新的一段' + src.slice(2))

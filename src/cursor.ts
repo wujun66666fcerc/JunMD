@@ -141,7 +141,7 @@ export function showImageEdge(root: HTMLElement, range?: Range) {
 }
 const exposed = new WeakMap<HTMLElement, Element[]>()
 export function expose(root: HTMLElement, node: Node | null) {
-  const match = '.pad,strong,em,s,a,:not(pre)>code,.expression,h1,h2,h3,h4,h5,h6'
+  const match = '.pad,.listSuffix,strong,em,s,a,:not(pre)>code,.expression,h1,h2,h3,h4,h5,h6'
   const active: Element[] = []
   let el = elementOf(node)
   while (el && el !== root && root.contains(el)) {

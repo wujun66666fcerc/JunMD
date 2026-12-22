@@ -675,7 +675,8 @@ export function parse(
       // typed to exit a list. It must not take the following blank with it.
       const parts = group.find((token) => token.type === 'inline')?.children
       const media = parts?.length === 1 && ['photo', 'image', 'mathInline'].includes(parts[0].type)
-      listGap = before?.endsWith('list_open') && !media ? 'suffix' : 'rows'
+      listGap =
+        before?.endsWith('list_open') && after && after !== 'paragraph_open' && !media ? 'suffix' : 'rows'
     }
     if (listGap || (t.type === 'paragraph_open' && after === 'math')) {
       // The space before a heading, code block or table belongs after
@@ -724,17 +725,21 @@ export function parse(
     const stop = runs[i + 1]?.from ?? src.length
     // An Enter at the end of a block inserts a new row *before* the
     // required separator. Keep that first row addressable when more
-    // blanks follow. An optional list-exit suffix stays on the paragraph.
+    // blanks follow, including a separator after exiting a list.
     let separator = -1
-    if (block.listGap === 'separator') {
+    if (block.listGap === 'separator' || block.listGap === 'suffix') {
       separator = src.slice(stop - 2, stop) === '\n\n' ? stop - 1 : start
-      block.separator = separator - block.from
-    } else if (block.listGap === 'suffix') separator = start
+      if (block.listGap === 'separator') block.separator = separator - block.from
+    }
     for (let pos = start; pos < stop;) {
       const lf = src.indexOf('\n', pos)
       const end = lf < 0 ? stop : Math.min(lf, stop)
       // Normal paragraph margins already account for the first separator.
-      if (pos !== separator)
+      // A single optional list-exit gap may also be the row just inserted
+      // before an adjacent list. Keep its exact offset reachable on Enter.
+      if (live && pos === separator && pos === start && block.listGap === 'suffix')
+        block.html += line(pos - block.from, '', true).replace('mdLine', 'mdLine listSuffix')
+      else if (pos !== separator)
         block.html += line(
           pos - block.from,
           src.slice(pos, end),

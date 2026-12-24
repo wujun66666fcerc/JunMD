@@ -1053,6 +1053,8 @@ button[aria-haspopup='true'][aria-expanded='true'] {
 .rendered > p:has(+ .mdLine:last-child:not(.gap, .listSuffix)),
 .rendered > .listBoundary,
 .rendered > .listTail:not(:last-child, :has(+ .listSuffix:not(.expose))),
+.rendered blockquote > :has(+ .mdLine),
+.rendered blockquote > p:has(+ :is(ol, ul)),
 .rendered blockquote > :is(ol, ul):has(+ :is(ol, ul)),
 .rendered blockquote > :is(ol, ul):has(+ p),
 .rendered blockquote > :is(ol, ul) + p:has(+ :is(ol, ul)) {
@@ -2670,7 +2672,8 @@ mark.match.current {
   fill: none;
   opacity: 0.62;
 }
-.marginEntry button {
+.marginEntry button,
+.marginEdit {
   display: block;
   position: relative;
   width: 100%;
@@ -2704,7 +2707,27 @@ mark.match.current {
   right: -3px;
   left: auto;
 }
-.marginEntry button span {
+.marginEdit {
+  position: absolute;
+  inset: 0;
+  border-color: var(--accent);
+  cursor: text;
+}
+.marginEntry button[inert] span {
+  visibility: hidden;
+}
+.marginEdit textarea {
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  outline: none;
+  resize: none;
+  user-select: text;
+  caret-color: var(--accent);
+}
+.marginEntry :is(button span, textarea) {
   display: block;
   height: 100%;
   overflow: hidden auto;
@@ -2712,18 +2735,18 @@ mark.match.current {
   scrollbar-gutter: stable;
 }
 @media (forced-colors: none) {
-  .marginEntry button span {
+  .marginEntry :is(button span, textarea) {
     scrollbar-color: auto;
     scrollbar-width: auto;
   }
-  .marginEntry button span::-webkit-scrollbar {
+  .marginEntry :is(button span, textarea)::-webkit-scrollbar {
     width: 6px;
   }
-  .marginEntry button span::-webkit-scrollbar-thumb {
+  .marginEntry :is(button span, textarea)::-webkit-scrollbar-thumb {
     border-radius: 6px;
     background: color-mix(in srgb, var(--soft) 37%, transparent);
   }
-  .marginEntry button span::-webkit-scrollbar-thumb:hover {
+  .marginEntry :is(button span, textarea)::-webkit-scrollbar-thumb:hover {
     background: var(--soft);
   }
 }

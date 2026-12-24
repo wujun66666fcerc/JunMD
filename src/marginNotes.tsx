@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react'
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import { MessageSquareText } from 'lucide-react'
 import { trackPointer } from './common'
 import { type Adjustment, type Position, lineOffset, measure, minHeight } from './marginLayout'
@@ -66,7 +66,7 @@ function linkHover(layer: HTMLElement, layout: React.RefObject<Layout | null>) {
 
 function wheel(e: WheelEvent) {
   if (e.ctrlKey || !(e.target instanceof Element) || e.target.closest('.marginOrigin')) return
-  const body = e.target.closest('.marginEntry')?.querySelector('span')
+  const body = e.target.closest('textarea') ?? e.target.closest('.marginEntry')?.querySelector('span')
   if (!body || !body.clientHeight) return
   e.preventDefault()
   e.stopPropagation()
@@ -103,6 +103,50 @@ function kindOf(el: Element) {
   return el.closest('.marginGrip') ? 'height' : el.closest('.marginOrigin') ? 'origin' : 'move'
 }
 
+type Inline = { note: Mark; text: string; at: number; scroll: number }
+
+function InlineMemo({ edit, finish }: { edit: Inline; finish: () => void }) {
+  const input = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = input.current!
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(edit.at, edit.at)
+    el.scrollTop = edit.scroll
+    // Some reader controls prevent the default focus change on pointerdown.
+    const outside = (e: PointerEvent) => {
+      if (e.target !== el) el.blur()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [edit])
+  return (
+    <div className="marginEdit">
+      <textarea
+        aria-label="原位编辑心得"
+        ref={input}
+        dir="auto"
+        defaultValue={edit.text}
+        onChange={(e) => {
+          edit.note.memo = e.currentTarget.value
+          change()
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if (!e.nativeEvent.isComposing && (e.key === 'Escape' || (e.ctrlKey && e.key === 'Enter'))) {
+            e.preventDefault()
+            e.currentTarget.blur()
+          }
+        }}
+        onBlur={(e) => {
+          const preview = e.currentTarget.closest('.marginEntry')!.querySelector('span')!
+          preview.scrollTop = e.currentTarget.scrollTop
+          finish()
+        }}
+      />
+    </div>
+  )
+}
+
 export function MarginNotes({
   paper,
   notes,
@@ -118,8 +162,14 @@ export function MarginNotes({
   const state = useRef<Layout | null>(null)
   const drag = useRef<ReturnType<typeof trackPointer> | null>(null)
   const suppress = useRef(false)
-  const entries = notes.filter((n) => n.memo.trim())
+  const pending = useRef<number | undefined>(undefined)
+  const [inline, setInline] = useState<Inline | null>(null)
+  const entries = notes.filter((n) => n.memo.trim() || n === inline?.note)
   const enabled = !!entries.length
+  function cancelClick() {
+    clearTimeout(pending.current)
+    pending.current = undefined
+  }
   useLayoutEffect(() => {
     const root = paper.current,
       el = layer.current
@@ -132,6 +182,8 @@ export function MarginNotes({
       drag.current?.abort()
       state.current = measure(el, root, notes)
       state.current.place()
+      const editor = el.querySelector('textarea')
+      if (editor && (state.current.compact || editor.closest('[hidden]'))) editor.blur()
       highlight.sync()
     }
     const schedule = () => {
@@ -156,9 +208,14 @@ export function MarginNotes({
       attributeFilter: ['data-placement'],
     })
     el.addEventListener('wheel', wheel, { passive: false })
+    document.addEventListener('pointerdown', cancelClick, true)
+    document.addEventListener('keydown', cancelClick, true)
     root.addEventListener('load', schedule, true)
     root.addEventListener('scroll', schedule, true)
     return () => {
+      cancelClick()
+      document.removeEventListener('pointerdown', cancelClick, true)
+      document.removeEventListener('keydown', cancelClick, true)
       drag.current?.abort()
       highlight.dispose()
       state.current = null
@@ -182,6 +239,7 @@ export function MarginNotes({
     if (e.button !== 0 || !e.isPrimary || drag.current) return
     suppress.current = false
     const target = e.target as HTMLElement
+    if (target.closest('.marginEdit')) return
     const layout = state.current,
       item = find(target)
     if (!item || !layout || layout.compact) return
@@ -330,13 +388,29 @@ export function MarginNotes({
           item = find(target)
         if (!button || !item) return
         select(pane)
-        show(item.note, button)
+        cancelClick()
+        if (!e.detail || state.current?.compact) return show(item.note, button)
+        if (e.detail > 1) return
+        // Opening on the first click would cover the text before dblclick.
+        pending.current = window.setTimeout(() => {
+          pending.current = undefined
+          if (button.isConnected && !item.el.hidden) show(item.note, button)
+        }, 320)
       }}
       onDoubleClick={(e) => {
         e.stopPropagation()
         const target = e.target as Element,
           item = find(target)
         if (!item) return
+        if (target.closest('button') && !state.current?.compact && !suppress.current) {
+          cancelClick()
+          const body = item.el.querySelector('bdi')!
+          const hit = document.caretRangeFromPoint(e.clientX, e.clientY)
+          const text = item.note.memo
+          const at = hit?.startContainer === body.firstChild ? hit.startOffset : text.length
+          select(pane)
+          setInline({ note: item.note, text, at, scroll: body.parentElement!.scrollTop })
+        }
         if (kindOf(target) === 'height') save(item, { start: item.note.margin?.start })
         if (kindOf(target) === 'origin') save(item, { height: item.note.margin?.height })
       }}
@@ -346,7 +420,15 @@ export function MarginNotes({
       }}
     >
       {entries.map((n) => (
-        <Preview key={n.id} id={n.id} text={n.memo} color={n.color} placement={JSON.stringify(n.margin)} />
+        <Preview
+          key={n.id}
+          id={n.id}
+          text={inline?.note === n ? inline.text : n.memo}
+          color={n.color}
+          placement={JSON.stringify(n.margin)}
+        >
+          {inline?.note === n && <InlineMemo edit={inline} finish={() => setInline(null)} />}
+        </Preview>
       ))}
     </div>
   )
@@ -357,11 +439,13 @@ const Preview = React.memo(function Preview({
   text,
   color,
   placement,
+  children,
 }: {
   id: string
   text: string
   color: string
   placement?: string
+  children?: React.ReactNode
 }) {
   return (
     <div
@@ -373,12 +457,13 @@ const Preview = React.memo(function Preview({
       <svg aria-hidden="true">
         <path className="leader" />
       </svg>
-      <button type="button" aria-label={'编辑心得，' + text}>
+      <button type="button" aria-label={'编辑心得，' + text} inert={!!children}>
         <MessageSquareText aria-hidden="true" />
         <span>
           <bdi>{text}</bdi>
         </span>
       </button>
+      {children}
       <div
         className="marginGrip"
         role="separator"

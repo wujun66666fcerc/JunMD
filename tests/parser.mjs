@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { enter, listErase, listEdit } from '../src/writing.ts'
+import { enter, listErase, listEdit, quoteErase } from '../src/writing.ts'
 import { indentLines } from '../src/lineCommands.ts'
 import { moveFormula, moveMedia, movedOffset, reverseMove } from '../src/mediaMove.ts'
 
@@ -451,6 +451,10 @@ for (const [source, offsets] of [
   ['- 甲\n\n\n  ~~~\n  x\n  ~~~\n\n\n  乙', [5, 23]],
   ['|一|\n|---|\n|二|\n\n\n乙', [14, 15]],
   ['[ref]: hidden.md\n\n\n甲', [17, 18]],
+  ['> 甲\n>\n> 1. 乙\n>\n> 2. 丙', [5, 14]],
+  ['> 甲\n> > 乙\n> >\n>\n> 丙', [13, 15]],
+  ['> ~~~\n>\n> ~~~\n> ', [16]],
+  ['>\n> ', [1, 4]],
 ]) {
   for (const live of [false, true]) {
     const blocks = parse(source, 'id', live)
@@ -470,6 +474,37 @@ function apply(source, op) {
   const text = source.slice(0, op.from) + op.text + source.slice(op.to)
   return [text, op.caret ?? op.from + op.text.length]
 }
+for (const prefix of ['>', '> ', '> > ', '>> ']) {
+  for (const next of ['1. 甲', '- 甲', '- [x] 甲', '正文', '~~~\n' + prefix + '~~~']) {
+    const before = prefix + '前文'
+    const source = before + '\n' + prefix + next
+    for (const soft of [false, true]) {
+      const [block] = parse(source, 'quote', true)
+      const [added, at] = apply(source, enter(source, before.length, before.length, soft, false, block))
+      assert.equal(added, before + '\n' + prefix + '\n' + prefix + next)
+      for (const live of [true, false])
+        assert(blankLocations(parse(added, 'quote', live)).includes(at), added)
+      assert.equal(apply(added, quoteErase(added, at, true))[0], source)
+      assert.equal(apply(added, quoteErase(added, before.length, false))[0], source)
+    }
+  }
+}
+console.log('PASS quoted prose, ordered, bullet, task and fence boundaries with nested markers')
+const lazyQuote = '> 开头\n省略标记的续行'
+const lazyEnd = lazyQuote.length
+const [lazyBlock] = parse(lazyQuote, 'quote', true)
+const [continuedQuote, quoteAt] = apply(
+  lazyQuote,
+  enter(lazyQuote, lazyEnd, lazyEnd, false, false, lazyBlock),
+)
+assert.equal(continuedQuote, lazyQuote + '\n> ')
+assert.equal(
+  apply(
+    continuedQuote,
+    quoteErase(continuedQuote, quoteAt, true, parse(continuedQuote, 'quote', true)[0]),
+  )[0],
+  lazyQuote,
+)
 let listCases = 0
 for (const prefix of ['', '> ', '> > ', '- 父\n\n  ', '1. 父\n\n   ', '> 1. 父\n>\n>    ']) {
   const indent = prefix.split('\n').at(-1)

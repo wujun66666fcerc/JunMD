@@ -257,7 +257,11 @@ class PracticeGuide {
         ui.toast = ''
       }
       if (ui.menu) hide()
-      if (['copy', 'edit', 'mark', 'split', 'movePhoto', 'zoomFormula', 'moveFormula'].includes(current)) {
+      if (
+        ['copy', 'edit', 'mark', 'inlineMemo', 'split', 'movePhoto', 'zoomFormula', 'moveFormula'].includes(
+          current,
+        )
+      ) {
         hide()
         ui.focus = false
         s.library = true
@@ -283,6 +287,29 @@ class PracticeGuide {
       // over a click on an image, so leave the caret at its end for resizing.
       if (current === 'resize' && getSelection()?.rangeCount) getSelection()?.collapseToEnd()
       if (current === 'zoomFormula') this.zoom = this.formulaZoom()
+      if (current === 'inlineMemo') {
+        // An upgrade can enter here without the earlier marking exercise.
+        s.library = false
+        active().outline = false
+        const notes = meta(this.ride)!.notes
+        if (!notes.some((n) => n.memo.trim()))
+          notes.push({
+            id: 'sample-memo',
+            quote: '环湖骑行',
+            at: 0,
+            before: '',
+            after: '',
+            memo: '记得带相机。',
+            color: '#ffcf46',
+            kind: 'highlight',
+            tags: [],
+          })
+        change()
+      }
+      if (this.api.plan[this.index - 1] === 'inlineMemo') {
+        s.library = true
+        emit()
+      }
       if (current === 'notebook') {
         mode(active(), 'read')
         actions[active().id]?.closeNote()
@@ -373,7 +400,7 @@ class PracticeGuide {
     )
   }
   private show(cue: Cue) {
-    if (!this.aligned && cue.target?.closest('.paper') && !this.held) {
+    if (!this.aligned && cue.target?.closest('.paper,.marginEntry') && !this.held) {
       const r = cue.target.getBoundingClientRect()
       const last = cue.end?.getBoundingClientRect() ?? r
       const top = Math.min(r.top, last.top),
@@ -526,6 +553,21 @@ class PracticeGuide {
           null,
           '笔记只保存在本机，不写入 Markdown',
         )
+      case 'inlineMemo': {
+        const editor = q('.marginEdit textarea')
+        if (editor) this.opened = true
+        else if (this.opened) return this.next()
+        if (q('.bubble')) return show(q('.bubble [aria-label="完成"]'), '先收起编辑框，再双击气泡里的字')
+        return editor
+          ? show(editor, '改几个字，点气泡外保存')
+          : show(
+              q('.marginEntry:not([hidden]) button'),
+              '双击气泡里的字，在原处修改',
+              '',
+              null,
+              '单击可打开完整编辑框，调整标记和标签。',
+            )
+      }
       case 'notebook':
         if (ui.notes) this.opened = true
         if (this.opened && !ui.notes) return this.next()
@@ -685,6 +727,23 @@ class PracticeGuide {
           return
         }
         q('.bubble [aria-label="完成"]')?.click()
+        break
+      }
+      case 'inlineMemo': {
+        actions[p.id]?.closeNote()
+        const button = q('.marginEntry:not([hidden]) button')
+        if (!button) break
+        const { left, top } = button.getBoundingClientRect()
+        button.dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true, clientX: left + 14, clientY: top + 16 }),
+        )
+        requestAnimationFrame(() => {
+          const editor = q('.marginEdit textarea') as HTMLTextAreaElement | null
+          if (!editor || this.step !== 'inlineMemo') return
+          this.opened = true
+          fill(editor, '记得带上相机和备用电池。')
+          setTimeout(() => editor.blur(), 850)
+        })
         break
       }
       case 'notebook':

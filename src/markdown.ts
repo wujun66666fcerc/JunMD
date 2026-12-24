@@ -376,12 +376,24 @@ function startOfBlanks(src: string, starts: number[], endLine: number, firstLine
 // Margins between list paragraphs are zero. Every blank row needs a real
 // layout box and an editing stop, including the first one before a sibling.
 md.renderer.rules.junBlank = (tokens, i) => tokens[i].meta.html
-function listLayout(tokens: Token[], src: string, starts: number[], base: number, live: boolean) {
+function containerLayout(tokens: Token[], src: string, starts: number[], base: number, live: boolean) {
   const result: Token[] = []
   const items: ListItem[] = []
   let listParagraphs: number[] | undefined
   let consumed = base
-  const stack: { level: number; last?: number; ordinal?: number }[] = []
+  const stack: { level: number; last?: number; ordinal?: number; end?: number }[] = []
+  const quotes: number[] = []
+  // A bare separator is needed to leave a list's lazy paragraph. The
+  // parser assigns that row to the preceding item, before list_close.
+  const separators = new Set<number>()
+  if (tokens[0].type === 'blockquote_open') {
+    for (const [i, t] of tokens.entries()) {
+      if (t.type !== 'paragraph_open' || !t.map || !tokens[i - 1]?.type.endsWith('list_close')) continue
+      separators.add(t.map[0] - 1)
+      if (tokens[i + 3]?.type.endsWith('list_open')) separators.add(t.map[1])
+    }
+  }
+  let row = tokens[0].map![0]
   for (const t of tokens) {
     const previous = result.at(-1)
     // The outer block can be a quote or a parent list. Record only actual
@@ -414,6 +426,7 @@ function listLayout(tokens: Token[], src: string, starts: number[], base: number
       const level = stack.at(-1)!
       if (level.last !== undefined) items[level.last].next = items.length
       level.last = items.length
+      level.end = t.map[1]
       items.push({
         at: starts[t.map[0]] - base,
         end: (starts[t.map[1]] ?? src.length) - base,
@@ -519,6 +532,43 @@ function listLayout(tokens: Token[], src: string, starts: number[], base: number
         else result.push(spacer)
       }
     }
+    // A quoted blank has its own source position *after* the last '>'.
+    // Only fill gaps in the parser maps. In particular, never interpret a
+    // line of literal code as a blank, or repeat a list continuation stop.
+    if (quotes.length) {
+      const until =
+        t.type === 'blockquote_close'
+          ? quotes.pop()!
+          : t.type === 'list_item_close'
+            ? stack.at(-1)!.end!
+            : (t.map?.[0] ?? row)
+      let html = ''
+      for (; row < until; row++) {
+        const start = starts[row]
+        if (start < consumed) continue
+        const end = (starts[row + 1] ?? src.length + 1) - 1
+        const raw = src.slice(start, end)
+        if (!/^[ \t]*(?:>[ \t]*)+$/.test(raw)) continue
+        if (separators.has(row) && raw.endsWith('>')) continue
+        const item = stack.at(-1)?.last
+        const exit =
+          item === undefined
+            ? 0
+            : itemStops(src, { from: base, items }, items[item]).findIndex((stop) => stop === raw)
+        html += line(end - base, '', live, false, exit < 0 ? stack.length : exit)
+      }
+      if (html) {
+        const spacer = new Token('junBlank', '', 0)
+        spacer.meta = { html }
+        result.push(spacer)
+      }
+    }
+    if (t.type === 'blockquote_open') {
+      quotes.push(t.map![1])
+      row = t.map![0]
+    } else if (t.map && !t.type.endsWith('list_open')) {
+      row = Math.max(row, t.type === 'list_item_open' ? t.map[0] + 1 : t.map[1])
+    }
     result.push(t)
   }
   return { tokens: result, items, consumed, listParagraphs }
@@ -614,13 +664,10 @@ export function parse(
       const end = startOfBlanks(src, starts, t.map[1], t.map[0])
       to = starts[end] ?? src.length
     }
-    if (
-      t.type.endsWith('list_open') ||
-      (t.type === 'blockquote_open' && group.some((token) => token.type === 'list_item_open'))
-    ) {
-      const layout = listLayout(group, src, starts, from, live)
+    if (t.type.endsWith('list_open') || t.type === 'blockquote_open') {
+      const layout = containerLayout(group, src, starts, from, live)
       group = layout.tokens
-      items = layout.items
+      if (layout.items.length) items = layout.items
       listParagraphs = layout.listParagraphs
       to = Math.max(to, layout.consumed)
     }

@@ -105,10 +105,13 @@ test('Return keeps numbering and resets checkboxes, soft breaks keep list depth'
   for (const [src, target, indent, ordinal] of [
     ['19. item', '\n20. ', '    ', 19],
     ['- [x] 做完', '\n- [ ] ', '  '],
-    ['> 文本', '\n> '],
+    ['> 文本', '\n> ', '> '],
     ['正文', '\n'],
   ]) {
-    const items = indent ? [{ at: 0, end: src.length, spans: [0, src.length], ordinal }] : undefined
+    const items =
+      indent && !indent.includes('>')
+        ? [{ at: 0, end: src.length, spans: [0, src.length], ordinal }]
+        : undefined
     const block = { from: 0, items }
     assert.equal(enter(src, src.length, src.length, false, false, block).text, target)
     assert.equal(enter(src, src.length, src.length, true, false, block).text, '\n' + (indent ?? ''))

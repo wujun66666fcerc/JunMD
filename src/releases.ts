@@ -5,6 +5,13 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.8.9',
+    {
+      新增: ['双击页边气泡里的文字可在点击处修改心得，单击仍打开完整编辑框，点到外面自动保存并退出。'],
+      修复: ['引用内的空行可以直接输入，列表前回车、退格或删除时，左侧引线保持连续。'],
+    },
+  ],
+  [
     '1.8.8',
     {
       新增: [

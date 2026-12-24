@@ -247,6 +247,12 @@ try {
     '8. 甲\n9. 插入\n10. 乙\n    - 子项\n11. 丙',
   )
   await trial('> > 1. 甲\n> >    续行', '续行', ['Enter', '=乙'], '> > 1. 甲\n> >    续行\n> > 2. 乙')
+  await trial('> > 1. 甲\n> >    续行', '甲', ['Delete', '=接'], '> > 1. 甲接续行')
+  await trial('> 1. 甲\n> 2. 乙\n> 3. 丙', '乙', ['Home', 'Backspace'], '> 1. 甲\n> 乙\n> 2. 丙')
+  await trial('> 甲\n> 乙', '乙', ['Home', 'Backspace', '=续'], '> 甲续乙')
+  await trial('> 段末\n> 1. 首项', '段末', ['Enter', 'Enter', '=新行'], '> 段末\n> \n> 新行\n> 1. 首项')
+  await trial('> 开头\n续行\n> - 列表', '续行', ['Enter', 'Backspace'], '> 开头\n续行\n> - 列表')
+  await trial('> > 段末\n> > - 甲', '段末', ['Shift+Enter', '=续行'], '> > 段末\n> > 续行\n> > - 甲', 'raw')
   await trial('- **加粗**', '加粗', ['End', 'Enter', '=第二项'], '- **加粗**\n- 第二项')
   await trial('- 甲\n   文字', '文字', ['Home', 'Backspace', '=合并'], '- 甲合并文字')
   await trial(
@@ -814,6 +820,13 @@ try {
   await page.locator('dialog[aria-label="设置中心"] [aria-label="关闭"]').click()
   await trial(nest, '二级', [...exit, 'Control+[', '1', '.', 'Space', '=编号'], nest + '\n1. 编号', 'compare')
   await trial('+ 起点\n  续段', '续段', ['Enter', '=另一项'], '+ 起点\n  续段\n+ 另一项', 'compare')
+  await trial(
+    '> 段末\n> 1. 甲',
+    '段末',
+    ['Enter', 'Enter', '=续行'],
+    '> 段末\n> \n> 续行\n> 1. 甲',
+    'compare',
+  )
   await trial(hierarchy, '乙', ['Tab'], nested, 'compare')
   await trial(
     middle,

@@ -12,7 +12,7 @@ import {
   runOffset,
 } from './cursor'
 import { cellText, type Command } from './table'
-import { enter, erase, listErase, type Edit } from './writing'
+import { enter, erase, listErase, quoteErase, type Edit } from './writing'
 import { toast } from './store'
 
 type Context = {
@@ -225,6 +225,10 @@ function before(c: Context, e: InputEvent) {
       const block = c.block(r.startContainer)
       const join = block?.items && listErase(c.value, from, block, back)
       if (join) return c.commit(join)
+      if (elementOf(r.startContainer)?.closest('blockquote')) {
+        const edit = quoteErase(c.value, from, back, block)
+        if (edit) return c.commit(edit)
+      }
     }
     const cut = erase(c.value, from, back, literal)
     // In the projected editor the physical line breaks around the body

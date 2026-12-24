@@ -397,7 +397,7 @@ export function listErase(text: string, at: number, block: ListBlock, back: bool
       )
     )
       return
-    const prefix = text.slice(after, lineEnd(text, after)).match(/^[ \t]*/)?.[0] ?? ''
+    const prefix = text.slice(after, lineEnd(text, after)).match(/^[ \t]*(?:>[ \t]*)*/)?.[0] ?? ''
     if (prefix) return { from: at, to: after + prefix.length, text: '' }
     return
   }
@@ -412,7 +412,10 @@ export function listErase(text: string, at: number, block: ListBlock, back: bool
   const m = markerAt(text, first)
   if (!m) return
   if (start === first) {
-    if (at === first + m[0].length && (at === lineEnd(text, at) || item.parent !== undefined)) {
+    if (
+      at === first + m[0].length &&
+      (at === lineEnd(text, at) || item.parent !== undefined || m[1].includes('>'))
+    ) {
       // Backspace removes the marker at its own depth. Enter promotes the
       // empty item instead. Keep the enclosing list and quote columns.
       return renumber(text, block, item, { from: first + m[1].length, to: at, text: '', undoCaret: at }, -1)
@@ -425,12 +428,72 @@ export function listErase(text: string, at: number, block: ListBlock, back: bool
   if (start > first && (text.slice(start, at) === continuation(m) || /^[ \t]*$/.test(text.slice(start, at))))
     return { from: start - 1, to: at, text: '', undoCaret: at }
 }
-export function quoteEnter(text: string, from: number, to: number): Edit | undefined {
+const quoteMarker = /^[ \t]*(?:>[ \t]*)+/
+const quoteDepth = (prefix: string) => prefix.split('>').length - 1
+
+// Markdown permits a paragraph to continue without repeating '>'.
+// A new blank cannot use this shorthand. Stay inside the parsed quote.
+function quotePrefix(text: string, start: number, line: string, block?: ListBlock) {
+  let prefix = line.match(quoteMarker)?.[0]
+  if (
+    !prefix &&
+    block?.type === 'blockquote_open' &&
+    start < (block.to ?? text.length) &&
+    !quoteMarker.test(text.slice(start, lineEnd(text, start)))
+  ) {
+    for (let row = start; !prefix && row > block.from;) {
+      const prev = lineStart(text, row - 1)
+      prefix = text.slice(prev, row - 1).match(quoteMarker)?.[0]
+      row = prev
+    }
+  }
+  return prefix
+}
+
+// At an internal boundary the invisible quote markers belong to their
+// rows. Erase a whole blank, or join prose without exposing a stray '>'.
+export function quoteErase(text: string, at: number, back: boolean, block?: ListBlock): Edit | undefined {
+  const start = lineStart(text, at)
+  if (back ? !start || !/^[ \t>]*$/.test(text.slice(start, at)) : text[at] !== '\n') return
+  const lf = back ? start - 1 : at
+  const prev = lineStart(text, lf)
+  const left = text.slice(prev, lf)
+  const right = text.slice(lf + 1, lineEnd(text, lf + 1))
+  const a = quotePrefix(text, prev, left, block)
+  const b = right.match(quoteMarker)?.[0]
+  if (!a || !b || (back && at !== lf + 1 + b.length)) return
+  if (right === b) return { from: lf, to: lf + 1 + b.length, text: '', undoCaret: at }
+  if (left === a)
+    return { from: lf - a.length, to: lf + 1, text: '', caret: lf - a.length + b.length, undoCaret: at }
+  if (
+    quoteDepth(a) !== quoteDepth(b) ||
+    marker.test(right) ||
+    /^(?:#{1,6}\s|`{3}|~{3})/.test(right.slice(b.length)) ||
+    /^(?:`{3}|~{3})/.test(left.slice(a.length))
+  )
+    return { from: at, to: at, text: '' }
+  return { from: lf, to: lf + 1 + b.length, text: '', undoCaret: at }
+}
+
+export function quoteEnter(
+  text: string,
+  from: number,
+  to: number,
+  soft = false,
+  block?: ListBlock,
+): Edit | undefined {
   const start = lineStart(text, from)
   const line = text.slice(start, from)
-  const prefix = line.match(/^[ \t]*(?:>[ \t]*)+/)?.[0]
+  const prefix = quotePrefix(text, start, line, block)
   if (!prefix) return
-  if (line !== prefix || to !== lineEnd(text, from)) return { from, to, text: '\n' + prefix }
+  const next = text[to] === '\n' && text.slice(to + 1, lineEnd(text, to + 1)).match(quoteMarker)?.[0]
+  if (
+    soft ||
+    line !== prefix ||
+    to !== lineEnd(text, from) ||
+    (next && quoteDepth(next) >= quoteDepth(prefix))
+  )
+    return { from, to, text: '\n' + prefix }
   const parent = prefix.slice(0, prefix.lastIndexOf('>'))
   return { from: start, to, text: parent.includes('>') ? parent : start ? '\n' : '', undoCaret: from }
 }
@@ -454,9 +517,9 @@ export function enter(
   }
   const list = block && listEnter(text, from, to, soft, block)
   if (list) return list
-  if (soft) return replace('\n')
-  const quote = quoteEnter(text, from, to)
+  const quote = quoteEnter(text, from, to, soft, block)
   if (quote) return quote
+  if (soft) return replace('\n')
   if (/^\s*\|.*[^\\]\|\s*$/.test(line)) {
     const cols = line.trim().split(/(?<!\\)\|/).length - 2
     if (cols > 0) {

@@ -1356,14 +1356,20 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     return () => photo.classList.remove('selected')
   }, [photo])
   useEffect(() => {
+    const outsideNote = (e: PointerEvent) => {
+      if (!(e.target as Element).closest('.bubble,.annotator,dialog,.menu')) notes.dismiss()
+    }
     const outside = (e: MouseEvent) => {
       const el = e.target as Element
-      if (!el.closest('.bubble,.annotator,.notelist,dialog,.menu')) notes.dismiss()
       if (!el.closest('.photo,.menu')) setPhoto(null)
       if (!el.closest('td,th,.tableTools,.menu,dialog')) setCell(null)
     }
+    document.addEventListener('pointerdown', outsideNote, true)
     document.addEventListener('mousedown', outside)
-    return () => document.removeEventListener('mousedown', outside)
+    return () => {
+      document.removeEventListener('pointerdown', outsideNote, true)
+      document.removeEventListener('mousedown', outside)
+    }
   }, [])
   useEffect(() => {
     function outsideEditor(e: KeyboardEvent | ClipboardEvent) {
@@ -2401,9 +2407,8 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
                     block &&
                     (e.key === 'Enter'
                       ? (listEnter(d.text, selectionStart, selectionEnd, e.shiftKey, block) ??
-                        (!e.shiftKey &&
-                          block.type === 'blockquote_open' &&
-                          quoteEnter(d.text, selectionStart, selectionEnd)))
+                        (block.type === 'blockquote_open' &&
+                          quoteEnter(d.text, selectionStart, selectionEnd, e.shiftKey, block)))
                       : selectionStart === selectionEnd &&
                         (selectionStart === d.text.length || d.text[selectionStart] === '\n') &&
                         listErase(d.text, selectionStart, block, true))

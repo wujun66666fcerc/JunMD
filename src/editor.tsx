@@ -483,6 +483,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     paper = useRef<HTMLDivElement>(null),
     input = useRef<HTMLTextAreaElement>(null)
   const sourceView = useRef<HTMLDivElement>(null)
+  const releaseLine = useRef<(() => void) | null>(null)
   const sync = useRef(new WeakMap<HTMLElement, number>())
   const scrollLeader = useRef<HTMLElement | null>(null)
   // A blank-area double click has no reading row to preserve. Reveal the
@@ -1223,6 +1224,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     return transfer(el, kind, p.doc, markup, quiet)
   }
   function jump(j: Jump) {
+    releaseLine.current?.()
     if (j.caret !== undefined) {
       if (isEdit) begin(j.caret, j.select)
       return
@@ -1278,6 +1280,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       capture,
       composing: () => composing.current,
       beforeRefresh: (map) => {
+        releaseLine.current?.()
         capture()
         p.spot.offset = map(p.spot.offset)
         refreshed.current = true
@@ -1396,9 +1399,54 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     applied.current = null
     scrollLeader.current = null
     restore()
+    // The new layout may still be measuring notes, pictures or diagrams.
+    // Until the reader acts, keep the clicked line instead of replacing it
+    // with the first visible block from an intermediate layout.
+    const hit = !input.current && targetSpot.current !== 'end' ? targetSpot.current : null
+    const line = hit?.line
+    const block = line ? section(hit.at) : null
+    const original = d.text
+    let expected = el.scrollTop
+    let settling = true
+    const events = new AbortController()
+    function release() {
+      events.abort()
+      releaseLine.current = null
+    }
+    const realign = () => {
+      if (!line || !block || events.signal.aborted) return false
+      // A shorter layout can clamp the scroll offset to the new bottom.
+      // Other movement after focus has settled belongs to the reader.
+      const moved =
+        !settling &&
+        Math.abs(el.scrollTop - expected) > 1 &&
+        el.scrollTop + el.clientHeight < el.scrollHeight - 1
+      if (d.text !== original || !block.isConnected || moved) {
+        release()
+        return false
+      }
+      const y = lineScroll(el, block, line)
+      if (y === undefined) return false
+      if (Math.abs(el.scrollTop - y) > 0.5) el.scrollTop = y
+      expected = el.scrollTop
+      return true
+    }
+    if (block) {
+      releaseLine.current = release
+      for (const name of [
+        'pointerdown',
+        'wheel',
+        'keydown',
+        'beforeinput',
+        'compositionstart',
+        'touchstart',
+      ]) {
+        window.addEventListener(name, release, { capture: true, passive: true, signal: events.signal })
+      }
+    }
     const observer = new ResizeObserver(() => {
       trimResizeEnd(el, sheet)
-      if (el.dataset.resizing) return
+      if (el.dataset.resizing || realign()) return
       // Late images and diagrams can resize the preview without either pane
       // emitting scroll. Focus may still be in the textarea after a wheel scroll.
       const source = sourceView.current
@@ -1414,13 +1462,22 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (paper.current) observer.observe(paper.current)
     if (!isEdit) observer.observe(el)
     const initialY = el.scrollTop
+    let settled = 0
     const id = requestAnimationFrame(() => {
-      if (isEdit || el.scrollTop === initialY || restoredHere(el)) restore()
+      if (!events.signal.aborted && (isEdit || el.scrollTop === initialY || restoredHere(el))) restore()
+      expected = el.scrollTop
       targetSpot.current = null
       restoring.current = false
       capture()
+      if (block)
+        settled = requestAnimationFrame(() => {
+          realign()
+          settling = false
+        })
     })
     return () => {
+      release()
+      cancelAnimationFrame(settled)
       observer.disconnect()
       if (sheet) sheet.style.marginBottom = ''
       cancelAnimationFrame(id)
@@ -2769,7 +2826,9 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       )}
       <div
         className={'sheets ' + p.mode}
-        key={live ? 'live' : p.mode}
+        // Keep the viewport and measured note gutters when toggling in place.
+        // Only the Markdown projection below needs fresh DOM.
+        key={live ? 'read' : p.mode}
         onKeyDown={(e) => {
           if (
             searching &&
@@ -2893,7 +2952,13 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
                 }}
               >
                 {!d.missing && (
-                  <RenderedBlocks paper={paper} blocks={blocks} theme={s.prefs.theme} revision={revision} />
+                  <RenderedBlocks
+                    key={p.mode}
+                    paper={paper}
+                    blocks={blocks}
+                    theme={s.prefs.theme}
+                    revision={revision}
+                  />
                 )}
                 {!isEdit && !d.text && !d.missing && (
                   <div className="empty">

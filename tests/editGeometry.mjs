@@ -168,3 +168,160 @@ try {
   await app.quit()
 }
 assert.equal(fs.readFileSync(mixedPath, 'utf8'), mixed)
+
+// A whole quote can occupy most of the viewport. The visible top is not
+// a stable substitute for the clicked character when previous rows reflow.
+const lateProfile = path.join(profile, 'late')
+fs.mkdirSync(lateProfile)
+const latePath = path.join(profile, '引用.md')
+const example = '漫步到山脚下，沿河的小路在晨雾里延伸，一路上能听到清脆的鸟鸣。'.repeat(22)
+const article = [
+  '开头\n\n'.repeat(40),
+  '~~~mermaid\ngraph TD\nA --> B --> C --> D --> E\n~~~',
+  '### 山间行记',
+  '> ' + example + ' **路标** ' + example,
+  '下山\n\n'.repeat(28),
+].join('\n\n')
+fs.writeFileSync(latePath, article)
+const late = await launch([latePath], path.relative(root, lateProfile))
+try {
+  const { page, delay, errors } = late
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1120,
+    height: 752,
+    deviceScaleFactor: 1.5,
+    mobile: false,
+  })
+  const quote = page.locator('.paper blockquote p').first()
+  const ready = async () => {
+    await page.locator('.paper .diagram svg').first().waitFor({ timeout: 8000 })
+    await delay(150)
+  }
+  const measure = () =>
+    quote.evaluate((el) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const t = walker.nextNode()
+      const r = new Range()
+      r.setStart(t, 125)
+      r.setEnd(t, 126)
+      const b = r.getBoundingClientRect()
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2 }
+    })
+  await ready()
+  await quote.evaluate((el) => {
+    const sc = el.closest('.scroll')
+    sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 350
+  })
+  await delay(140)
+  const start = await measure()
+  assert(start.y > 350 && start.y < 720)
+  for (let i = 0; i < 4; i++) {
+    await page.mouse.dblclick(start.x, start.y, { delay: 26 })
+    await page.waitForSelector(i % 2 ? '.paper.read' : '.paper.live')
+    await ready()
+    const pos = await measure()
+    console.log('repeated double-click', i, start, pos)
+    assert(Math.abs(pos.y - start.y) <= 1.1, 'late diagram moved the clicked character')
+  }
+  await page.mouse.dblclick(start.x, start.y)
+  await page.waitForSelector('.paper.live')
+  await ready()
+  const shift = async () => page.locator('.paper h3').evaluate((el) => (el.style.paddingTop = '210px'))
+  await shift()
+  await delay(120)
+  assert(Math.abs((await measure()).y - start.y) <= 1.1, 'late layout moved the quote')
+  await page.mouse.wheel(0, 180)
+  await delay(250)
+  const moved = await measure()
+  assert(moved.y < start.y - 100, 'wheel did not take over')
+  await page.locator('.paper h3').evaluate((el) => (el.style.paddingTop = '225px'))
+  await delay(140)
+  assert((await measure()).y < start.y - 80, 'layout overrode wheel')
+  assert.deepEqual(errors, [])
+} finally {
+  await late.quit()
+}
+assert.equal(fs.readFileSync(latePath, 'utf8'), article)
+
+// An unlinked margin note must not claim a gutter for one frame on every
+// switch. Recreate the same physical double-click in a long wrapped quote.
+const lost = path.join(profile, 'lost')
+fs.mkdirSync(lost)
+const lostFile = path.join(lost, '长篇.md')
+const text = Array.from({ length: 80 }, (_, i) => '### 行记' + i + '\n\n> ' + example + ' ' + example).join(
+  '\n\n',
+)
+fs.writeFileSync(lostFile, text)
+fs.writeFileSync(
+  path.join(lost, 'workspace.json'),
+  JSON.stringify({
+    version: 1,
+    started: true,
+    records: {
+      doc: {
+        id: 'doc',
+        name: '长篇.md',
+        path: lostFile,
+        tags: [],
+        assets: [],
+        notes: [{ ...note, at: -1, quote: '一段已不在正文中的话' }],
+      },
+    },
+  }),
+)
+const repeated = await launch([lostFile], path.relative(root, lost))
+try {
+  const { page, delay, errors } = repeated
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1120,
+    height: 752,
+    deviceScaleFactor: 1.5,
+    mobile: false,
+  })
+  const target = page.locator('.paper blockquote p').nth(63)
+  const position = () =>
+    target.evaluate((el) => {
+      const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
+      const r = new Range()
+      r.setStart(node, 600)
+      r.setEnd(node, 601)
+      const box = r.getBoundingClientRect()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    })
+  await target.waitFor()
+  await delay(220)
+  await page.locator('.scroll').evaluate(
+    (el, y) => {
+      el.scrollTop += y - 560
+    },
+    (await position()).y,
+  )
+  await delay(160)
+  const first = await position()
+  for (let i = 0; i < 4; i++) {
+    await page.mouse.dblclick(first.x, first.y, { delay: 28 })
+    await page.waitForSelector(i % 2 ? '.paper.read' : '.paper.live')
+    await delay(150)
+    const next = await position()
+    console.log('long quote', i, first, next)
+    assert(
+      Math.abs(first.y - next.y) <= 1.1 && Math.abs(first.x - next.x) <= 1.1,
+      'successive clicks lost the line',
+    )
+  }
+  await page.mouse.dblclick(first.x, first.y)
+  await page.waitForSelector('.paper.live')
+  await page.keyboard.insertText('暮')
+  await page.keyboard.press('Control+s')
+  await page.waitForSelector('.filename[data-save-state="saved"]')
+  const saved = fs.readFileSync(lostFile, 'utf8')
+  const at = saved.indexOf('暮')
+  const offset = text.indexOf('> ', text.indexOf('### 行记63\n')) + 2
+  assert(at === offset + 600 || at === offset + 601, 'immediate input went to the wrong line')
+  assert(saved.replace('暮', '') === text)
+  assert.deepEqual(errors, [])
+} finally {
+  await repeated.quit()
+}

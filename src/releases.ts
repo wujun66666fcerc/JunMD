@@ -5,6 +5,12 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.9.5',
+    {
+      修复: ['长文中反复双击切换编辑时，避免图片、图表或页边笔记重新排版导致页面回跳。'],
+    },
+  ],
+  [
     '1.9.4',
     {
       优化: ['长文中连续打字或用中文输入法组词时，减少其他段落和笔记的重复刷新。'],

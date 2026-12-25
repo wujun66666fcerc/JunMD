@@ -35,13 +35,13 @@
 
 ## 安装与上手
 
-1. 下载 [JunMD 1.9.4 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.9.4/JunMD-Setup-1.9.4-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.9.4/JunMD-Setup-1.9.4-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
+1. 下载 [JunMD 1.9.5 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.9.5/JunMD-Setup-1.9.5-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.9.5/JunMD-Setup-1.9.5-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
 2. 运行安装包，选择「快速安装」或指定目录。运行需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。缺少合适的 WebView2 时，安装向导会联网补装。
 3. 按 `Ctrl+O` 打开本地文档，或按 `Ctrl+N` 新建。双击正文开始写作，再双击回到阅读并保存。首次启动的交互引导可以用示例文档练习这些操作。
 
 升级时先保存并退出旧版本，沿用原目录安装即可。安装版默认检查官方更新，可以在「设置中心 → 关于与更新」关闭。更新前会验证清单签名、安装包版本和 SHA-256。
 
-1.9.4 改善了长文连续输入和中文组词时的响应速度，双击切换编辑时会保持所点文字的位置。
+1.9.5 修复了长文中连续双击后页面回跳的问题。图片、图表加载后仍会对齐所点的文字，滚动或输入时可直接接着操作。
 
 在文档库点「多选」即可批量复制、删除或加入[坚果云同步](docs/使用说明.md#云端同步)。在「设置中心 → 云端同步 → 云端文档」中可以分别管理本机文件和云端副本。在另一台电脑连接同一目录，就能沿用原来的分类，接着上次的位置阅读和编辑。支持同步笔记和标签。最后一台电脑删除原件后，可在 7 天内恢复。请将各台电脑都更新到 1.9.3 或以上版本。
 
@@ -87,7 +87,7 @@
 
 ## 从源码运行
 
-在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.9.4) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
+在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.9.5) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell
 npm.cmd ci --cache .build/npm --no-audit --no-fund

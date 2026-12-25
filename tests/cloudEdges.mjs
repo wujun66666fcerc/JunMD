@@ -61,7 +61,18 @@ export async function cloudEdges({ dir, start, files, base, digest, button, fill
     files.set(base + 'objects/' + hash + '.md', value)
     return { id, name: i < 2 ? '同名.md' : '文件 ' + i + ' #🪷.md', hash, clock: { [writer]: 1 }, images: [] }
   })
-  const publish = () => files.set(key, Buffer.from(JSON.stringify({ version: 1, writer, docs })))
+  const publish = () =>
+    files.set(
+      key,
+      Buffer.from(
+        JSON.stringify({
+          version: 1,
+          writer,
+          docs,
+          folders: { [docs[1].id]: { tick: 1, path: ['资料库'] } },
+        }),
+      ),
+    )
   const run = async () => {
     const start = Date.now()
     await button(page, '立即同步').click()
@@ -102,6 +113,7 @@ export async function cloudEdges({ dir, start, files, base, digest, button, fill
   const stored = JSON.parse(fs.readFileSync(path.join(home, 'workspace.json'), 'utf8'))
   const joined = Object.values(stored.records).filter((m) => m.cloud)
   assert.equal(joined.length, docs.length)
+  assert.equal(joined.filter((m) => m.name === '同名.md').length, 2)
   assert.equal(new Set(joined.map((m) => m.path)).size, docs.length)
   for (const m of joined) assert.equal(digest(fs.readFileSync(m.path)), generated.get(m.cloud.id))
   assert.equal(fs.readFileSync(collision, 'utf8'), '不得覆盖')
@@ -145,7 +157,13 @@ export async function cloudEdges({ dir, start, files, base, digest, button, fill
   await button(page, '立即同步').click()
   await wait(page, /找不到本机原件/)
   assert(!fs.existsSync(extra))
-  await button(page, '下载副本').click()
+  const list = page.locator('.cloudListToggle')
+  if ((await list.getAttribute('aria-expanded')) !== 'true') await list.click()
+  await page
+    .locator('.cloudFile')
+    .filter({ hasText: '找不到本机文件' })
+    .getByRole('button', { name: '恢复到本机' })
+    .click()
   await wait(page)
   const recovered = Object.values(
     JSON.parse(fs.readFileSync(path.join(home, 'workspace.json'), 'utf8')).records,

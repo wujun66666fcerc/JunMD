@@ -1,5 +1,6 @@
 import { launch, root } from './driver.mjs'
 import { cloudReading } from './cloudReading.mjs'
+import { cloudActions } from './cloudActions.mjs'
 import { cloudLibrary } from './cloudLibrary.mjs'
 import { cloudEdges } from './cloudEdges.mjs'
 import path from 'node:path'
@@ -391,9 +392,9 @@ try {
   assert.equal(fs.readFileSync(copy, 'utf8'), '中断后重试')
   assert.equal(item(), undefined, 'cloud trash must be checkpointed before status changes to synced')
   await q.locator('.cloudPanel summary').click()
-  await button(q, '恢复为新副本').click()
+  await button(q, '恢复到本机').click()
   await wait(q)
-  assert.notEqual(item().path, copy)
+  assert.equal(item().path, copy, 'matching original should be reattached without downloading a duplicate')
   assert.equal(fs.readFileSync(item().path, 'utf8'), '中断后重试')
   const indexPath = [...files.keys()].find((k) => k.endsWith('.json'))
   const original = files.get(indexPath)
@@ -460,6 +461,7 @@ try {
       deletionError = value
     },
   })
+  await cloudActions({ dir, start, files, button, fill, wait, open, close, hits, read, state, sync })
   for (const app of apps) assert.deepEqual(app.errors, [])
   console.log('PASS Nutstore WebDAV · isolated Windows profiles,', hits.length, 'requests')
 } finally {

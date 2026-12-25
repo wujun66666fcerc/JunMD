@@ -816,6 +816,10 @@ export async function renameFile(id: string, name: string) {
     .then((next) => {
       m.path = next
       m.name = base(next)
+      if (m.cloud) {
+        m.cloud.renamed = true
+        cloudChanged(m)
+      }
       change()
     })
     .catch(warn)
@@ -1270,6 +1274,11 @@ export async function recover(id: string, yes: boolean) {
   delete pending[id]
   ui.recovery = Object.keys(pending)
   change()
+}
+export function confirmLocalDelete(ids: string[]) {
+  if (!ids.length || ui.deleting.length) return
+  ui.deleting = [...new Set(ids)]
+  emit()
 }
 export function forget(ids: string[]) {
   const removed = list()

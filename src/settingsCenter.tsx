@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { SlidersHorizontal, Keyboard, Cloud, Info } from 'lucide-react'
-import { cloud } from './cloud'
+import { cloud, cloudIssue } from './cloud'
 import { CloudSettings } from './cloudSettings'
 import { Modal } from './common'
 import { GeneralSettings, Updates } from './panels'
@@ -55,7 +55,7 @@ export function SettingsCenter() {
             <Icon size={16} aria-hidden="true" />
             {name}
             {((index === 1 && dirty) ||
-              (index === 2 && (cloud.error || cloud.conflicts.length > 0 || cloud.missing.length > 0)) ||
+              (index === 2 && cloudIssue()) ||
               (index === 3 && (ui.update || feed.trim() !== (s.feed || '')))) && <i aria-hidden="true" />}
           </button>
         ))}

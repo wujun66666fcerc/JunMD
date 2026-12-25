@@ -35,6 +35,28 @@
 .library .multi span {
   margin-right: auto;
 }
+.library .multi .pickAll:disabled {
+  opacity: 0.5;
+}
+.library .multi .pickDelete,
+.library .multi .pickSync {
+  flex: 1 1 auto;
+  justify-content: center;
+  white-space: nowrap;
+  padding: 7px 6px;
+  font-size: 13px;
+}
+.library .multi:has(.pickDelete) > span {
+  flex: 1 0 calc(100% - 114px);
+}
+.library .multi .pickDelete {
+  background: transparent;
+  color: var(--red);
+  border: 1px solid var(--edge);
+}
+.library .multi .pickDelete:hover {
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+}
 .library .multi .pickSync {
   color: white;
   background: var(--accent);
@@ -268,6 +290,14 @@
 .cloudPanel .cloudFile button {
   padding: 6px 9px;
   font-size: 13px;
+}
+.cloudPanel .cloudFile .cloudLocal {
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--edge);
+}
+.cloudPanel .cloudFile .cloudLocal:hover {
+  background: var(--tint);
 }
 .cloudPanel .cloudFile .cloudErase,
 .cloudPanel .cloudRow .cloudErase {

@@ -5,10 +5,6 @@ import {
   CaseSensitive,
   Code2,
   ClipboardPaste,
-  CloudCheck,
-  Cloud,
-  CloudAlert,
-  CloudUpload,
   RefreshCw,
   Columns2,
   Maximize,
@@ -63,7 +59,7 @@ import './writing.css'
 import './tags.css'
 import { TagDialog } from './tags'
 import { hint, resolveKey, type Action } from './shortcuts'
-import { cloud, cloudLabel, showCloud, startCloud, isSynced, quickSync } from './cloud'
+import { cloud, cloudLabel, startCloud, quickSync, cloudIssue } from './cloud'
 import { SettingsCenter } from './settingsCenter'
 import { WhatsNew } from './whatsNew'
 import { TourWindow } from './tourWindow'
@@ -151,7 +147,8 @@ function toolbarMenu(e: React.MouseEvent<HTMLButtonElement>) {
 function openSettings() {
   if (practicing) return
   hide()
-  cloud.open = false
+  cloud.open = cloudIssue()
+  cloud.focusId = ''
   ui.settings = true
   emit()
 }
@@ -297,37 +294,17 @@ function Toolbar() {
           <RefreshCw />
         </Btn>
       )}
-      {cloud.user && (
-        <Btn
-          label="云端同步"
-          data-tip={(isSynced(m) ? '当前文档已加入 · ' : m ? '当前文档未加入 · ' : '') + cloudLabel()}
-          onClick={() => {
-            hide()
-            showCloud()
-          }}
-          aria-haspopup="dialog"
-          cls={cloud.error || cloud.conflicts.length || cloud.missing.length ? 'cloudIssue' : ''}
-        >
-          {cloud.busy ? (
-            <RefreshCw />
-          ) : cloud.error || cloud.conflicts.length || cloud.missing.length ? (
-            <CloudAlert />
-          ) : s.cloudPaused || (m && !isSynced(m)) ? (
-            <Cloud />
-          ) : cloud.pending || !cloud.last || (m && docs[m.id] && docs[m.id].text !== docs[m.id].clean) ? (
-            <CloudUpload />
-          ) : (
-            <CloudCheck />
-          )}
-        </Btn>
-      )}
       <Btn
         aria-haspopup="dialog"
         label="设置中心"
-        data-tip={['设置中心', ui.update ? '发现新版本 ' + ui.update.version : hint('settings', s.shortcuts)]
+        data-tip={[
+          '设置中心',
+          cloud.user ? cloudLabel() : '',
+          ui.update ? '发现新版本 ' + ui.update.version : hint('settings', s.shortcuts),
+        ]
           .filter(Boolean)
           .join(' · ')}
-        cls={ui.update ? 'hasUpdate' : ''}
+        cls={[ui.update ? 'hasUpdate' : '', cloudIssue() ? 'cloudIssue' : ''].join(' ')}
         onClick={openSettings}
       >
         <SettingsIcon />

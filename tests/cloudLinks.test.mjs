@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanupPlan, identity, readLibrary, status, week } from '../src/cloudLinks.ts'
+import { cleanupPlan, nameConflicts, readLibrary, status, week } from '../src/cloudLinks.ts'
+import { same, contentKey } from '../src/cloudVersions.ts'
 import { locations, paths, relocate, validPath } from '../src/cloudFolders.ts'
 const a = 'a'.repeat(32),
   b = 'b'.repeat(32),
@@ -31,13 +32,23 @@ test('shared photo, current body and recoverable history survive cleanup', () =>
   assert.throws(() => cleanupPlan(make(['../' + key])))
   assert.equal(cleanupPlan(make([])).ids.size, 0)
 })
-test('same name and content match without combining different bodies, names or pictures', () => {
-  const contents = { hash, images: [photo] }
-  const item = identity('A.md', contents)
-  assert.equal(identity('a.md', contents), item)
-  assert.notEqual(identity('B.md', contents), item)
-  assert.notEqual(identity('A.md', { ...contents, hash: 'B'.repeat(64) }), item)
-  assert.notEqual(identity('A.md', { hash, images: [] }), item)
+test('only distinct documents claiming the same library path collide, regardless of case or Unicode form', () => {
+  const first = { id: a, name: 'É.md', path: ['库', '章节'] }
+  const second = { id: b, name: 'e\u0301.MD', path: ['库', '章节'] }
+  assert.equal(nameConflicts([first, second]).size, 2)
+  assert.equal(nameConflicts([first, { ...second, id: a }]).size, 0)
+  assert.equal(nameConflicts([first, { ...second, path: ['另一个库', '章节'] }]).size, 0)
+  assert.equal(nameConflicts([first, { ...second, name: 'B.md' }]).size, 0)
+})
+test('equal text with different images is distinct, identical images may be listed in any order', () => {
+  const other = { name: 'jun-' + b + '.png', hash: 'F'.repeat(64) }
+  const left = { hash, images: [photo, other] },
+    right = { hash, images: [other, photo] }
+  assert(same(left, right))
+  assert.equal(contentKey(left), contentKey(right))
+  assert(!same(left, { hash, images: [photo, { ...other, hash }] }))
+  assert(!same(left, { hash, images: [photo] }))
+  assert(!same(left, { ...right, hash: 'C'.repeat(64) }))
 })
 test('concurrent moves converge independent of scan order, unsafe paths are rejected', () => {
   const folders = (tick, path) => ({ folders: { [id]: { tick, path } } })

@@ -19,6 +19,7 @@ import {
   cloud,
   isSynced,
   addCloud,
+  eraseCloud,
   trashCloud,
   showCloud,
   selectDocuments,
@@ -34,6 +35,7 @@ import {
   cancelOpen,
   collectFiles,
   close,
+  confirmLocalDelete,
   load,
   enrollRecords,
   locateEntry as locate,
@@ -300,17 +302,7 @@ async function remove(nodes: Entry[]) {
 }
 
 function deleteFiles(ids: string[]): Parameters<typeof menu>[2][number] {
-  return [
-    '永久删除原文件…',
-    () => {
-      ui.deleting = ids
-      emit()
-    },
-    undefined,
-    undefined,
-    undefined,
-    true,
-  ]
+  return ['永久删除原文件…', () => confirmLocalDelete(ids), undefined, undefined, undefined, true]
 }
 
 function documentItems(id: string, pane?: Pane) {
@@ -369,7 +361,11 @@ function documentItems(id: string, pane?: Pane) {
   if (!d?.missing)
     items.push(['导出…', () => withDocument(() => openExport(id)), hint('export', s.shortcuts)], null)
   if (cloud.user && m.path && !d?.missing) {
-    if (isSynced(m)) items.push(['移到云端回收站…', () => trashCloud(id), undefined, () => cloud.busy])
+    if (isSynced(m))
+      items.push(
+        ['管理同步…', () => showCloud(m.cloud?.id)],
+        ['移到云端回收站…', () => trashCloud(id), undefined, () => cloud.busy],
+      )
     else if (!m.cloud) items.push(['加入坚果云同步…', () => addCloud(id)])
   }
   if (entry) items.push(['从文档库移除', () => remove([entry])])
@@ -407,6 +403,28 @@ export function Library() {
     ids.filter((id) => meta(id)?.path && !meta(id).cloud && !docs[id]?.missing)
   const add = (ids: string[]) => (cloud.user ? addCloud(...available(ids)) : showCloud())
   const eligible = available(docIds)
+  const ready = docIds.length > 0 && docIds.every((id) => meta(id)?.path && !docs[id]?.missing)
+  function more(e: React.MouseEvent<HTMLButtonElement>) {
+    const target = e.currentTarget
+    const box = target.getBoundingClientRect()
+    const items: Parameters<typeof menu>[2] = [
+      ['复制文件', () => copy(docIds), undefined, () => !ready],
+      ['复制完整路径', () => copy(docIds, true)],
+      ['从文档库移除', () => remove(selectedNodes.filter((n) => n.doc))],
+    ]
+    const links = new Set(docIds.map((id) => (isSynced(meta(id)) ? meta(id).cloud?.id : undefined)))
+    const files = cloud.library.filter((f) => links.has(f.id) && f.local)
+    if (files.length && files.length === docIds.length)
+      items.push(null, [
+        '删除云端副本…',
+        () => eraseCloud(files[0], ...files.slice(1)),
+        undefined,
+        () => cloud.busy,
+        undefined,
+        true,
+      ])
+    menu(box.left, box.bottom, items, target)
+  }
   function finishSelection() {
     ui.selecting = false
     ui.selected = []
@@ -667,6 +685,12 @@ export function Library() {
               {rows.some((x) => x.node.doc && !chosen.has(x.node.id)) ? '全选' : '清空'}
             </button>
           )}
+          {ui.selecting && (
+            <button className="pickAll" disabled={!docIds.length} aria-haspopup="menu" onClick={more}>
+              更多
+              <MoreHorizontal />
+            </button>
+          )}
           {!ui.selecting && !docIds.some((id) => docs[id]?.missing) && (
             <Btn label="复制文件" onClick={() => copy(docIds)}>
               <Copy />
@@ -676,6 +700,11 @@ export function Library() {
             <Btn label="复制完整路径" onClick={() => copy(docIds, true)}>
               <Link2 />
             </Btn>
+          )}
+          {ui.selecting && (
+            <button className="pickDelete" disabled={!ready} onClick={() => confirmLocalDelete(docIds)}>
+              删除本机文件
+            </button>
           )}
           <button
             className="primary pickSync"
@@ -773,8 +802,9 @@ export function DeleteDialog() {
         }
       }
     if (!errors.length) {
+      ui.selecting = false
       close()
-      toast('删除完成')
+      toast('本机文件已删除')
     } else {
       setFailed(errors)
       setBusy(false)
@@ -798,8 +828,10 @@ export function DeleteDialog() {
         ))
       ) : (
         <>
-          <p className="error">此操作不可恢复。原文件及其关联笔记将永久删除。</p>
-          {valid.some((id) => meta(id).cloud) && <p>仅删除本机文件。最后一台设备删除后，云端保留 7 天。</p>}
+          <p className="error">本机原文件和本机笔记将永久删除，不进入回收站。</p>
+          {valid.some((id) => meta(id).cloud) && (
+            <p>其他设备的文件不受影响。最后一台设备删除后，云端保留 7 天。</p>
+          )}
           <div className="explain">
             {valid.map((id) => (
               <p key={id}>

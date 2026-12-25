@@ -354,6 +354,14 @@ static class Nutstore
             var dir = UserDocuments.Folder(new[] { "坚果云", a.Space() }, true);
             path = Path.Combine(dir, name);
             var reserved = new HashSet<string>(m.List("reserved"), StringComparer.OrdinalIgnoreCase);
+            // Distinct library folders may contain the same filename. Keep the name
+            // without reusing a disk path or accepting a folder from the manifest.
+            string slot = m.S("slot");
+            if ((File.Exists(path) || Directory.Exists(path) || reserved.Contains(path)) && Regex.IsMatch(slot, @"\A[a-f0-9]{32}\z"))
+            {
+                dir = UserDocuments.Folder(new[] { "坚果云", a.Space(), slot }, true);
+                path = Path.Combine(dir, name);
+            }
             for (int i = 2; File.Exists(path) || Directory.Exists(path) || reserved.Contains(path); i++)
                 path = Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + " (" + i + ")" + Path.GetExtension(name));
             expected = "";

@@ -2639,7 +2639,7 @@ mark.match.current {
 .paper:has(+ .marginNotes .marginEntry:not([hidden])) {
   padding-left: max(30px, 6cqw);
 }
-.paper.read:has(+ .marginNotes .marginEntry:not([hidden])) {
+.paper:is(.read, .live):has(+ .marginNotes .marginEntry:not([hidden])) {
   --gutter: clamp(max(30px, 6cqw), 46cqw - 237px, clamp(122px, 12.5cqw, 132px));
   padding-inline: var(--gutter);
   max-width: calc(var(--measure) + 2 * var(--gutter));

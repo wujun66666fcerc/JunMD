@@ -1,0 +1,193 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+
+export async function cloudActions({
+  dir,
+  start,
+  files,
+  button,
+  fill,
+  wait,
+  open,
+  close,
+  hits,
+  read,
+  state,
+  sync,
+}) {
+  files.clear()
+  const create = async (profile, text, archived = false) => {
+    const home = path.join(dir, profile)
+    fs.mkdirSync(home)
+    const file = path.join(home, '笔记.md')
+    fs.writeFileSync(file, text)
+    const tree = [
+      {
+        id: 'junmd-home',
+        name: 'Home',
+        children: [
+          { id: 'draft', doc: 'mine', name: '', children: [] },
+          { id: 'group', name: '存档', children: [] },
+        ],
+      },
+    ]
+    const records = { mine: { id: 'mine', name: '笔记.md', path: file, notes: [], tags: [], assets: [] } }
+    if (archived) tree[0].children[1].children.push(tree[0].children.shift())
+    fs.writeFileSync(state(profile), JSON.stringify({ version: 1, tree, records }))
+    const app = await start(profile, [file])
+    await open(app.page)
+    await fill(app.page)
+    await button(app.page, '连接并同步').click()
+    return app
+  }
+  const add = async (page) => {
+    await page.locator('#draft').click({ button: 'right' })
+    await page.locator('.menu').getByText('加入坚果云同步…').click()
+    await button(page, '加入同步').click()
+  }
+  const a = await create('act-a', '原稿'),
+    p = a.page
+  await wait(p)
+  await close(p)
+  const b = await create('act-b', '另一份'),
+    q = b.page
+  await wait(q)
+  await close(q)
+  await add(p)
+  await open(p)
+  await wait(p)
+  const members = (profile) => Object.values(read(profile).records).filter((m) => m.cloud)
+  const conflict = async (page) => {
+    const dialog = page.getByRole('dialog', { name: '同名文档无法同步' })
+    await dialog.waitFor({ timeout: 3500 })
+    assert.match(await dialog.innerText(), /Home.*笔记.md.*改名.*移/)
+    await button(page, '知道了').click()
+  }
+  const before = hits.length
+  await add(q)
+  await q.getByRole('dialog', { name: '同名文档无法同步' }).waitFor()
+  await b.shot('cloud-name')
+  await conflict(q)
+  assert.equal(members('act-b').length, 0)
+  assert(!hits.slice(before).some(([op, k]) => op === 'PUT' || k.includes('objects/')))
+  assert.equal(fs.readFileSync(read('act-b').records.mine.path, 'utf8'), '另一份')
+  console.log('PASS stale scan rejected same-folder names before transfer')
+  const mark = hits.length
+  const c = await create('act-c', '原稿'),
+    r = c.page
+  await wait(r)
+  assert.equal(members('act-c').length, 1)
+  assert.equal(members('act-c')[0].cloud.id, members('act-a')[0].cloud.id)
+  assert.equal(members('act-c')[0].path, path.join(dir, 'act-c', '笔记.md'))
+  assert(
+    !hits.slice(mark).some(([op, k]) => ['GET', 'PUT'].includes(op) && k.includes('objects/')),
+    JSON.stringify(hits.slice(mark)),
+  )
+  assert.equal(Object.keys(read('act-c').records).length, 1)
+  await c.quit()
+  const d = await create('act-d', '原稿', true)
+  await wait(d.page)
+  assert(!read('act-d').records.mine.cloud)
+  assert.equal(members('act-d').length, 1)
+  await close(d.page)
+  const separate = hits.length
+  await add(d.page)
+  await open(d.page)
+  await wait(d.page)
+  const twins = members('act-d')
+  assert.equal(twins.length, 2)
+  assert.equal(new Set(twins.map((m) => m.cloud.id)).size, 2)
+  assert(!hits.slice(separate).some(([op, k]) => op === 'PUT' && k.endsWith('.md')))
+  const localCopy = read('act-d').records.mine.path
+  await d.page.locator('.cloudListToggle').click()
+  await d.page
+    .locator('.cloudFile')
+    .filter({ hasText: '存档' })
+    .getByRole('button', { name: '删除云端副本' })
+    .click()
+  await d.page
+    .getByRole('dialog', { name: '删除云端副本？' })
+    .getByRole('button', { name: '删除云端副本' })
+    .click()
+  await wait(d.page)
+  assert.equal(fs.readFileSync(localCopy, 'utf8'), '原稿')
+  assert.equal(members('act-d').length, 1)
+  await d.quit()
+  console.log('PASS identical files in distinct folders use distinct IDs and share body bytes')
+  await q.locator('#draft').press('F2')
+  const edit = q.getByLabel('重命名文件')
+  await edit.fill('随笔')
+  await edit.press('Enter')
+  await q.locator('#draft').filter({ hasText: '随笔.md' }).waitFor()
+  await add(q)
+  await open(q)
+  await wait(q)
+  assert.equal(members('act-b').length, 2)
+  await sync(p)
+  assert.equal(members('act-a').length, 2)
+  console.log('PASS identical file joined on connect without body transfer, rename and retry succeeded')
+  await close(q)
+  await button(q, '多选').click()
+  await button(q, '全选').click()
+  const bar = q.locator('.multi')
+  await bar.getByRole('button', { name: '删除本机文件' }).click()
+  await q
+    .getByRole('dialog', { name: /永久删除 2/ })
+    .getByText('取消')
+    .click()
+  assert.equal(members('act-b').length, 2)
+  await b.shot('batch-actions')
+  await bar.getByRole('button', { name: '删除本机文件' }).click()
+  await button(q, '永久删除').click()
+  await q.getByRole('dialog').waitFor({ state: 'hidden' })
+  await open(q)
+  await wait(q)
+  assert.equal(members('act-b').length, 0)
+  assert(members('act-a').every((m) => fs.existsSync(m.path)))
+  await q.locator('.cloudListToggle').click()
+  const row = (page, name) => page.locator('.cloudFile').filter({ hasText: name })
+  await row(q, '笔记.md').getByRole('button', { name: '恢复到本机' }).click()
+  await wait(q)
+  assert.equal(members('act-b').length, 1)
+  await b.shot('cloud-manage')
+  await row(q, '笔记.md').getByRole('button', { name: '删除本机文件' }).click()
+  await button(q, '永久删除').click()
+  await wait(q)
+  await q.getByRole('dialog', { name: /永久删除/ }).waitFor({ state: 'hidden' })
+  await row(q, '笔记.md').getByRole('button', { name: '恢复到本机' }).waitFor()
+  assert.equal(members('act-b').length, 0)
+  await sync(p)
+  assert.equal(members('act-a').length, 2)
+  console.log('PASS cancel and batch local delete, unified restore and delete kept other device originals')
+  await close(p)
+  assert.equal(await p.getByRole('button', { name: '云端同步', exact: true }).count(), 0)
+  assert.equal(await button(p, '立即同步坚果云').count(), 1)
+  const originals = members('act-a').map((m) => [m.path, fs.readFileSync(m.path)])
+  await p.locator('#draft').click({ button: 'right' })
+  await p.locator('.menu').getByText('管理同步…').click()
+  await row(p, '笔记.md').getByRole('button', { name: '删除本机文件' }).waitFor()
+  await close(p)
+  await button(p, '多选').click()
+  await button(p, '全选').click()
+  const more = async () => {
+    await p.locator('.multi').getByRole('button', { name: '更多' }).click()
+    for (const label of ['复制完整路径', '复制文件', '从文档库移除'])
+      assert.equal(await p.locator('.menu').getByText(label, { exact: true }).count(), 1)
+    await p.locator('.menu').getByText('删除云端副本…').click()
+    return p.getByRole('dialog', { name: '删除 2 篇云端副本？' })
+  }
+  const prompt = await more()
+  assert.match(await prompt.innerText(), /随笔.md/)
+  await prompt.getByRole('button', { name: '取消' }).click()
+  assert.equal(members('act-a').length, 2)
+  const second = await more()
+  await second.getByRole('button', { name: '删除云端副本' }).click()
+  await open(p)
+  await wait(p)
+  await sync(q)
+  assert.equal(members('act-a').length, 0)
+  assert.equal(await q.locator('.cloudFile').count(), 0)
+  for (const [path, data] of originals) assert.deepEqual(fs.readFileSync(path), data)
+  console.log('PASS settings shortcut, batch cloud deletion confirmation and local originals')
+}

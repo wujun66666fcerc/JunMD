@@ -67,7 +67,7 @@ export function Welcome({ p }: { p: Pane }) {
       </div>
       <span>或将 Markdown 文件拖到这里</span>
       {!practicing && !s.started && (
-        <button className="welcomeCloud" onClick={showCloud}>
+        <button className="welcomeCloud" onClick={() => showCloud()}>
           <Cloud />
           {cloud.user ? '云端同步' : '连接坚果云'}
         </button>

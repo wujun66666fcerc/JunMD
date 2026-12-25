@@ -14,7 +14,7 @@ import {
   toggleCloudPause,
   traffic,
 } from './cloud'
-import { ask, s, warn, emit, change } from './store'
+import { ask, s, warn, emit, change, confirmLocalDelete } from './store'
 import './cloud.css'
 
 function bytes(n: number) {
@@ -24,9 +24,9 @@ function bytes(n: number) {
 export function CloudSettings() {
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
-  const [expanded, setExpanded] = useState(false)
-  const [reuse, setReuse] = useState(true)
-  const [query, setQuery] = useState('')
+  const focus = cloud.library.find((f) => f.id === cloud.focusId)
+  const [expanded, setExpanded] = useState(!!focus || !!cloud.missing.length)
+  const [query, setQuery] = useState(focus?.name || '')
   const [folder, setFolder] = useState('JunMD')
   const { user, busy, error, notice, conflicts, trash } = cloud
   const [prefs, setPrefs] = useState({ notes: true, reading: true, style: false })
@@ -35,17 +35,6 @@ export function CloudSettings() {
     cloud.resume && Object.values(s.records).find((m) => isSynced(m) && m.cloud!.id === cloud.resume!.id)
   const choices = (
     <div className="cloudChoices">
-      {!user && Object.values(s.records).some((m) => m.path && !m.cloud) && (
-        <label>
-          <input
-            type="checkbox"
-            checked={reuse}
-            disabled={busy}
-            onChange={(e) => setReuse(e.target.checked)}
-          />
-          直接同步本机同名且内容相同的文档
-        </label>
-      )}
       {(
         [
           ['notes', '同步笔记和标签'],
@@ -75,9 +64,15 @@ export function CloudSettings() {
   )
   const usage = user ? totals(traffic()) : null
 
-  const count = Object.values(s.records).filter(isSynced).length
-  const remote = cloud.library.filter((f) => !f.local)
-  const visible = [...remote, ...cloud.library.filter((f) => f.local)].filter((f) =>
+  const locals = new Map(
+    Object.values(s.records)
+      .filter(isSynced)
+      .map((m) => [m.cloud!.id, m]),
+  )
+  const count = locals.size
+  const missing = new Set(cloud.missing.map((m) => m.id))
+  const remote = cloud.library.filter((f) => !f.local || missing.has(f.id))
+  const visible = [...remote, ...cloud.library.filter((f) => f.local && !missing.has(f.id))].filter((f) =>
     (f.folder + '/' + f.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
   const invalid = busy || !account.trim() || !password.trim() || !folder.trim()
@@ -119,7 +114,7 @@ export function CloudSettings() {
           <div className="cloudState">
             <div>
               <strong>{count ? '本机同步 ' + count + ' 篇' : '未添加文档'}</strong>
-              <small role="status" className={error ? 'error' : ''}>
+              <small role="status" className={error || cloud.nameIssue ? 'error' : ''}>
                 {cloudLabel()}
               </small>
             </div>
@@ -180,11 +175,24 @@ export function CloudSettings() {
                         {f.folder && f.folder + ' · '}
                         {f.expires
                           ? '保留至 ' + new Date(f.expires).toLocaleString()
-                          : (f.local ? '本机已同步' : '本机未保留') + ' · ' + f.count + ' 台设备'}
+                          : missing.has(f.id)
+                            ? '找不到本机文件'
+                            : (f.local ? '本机已同步' : '本机未保留') + ' · ' + f.count + ' 台设备'}
                       </small>
                     </div>
-                    {!f.local && (
-                      <button disabled={busy} onClick={() => sync({ action: 'download', id: f.id })}>
+                    {f.local && !missing.has(f.id) ? (
+                      <button
+                        className="cloudLocal"
+                        disabled={busy || !locals.has(f.id)}
+                        onClick={() => confirmLocalDelete([locals.get(f.id)!.id])}
+                      >
+                        删除本机文件
+                      </button>
+                    ) : (
+                      <button
+                        disabled={busy}
+                        onClick={() => sync({ action: missing.has(f.id) ? 'recover' : 'download', id: f.id })}
+                      >
                         恢复到本机
                       </button>
                     )}
@@ -217,17 +225,6 @@ export function CloudSettings() {
               </small>
             )}
           </div>
-          {cloud.missing.map((m) => (
-            <div className="cloudRow" key={m.id}>
-              <div>
-                <strong>{m.name}</strong>
-                <small>找不到本机原件，可下载新副本。</small>
-              </div>
-              <button disabled={busy} onClick={() => sync({ action: 'recover', id: m.id })}>
-                下载副本
-              </button>
-            </div>
-          ))}
           {conflicts.map((c) => (
             <div className="cloudRow" key={c.id}>
               <div>
@@ -249,7 +246,7 @@ export function CloudSettings() {
                 <div className="cloudRow" key={r.id}>
                   <span>{r.name}</span>
                   <button disabled={busy} onClick={() => sync({ action: 'restore', id: r.id })}>
-                    恢复为新副本
+                    恢复到本机
                   </button>
                   <button disabled={busy} className="cloudErase" onClick={() => void eraseCloud(r)}>
                     删除云端副本
@@ -300,7 +297,7 @@ export function CloudSettings() {
           </fieldset>
           {choices}
           <small>请使用独立目录，首次连接时自动创建。</small>
-          <div role="status" className={error ? 'error' : ''}>
+          <div role="status" className={error || cloud.nameIssue ? 'error' : ''}>
             {busy ? '正在连接坚果云…' : error || notice}
           </div>
         </>
@@ -316,7 +313,7 @@ export function CloudSettings() {
             className="primary"
             disabled={invalid}
             onClick={() => {
-              void configure('cloudConnect', options, prefs, reuse)
+              void configure('cloudConnect', options, prefs)
               setPassword('')
             }}
           >

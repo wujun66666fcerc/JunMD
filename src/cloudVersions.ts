@@ -15,6 +15,7 @@ export type Binding = {
   id: string
   base?: Revision
   folders?: string[]
+  renamed?: true
   study?: import('./cloudReading').Cell[]
 }
 export type Index = Record<string, Revision>
@@ -89,11 +90,18 @@ export function advance(writer: string, rows: { clock: Clock }[], base?: Revisio
   return clock
 }
 
+export function contentKey(data: Content) {
+  return JSON.stringify([
+    data.hash,
+    data.images.map((p) => [p.name, p.hash]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  ])
+}
 export function same(a: Content, b: Content) {
   return (
     a.hash === b.hash &&
     a.images.length === b.images.length &&
-    a.images.every((p, i) => p.name === b.images[i].name && p.hash === b.images[i].hash)
+    (a.images.every((p, i) => p.name === b.images[i].name && p.hash === b.images[i].hash) ||
+      contentKey(a) === contentKey(b))
   )
 }
 

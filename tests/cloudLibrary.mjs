@@ -27,7 +27,7 @@ export async function cloudLibrary({
     ['one', '甲.md', '共享字节'],
     ['two', '乙.md', '共享字节'],
     ['three', '丙.md', '丙的正文'],
-    ['copy', '甲.md', '共享字节'],
+    ['copy', '丙.md', '丙的正文'],
   ]) {
     const folder = id === 'three' ? path.join(dir, 'lib', 'UserData', '学习', '第二组') : path.join(dir, id)
     fs.mkdirSync(folder, { recursive: true })
@@ -99,17 +99,14 @@ export async function cloudLibrary({
     [...files].filter(([k]) => /junmd-[a-f0-9]{32}\.json$/.test(k)).map(([k, v]) => [k, JSON.parse(v)])
   const refs = (id) => indexes().filter(([, v]) => v.links[id] === 0).length
   assert.equal(refs(one), 1)
-  const existing = path.join(dir, '乙.md')
+  const existing = path.join(dir, '本机资料.md')
   fs.writeFileSync(existing, '共享字节')
   const b = await start('lib-b', [existing]),
     q = b.page
   await connect(q)
   assert.equal(docs('lib-b').length, 3)
   assert.equal(Object.values(read('lib-b').records).filter((m) => m.name === '乙.md').length, 1)
-  assert(
-    docs('lib-b').some((m) => m.path === existing),
-    'bind the existing local file instead of downloading a duplicate',
-  )
+  assert(!docs('lib-b').some((m) => m.path === existing), 'independent local document should stay separate')
   assert.equal(refs(one), 2)
   const synced = (profile, id) => docs(profile).find((m) => m.cloud.id === id)
   const location = (profile, id) => {
@@ -127,6 +124,7 @@ export async function cloudLibrary({
   assert.deepEqual(location('lib-b', three), ['学习', '第二组'])
   assert.deepEqual(location('lib-b', two), ['学习', '第二组'])
   assert.deepEqual(location('lib-b', one), ['Home'])
+  const originalTwo = synced('lib-b', two).path
   const before = hits.length
   await close(q)
   const group = q.locator('.treeRow').filter({ hasText: '第二组' })
@@ -154,7 +152,7 @@ export async function cloudLibrary({
   await sync(q)
   assert.deepEqual(location('lib-b', two), ['Home'])
   assert.deepEqual(location('lib-b', three), ['学习', '进阶'])
-  assert.equal(synced('lib-b', two).path, existing)
+  assert.equal(synced('lib-b', two).path, originalTwo)
   assert(!hits.slice(before).some(([, url]) => url.includes('/objects/')))
   await close(q)
   await b.shot('sync-folders')
@@ -181,7 +179,7 @@ export async function cloudLibrary({
   await assert.rejects(a.rpc('cloudObjectDelete', { space, key: '../other.md' }), /无效/)
   console.log('PASS text edits alongside a folder rename, no redundant PUT, invalid DELETE rejected')
   console.log(
-    'PASS initial folders, reused file, rename, move to Home and local siblings preserved without body transfers',
+    'PASS initial folders, separate local file, rename, move to Home and local siblings preserved without body transfers',
   )
   const deleteLocal = async (page, profile, id, expected) => {
     const target = synced(profile, id)

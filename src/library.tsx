@@ -1,10 +1,11 @@
-import { Copy, Link2, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
+import { Cloud, Copy, Link2, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { choose, copyText, host } from './bridge'
 import { Branch, TreeProjection, useTreeDrag } from './treeDrag'
 import { layoutTree, rowHeight, rowGap, rootGap } from './treeLayout'
 import { Btn, Modal, Sidebar } from './common'
 import { hint } from './shortcuts'
+import { cloud, isSynced, addCloud, trashCloud } from './cloud'
 import { openExport } from './exportDialog'
 import { Asset, type Pane, panes, base, Entry, flatten, homeId, move, prune, stem, uid } from './model'
 import { editTags } from './tags'
@@ -167,6 +168,7 @@ const LibraryItem = React.memo(function LibraryItem({
   node,
   lines,
   label,
+  synced,
   title,
   fold,
   active,
@@ -178,6 +180,7 @@ const LibraryItem = React.memo(function LibraryItem({
   node: Entry
   lines: string
   label: string
+  synced: boolean
   title: string
   fold?: boolean
   active: boolean
@@ -212,6 +215,11 @@ const LibraryItem = React.memo(function LibraryItem({
     >
       <Branch lines={lines} file={!!node.doc} fold={fold} />
       {editing ? <Rename entry={node} /> : <span>{label}</span>}
+      {synced && !editing && (
+        <i className="cloudMark" aria-label="已加入坚果云同步" title="已加入坚果云同步">
+          <Cloud />
+        </i>
+      )}
       {!node.doc && (
         <Btn
           popup
@@ -324,6 +332,10 @@ function documentItems(id: string, pane?: Pane) {
   }
   if (!d?.missing)
     items.push(['导出…', () => withDocument(() => openExport(id)), hint('export', s.shortcuts)], null)
+  if (cloud.user && m.path && !d?.missing) {
+    if (isSynced(m)) items.push(['移到云端回收站…', () => trashCloud(id), undefined, () => cloud.busy])
+    else if (!m.cloud) items.push(['加入坚果云同步…', () => addCloud(id)])
+  }
   if (entry) items.push(['从文档库移除', () => remove([entry])])
   if (m.path && !d?.missing) items.push(deleteFiles([id]))
   items.push(null, [
@@ -442,6 +454,8 @@ export function Library() {
     }
     if (ids.length) {
       if (!unavailable) items.push(['复制文件', () => copy(ids)])
+      if (cloud.user && ids.length === nodes.length && !unavailable && ids.some((id) => !meta(id)?.cloud))
+        items.push(['加入坚果云同步…', () => addCloud(...ids)])
       items.push(['复制完整路径', () => copy(ids, true)], null)
     }
     if (!nodes.some((n) => n.id === homeId)) items.push(['从文档库移除', () => remove(nodes)])
@@ -542,6 +556,7 @@ export function Library() {
                   node={n}
                   lines={lines}
                   label={m?.name ?? n.name}
+                  synced={isSynced(m)}
                   title={m?.path ?? n.name}
                   fold={n.fold}
                   active={n.doc === current}
@@ -673,6 +688,9 @@ export function DeleteDialog() {
       ) : (
         <>
           <p className="error">此操作不可恢复。原文件及其关联笔记将永久删除。</p>
+          {valid.some((id) => meta(id).cloud) && (
+            <p>这里只删除本机原件，云端文档会在下次同步时重新下载。如需停止同步，请先移到云端回收站。</p>
+          )}
           <div className="explain">
             {valid.map((id) => (
               <p key={id}>

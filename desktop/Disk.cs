@@ -166,7 +166,7 @@ static class Disk
     static readonly Encoding Plain = new UTF8Encoding(false, true);
     static readonly Encoding Chinese =
         Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-    static Encoding Decode(byte[] bytes)
+    internal static Encoding Decode(byte[] bytes)
     {
         foreach (var format in UnicodeFormats)
         {
@@ -415,6 +415,7 @@ static class Disk
     public static object Execute(string op, Map m)
     {
         var path = m.S("path");
+        if (op.StartsWith("cloud", StringComparison.Ordinal)) return Nutstore.Execute(op, m);
         switch (op)
         {
         case "updates":

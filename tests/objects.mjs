@@ -408,7 +408,7 @@ try {
   assert.equal(await page.locator('.top').count(), 0)
   await key('Escape')
   await page.getByRole('button', { name: '设置中心', exact: true }).click()
-  assert.deepEqual(await page.getByRole('tab').allTextContents(), ['常规', '快捷键', '关于与更新'])
+  assert.deepEqual(await page.getByRole('tab').allTextContents(), ['常规', '快捷键', '云端同步', '关于与更新'])
   await key('Escape')
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   assert.deepEqual(await labels(), ['查找当前文档', '查找与替换', '全库搜索'])

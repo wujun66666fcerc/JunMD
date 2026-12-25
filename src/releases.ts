@@ -5,6 +5,15 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.9.0',
+    {
+      新增: [
+        '在设置中心连接坚果云，右键将一篇或多篇文档加入同步，就能在另一台电脑继续编辑正文和查看随文图片。',
+        '离线修改会在联网后重试，同一篇文档出现不同改稿时可以保留两份。',
+      ],
+    },
+  ],
+  [
     '1.8.9',
     {
       新增: ['双击页边气泡里的文字可在点击处修改心得，单击仍打开完整编辑框，点到外面自动保存并退出。'],

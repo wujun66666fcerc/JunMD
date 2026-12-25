@@ -1,4 +1,5 @@
 import { choose, host, messages } from './bridge'
+import { cloudChanged } from './cloud'
 import type { ListExit } from './writing'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -64,6 +65,7 @@ type Session = {
   remindVersion?: string
   remindAt?: number
   autoCheck?: boolean
+  cloudPaused?: boolean
   records: Record<string, Meta>
   tree: Entry[]
   layout: Layout
@@ -416,18 +418,7 @@ function refreshVisible(verify = false) {
           if (!views.length) return
           stamps.set(d, result.stamp)
           if (!result.data) return
-          const disk = normalize(result.data)
-          if (disk.text === d.text) {
-            // A BOM or EOL-only change still determines the next save.
-            Object.assign(d, disk, { missing: false, error: '' })
-            emit()
-            return
-          }
-          const [from, to] = changedRange(d.text, disk.text)
-          const delta = disk.text.length - d.text.length
-          const map = (at: number) => (at < from ? at : at >= to ? at + delta : Math.min(at, to + delta))
-          for (const p of views) actions[p.id]?.beforeRefresh(map)
-          edit(d, disk.text, { from, to, disk })
+          applyRefresh(d, result.data, views)
         },
         () => {
           // Sharing violation or incomplete bytes during an external write.
@@ -436,6 +427,38 @@ function refreshVisible(verify = false) {
       )
       .finally(() => checking.delete(id))
   }
+}
+function applyRefresh(d: Doc, data: FileData, views: Pane[]) {
+  const disk = normalize(data)
+  if (disk.text === d.text) {
+    // A BOM or EOL-only change still determines the next save.
+    Object.assign(d, disk, { missing: false, error: '' })
+    emit()
+    return
+  }
+  const [from, to] = changedRange(d.text, disk.text)
+  const delta = disk.text.length - d.text.length
+  const map = (at: number) => (at < from ? at : at >= to ? at + delta : Math.min(at, to + delta))
+  for (const p of views) actions[p.id]?.beforeRefresh(map)
+  edit(d, disk.text, { from, to, disk })
+}
+
+// A sync acknowledgement must not leave an old clean buffer waiting for the
+// next external-file poll. Retain caret and undo just like a disk refresh.
+export async function refreshSynced(m: Meta, expected: string) {
+  const d = docs[m.id],
+    path = m.path
+  if (!d || d.hash === expected || cloudBlocked(m)) return
+  const before = d.hash
+  const data = await host<FileData>('read', { path })
+  if (data.hash !== expected) throw Error('本机内容又有变化，请重新同步')
+  if (m.path !== path || d !== docs[m.id] || before !== d.hash || cloudBlocked(m)) return
+  stamps.delete(d)
+  applyRefresh(
+    d,
+    data,
+    panes(s.layout).filter((p) => p.doc === m.id),
+  )
 }
 // Only adopt the exact version shown in Compare, after verifying it still exists.
 export async function adoptDisk(d: Doc, shown: FileData) {
@@ -470,6 +493,7 @@ export async function relink(id: string) {
   const data = await host<FileData>('read', { path })
   if (m.path !== prior || renames.has(id)) return toast('文件位置已变化，请重新定位')
   delete m.userFile
+  delete m.cloud
   m.path = path
   m.name = base(path)
   hydrate(id, data)
@@ -726,7 +750,9 @@ async function commit(id: string, as: boolean) {
       tags: [...m.tags],
       removedFromLibrary: m.removedFromLibrary,
       userFile: m.userFile,
+      cloud: m.cloud,
     })
+    delete m.cloud
     delete m.userFile
     const item = managed(id)
     if (item) item.doc = old.id
@@ -736,6 +762,7 @@ async function commit(id: string, as: boolean) {
   m.path = path
   m.name = base(path)
   d.hash = next
+  cloudChanged(m)
   stamps.delete(d)
   d.clean = snap
   d.error = ''
@@ -1243,6 +1270,22 @@ export function forget(ids: string[]) {
   }
   ui.selected = []
   change()
+}
+export function cloudBlocked(m: Meta) {
+  const d = docs[m.id]
+  return (
+    closing ||
+    ui.updating ||
+    meta(m.id) !== m ||
+    pending[m.id] ||
+    renames.has(m.id) ||
+    reads.has(m.id) ||
+    ui.deleting.includes(m.id) ||
+    d?.busy ||
+    dirty(d) ||
+    inserting(d) ||
+    panes(s.layout).some((p) => p.doc === m.id && actions[p.id]?.composing())
+  )
 }
 let closing = false
 let checkId = 0,

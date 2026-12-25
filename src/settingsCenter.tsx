@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { SlidersHorizontal, Keyboard, Info } from 'lucide-react'
+import { SlidersHorizontal, Keyboard, Cloud, Info } from 'lucide-react'
+import { cloud } from './cloud'
+import { CloudSettings } from './cloudSettings'
 import { Modal } from './common'
 import { GeneralSettings, Updates } from './panels'
 import { ShortcutSettings } from './shortcutSettings'
@@ -10,11 +12,12 @@ import { tourPlan } from './tourSteps'
 const pages = [
   ['常规', SlidersHorizontal],
   ['快捷键', Keyboard],
+  ['云端同步', Cloud],
   ['关于与更新', Info],
 ] as const
 
 export function SettingsCenter() {
-  const [page, setPage] = useState(0)
+  const [page, setPage] = useState(cloud.open ? 2 : 0)
   const [draft, setDraft] = useState<Overrides>({ ...s.shortcuts })
   const [feed, setFeed] = useState(s.feed || '')
   const dirty = JSON.stringify(draft) !== JSON.stringify(s.shortcuts || {})
@@ -51,9 +54,9 @@ export function SettingsCenter() {
           >
             <Icon size={16} aria-hidden="true" />
             {name}
-            {((index === 1 && dirty) || (index === 2 && (ui.update || feed.trim() !== (s.feed || '')))) && (
-              <i aria-hidden="true" />
-            )}
+            {((index === 1 && dirty) ||
+              (index === 2 && (cloud.error || cloud.conflicts.length > 0 || cloud.missing.length > 0)) ||
+              (index === 3 && (ui.update || feed.trim() !== (s.feed || '')))) && <i aria-hidden="true" />}
           </button>
         ))}
       </div>
@@ -79,7 +82,8 @@ export function SettingsCenter() {
           </>
         )}
         {page === 1 && <ShortcutSettings draft={draft} setDraft={setDraft} close={close} />}
-        {page === 2 && <Updates feed={feed} setFeed={setFeed} />}
+        {page === 2 && <CloudSettings />}
+        {page === 3 && <Updates feed={feed} setFeed={setFeed} />}
       </div>
     </Modal>
   )

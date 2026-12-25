@@ -1,0 +1,363 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Collections.Generic;
+using System.Xml;
+using System.Xml.Linq;
+using Map = System.Collections.Generic.Dictionary<string, object>;
+
+namespace JunMD
+{
+// No general-purpose URL or remote path RPC. Only the app password for this
+// Windows profile can be used, only at the fixed origin, with no redirects.
+static class Nutstore
+{
+    static readonly object Gate = new object();
+#if CLOUD_TEST
+    static readonly string FileName = Path.Combine(Disk.Home, "test-nutstore.bin");
+#else
+    static readonly string FileName = Path.Combine(Disk.Home, "nutstore.bin");
+#endif
+    static readonly HttpClient Http = new HttpClient(new HttpClientHandler {
+        AllowAutoRedirect = false, UseCookies = false
+    }) { Timeout = TimeSpan.FromSeconds(40), MaxResponseContentBufferSize = 32 * 1024 * 1024 };
+    static readonly XNamespace Dav = "DAV:";
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+    static readonly Regex Index = new Regex(@"\Ajunmd-([a-f0-9]{32})\.json\z");
+    static readonly Dictionary<string, Tuple<string, string>> Cache = new Dictionary<string, Tuple<string, string>>();
+    const string Objects = "objects/";
+    const int IndexLimit = 4 * 1024 * 1024;
+    static string Endpoint()
+    {
+#if CLOUD_TEST
+        int port = Int32.Parse(Environment.GetEnvironmentVariable("JUNMD_DAV_TEST_PORT"));
+        if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("JUNMD_PROFILE")) || port < 1024 || port > 65535)
+            throw new IOException("测试配置无效");
+        return "http://127.0.0.1:" + port + "/dav/";
+#else
+        return "https://dav.jianguoyun.com/dav/";
+#endif
+    }
+    sealed class Account
+    {
+        public string User, Password, Folder, Device;
+        public string Space() { return Disk.Hash(Utf8.GetBytes(User.ToLowerInvariant() + "\n" + Folder)).Substring(0, 24); }
+        public string Root() { return Uri.EscapeDataString(Folder) + "/"; }
+        public string Writer() {
+            // A copied profile in another local folder must never share the writer.
+            return Disk.Hash(Utf8.GetBytes(Device + Disk.Home)).Substring(0, 32).ToLowerInvariant();
+        }
+        public object Status() { return new { account = User, folder = Folder, space = Space(), writer = Writer() }; }
+    }
+    static Account Load()
+    {
+        var data = ProtectedData.Unprotect(File.ReadAllBytes(FileName), null, DataProtectionScope.CurrentUser);
+        return Json.Codec.Deserialize<Account>(Utf8.GetString(data));
+    }
+    static void Save(Account account)
+    {
+        var data = ProtectedData.Protect(Utf8.GetBytes(Json.Codec.Serialize(account)), null, DataProtectionScope.CurrentUser);
+        string tmp = FileName + ".tmp";
+        File.WriteAllBytes(tmp, data);
+        if (File.Exists(FileName)) File.Replace(tmp, FileName, null);
+        else File.Move(tmp, FileName);
+    }
+    static void CheckName(string name)
+    {
+        if (String.IsNullOrWhiteSpace(name) || name.Trim() != name || name.Length > 155 ||
+            name.EndsWith(".") || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)|[\u202a-\u202e\u2066-\u2069]", RegexOptions.IgnoreCase))
+            throw new IOException("请检查同步目录或文件名称");
+    }
+    static IOException Failure(int code)
+    {
+        var note = code == 401 ? "请核对账号和第三方应用密码" :
+                   code == 403 ? "请检查目录权限、流量和访问频率" :
+                   code == 404 ? "找不到云端目录或文件，请检查坚果云中的原件" :
+                   code == 429 ? "访问过于频繁，稍后自动重试" :
+                   code == 507 ? "可用空间不足" :
+                   code >= 300 && code < 400 ? "为保护应用密码，已阻止重定向" :
+                   "同步中断，请稍后重试";
+        return new IOException("坚果云 " + code + " · " + note);
+    }
+    static byte[] Request(Account a, string method, string relative, byte[] data = null, bool missing = false, bool listing = false)
+    {
+        using (var req = new HttpRequestMessage(new HttpMethod(method), Endpoint() + relative))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Utf8.GetBytes(a.User + ":" + a.Password)));
+            req.Headers.ExpectContinue = false;
+            if (method == "PROPFIND")
+            {
+                req.Headers.Add("Depth", listing ? "1" : "0");
+                req.Content = new StringContent("<propfind xmlns=\"DAV:\"><prop><resourcetype/><getetag/></prop></propfind>", Utf8, "application/xml");
+            }
+            if (data != null)
+            {
+                req.Content = new ByteArrayContent(data);
+                req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            }
+            using (var res = Http.SendAsync(req).GetAwaiter().GetResult())
+            {
+                int code = (int)res.StatusCode;
+                if (missing && code == 404) return null;
+                if (method == "PROPFIND" ? code != 207 : method == "GET" ? code != 200 :
+                    code != 200 && code != 201 && code != 204 && !(method == "MKCOL" && code == 405))
+                    throw Failure(code);
+                return res.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            }
+        }
+    }
+    static XElement[] Rows(byte[] bytes)
+    {
+        using (var input = new MemoryStream(bytes))
+        using (var xml = XmlReader.Create(input, new XmlReaderSettings {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = IndexLimit
+        }))
+        {
+            var doc = XDocument.Load(xml);
+            var rows = doc.Root.Elements(Dav + "response").ToArray();
+            if (doc.Root.Name != Dav + "multistatus" || rows.Length == 0 ||
+                !rows.Any(r => r.Descendants(Dav + "collection").Any()))
+                throw new IOException("坚果云返回的目录不完整，请检查同步目录");
+            return rows;
+        }
+    }
+    static void Ensure(Account a, string folder)
+    {
+        var check = Request(a, "PROPFIND", folder, null, true);
+        if (check == null)
+        {
+            Request(a, "MKCOL", folder.TrimEnd('/'));
+            check = Request(a, "PROPFIND", folder);
+        }
+        Rows(check);
+    }
+    static object Connect(Map m, bool enable)
+    {
+        var a = new Account { User = m.S("account").Trim(), Password = m.S("password").Trim(),
+                              Folder = m.S("folder").Trim(), Device = Guid.NewGuid().ToString("N") };
+        if (String.IsNullOrEmpty(a.User) || a.User.Contains(":") || String.IsNullOrEmpty(a.Password) ||
+            a.User.Length > 320 || a.Password.Length > 1024)
+            throw new IOException("请填写坚果云账号和第三方应用密码");
+        CheckName(a.Folder);
+        Rows(Request(a, "PROPFIND", ""));
+        if (!enable) return true;
+        Ensure(a, a.Root());
+        Ensure(a, a.Root() + Objects);
+        Save(a);
+        Cache.Clear();
+        return a.Status();
+    }
+    static object Scan(Account a)
+    {
+        var pages = new Dictionary<string, string>();
+        var rows = Rows(Request(a, "PROPFIND", a.Root(), null, false, true));
+        if (rows.Length >= 750) throw new IOException("同步目录条目过多，请使用单独的坚果云目录");
+        foreach (var row in rows)
+        {
+            var href = (string)row.Element(Dav + "href") ?? "";
+            string name = Uri.UnescapeDataString(href.Substring(href.LastIndexOf('/') + 1));
+            var match = Index.Match(name);
+            if (!match.Success) continue;
+            string tag = (string)row.Descendants(Dav + "getetag").FirstOrDefault();
+            Tuple<string, string> entry;
+            if (String.IsNullOrWhiteSpace(tag) || !Cache.TryGetValue(name, out entry) || entry.Item1 != tag)
+            {
+                var bytes = Request(a, "GET", a.Root() + name);
+                if (bytes.Length > IndexLimit) throw new IOException("云端清单过大，已停止同步");
+                entry = Tuple.Create(tag, Utf8.GetString(bytes));
+                Cache[name] = entry;
+            }
+            pages.Add(match.Groups[1].Value, entry.Item2);
+        }
+        // A truncated listing must not cause a replacement index with missing documents.
+        if (Cache.Keys.Any(name => !pages.ContainsKey(Index.Match(name).Groups[1].Value)))
+            throw new IOException("云端清单缺失，请检查同步目录");
+        return pages;
+    }
+    static string ObjectName(string hash, string ext)
+    {
+        if (!Regex.IsMatch(hash, @"\A[A-F0-9]{64}\z") || (ext != ".md" && !Disk.Image("a" + ext)))
+            throw new IOException("云端文件标识无效");
+        return Objects + hash + ext;
+    }
+    static void Safe(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("同步目录和文件不能经过链接或联接点");
+    }
+    static void Folder(string dir)
+    {
+        if (!Path.IsPathRooted(dir) || dir.StartsWith(@"\") || !String.Equals(Path.GetFullPath(dir), dir, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("请使用本机文档同步");
+        for (var f = new DirectoryInfo(dir); f != null; f = f.Parent) Safe(f.FullName);
+    }
+    static byte[] Bytes(string path)
+    {
+        Safe(path);
+        if (new FileInfo(path).Length > 32 * 1024 * 1024)
+            throw new IOException("单个同步文件请控制在 32 MB 以内");
+        return File.ReadAllBytes(path);
+    }
+    static string Picture(string path, string name)
+    {
+        if (!Regex.IsMatch(name, @"\Ajun-[a-f0-9]{32}\.[a-zA-Z0-9]+\z") || !Disk.Image(name))
+            throw new IOException("随文图片名无效");
+        var folder = Path.Combine(Path.GetDirectoryName(path), "img");
+        return Path.Combine(folder, name);
+    }
+    static object Inspect(Map m)
+    {
+        string path = m.S("path");
+        if (!Disk.Markdown(path)) throw new IOException("只能同步 Markdown 文档");
+        CheckName(Path.GetFileName(path));
+        if (String.IsNullOrEmpty(Path.GetFileNameWithoutExtension(path))) throw new IOException("请为文档设置文件名");
+        byte[] bytes;
+        try
+        {
+            Folder(Path.GetDirectoryName(path));
+            bytes = Bytes(path);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        var text = Disk.Decode(bytes).GetString(bytes);
+        var images = new List<object>();
+        foreach (var asset in m.List("assets").Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var name = Path.GetFileName(asset);
+            if (!text.Contains(name)) continue;
+            var img = Picture(path, name);
+            if (!String.Equals(asset, img, StringComparison.OrdinalIgnoreCase)) continue;
+            Safe(Path.GetDirectoryName(img));
+            images.Add(new { name, hash = Disk.Hash(Bytes(img)) });
+        }
+        return new { hash = Disk.Hash(bytes), images };
+    }
+    static void Upload(Account a, Map m)
+    {
+        var path = m.S("path");
+        if (!Disk.Markdown(path)) throw new IOException("请先保存文档");
+        var name = m.S("image");
+        if (name != "") path = Picture(path, name);
+        Folder(Path.GetDirectoryName(path));
+        var bytes = Bytes(path);
+        var hash = Disk.Hash(bytes);
+        if (hash != m.S("hash")) throw new IOException("本机文件已变化，将重新同步");
+        Request(a, "PUT", a.Root() + ObjectName(hash, name == "" ? ".md" : Path.GetExtension(name)), bytes);
+    }
+    static byte[] Download(Account a, string hash, string ext)
+    {
+        var bytes = Request(a, "GET", a.Root() + ObjectName(hash, ext));
+        if (Disk.Hash(bytes) != hash) throw new IOException("云端内容校验失败，已保留本机文件");
+        return bytes;
+    }
+    // A download can outlive a user edit. Keep the body off disk until the
+    // editor has checked again for composition, unsaved edits and moves.
+    static Action PendingWrite;
+    static string Ticket;
+    static object Pull(Account a, Map m)
+    {
+        string path = m.S("path"), expected = m.S("expected"), name = m.S("name"), hash = m.S("hash");
+        CheckName(name);
+        if (!Disk.Markdown(name)) throw new IOException("云端文档类型无效");
+        if (path == "")
+        {
+            var dir = UserDocuments.Folder(new[] { "坚果云", a.Space() }, true);
+            path = Path.Combine(dir, name);
+            var reserved = new HashSet<string>(m.List("reserved"), StringComparer.OrdinalIgnoreCase);
+            for (int i = 2; File.Exists(path) || Directory.Exists(path) || reserved.Contains(path); i++)
+                path = Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + " (" + i + ")" + Path.GetExtension(name));
+            expected = "";
+        }
+        else if (!Disk.Markdown(path) || expected.Length != 64)
+            throw new IOException("缺少本地文档版本");
+        var directory = Path.GetDirectoryName(path);
+        Folder(directory);
+        if (expected != "") Safe(path);
+        var bytes = Download(a, hash, ".md");
+        Disk.Decode(bytes).GetCharCount(bytes);
+        var assets = new List<object>();
+        foreach (var image in ((System.Collections.IEnumerable)m["images"]).Cast<Map>())
+        {
+            var img = Picture(path, image.S("name"));
+            var imgDir = Path.GetDirectoryName(img);
+            Directory.CreateDirectory(imgDir);
+            Safe(imgDir);
+            string imageHash = image.S("hash");
+            if (File.Exists(img))
+            {
+                if (Disk.Hash(Bytes(img)) != imageHash) throw new IOException("已保留本机同名图片，请核对后重试");
+            }
+            else
+            {
+                var data = Download(a, imageHash, Path.GetExtension(img));
+                Safe(imgDir);
+                Disk.WriteChecked(img, "", stream => stream.Write(data, 0, data.Length));
+            }
+            assets.Add(new { path = img, hash = imageHash });
+        }
+        Action write = () => {
+            Folder(directory);
+            if (expected != "") Safe(path);
+            Disk.WriteChecked(path, expected, stream => stream.Write(bytes, 0, bytes.Length));
+        };
+        if (expected == "")
+        {
+            write();
+            return new { path, assets };
+        }
+        PendingWrite = write;
+        Ticket = Guid.NewGuid().ToString("N");
+        return new { path, assets, ticket = Ticket };
+    }
+    public static object Execute(string op, Map m)
+    {
+        lock (Gate)
+        try
+        {
+            if (op != "cloudApply") { PendingWrite = null; Ticket = null; }
+            if (op == "cloudDisconnect") { File.Delete(FileName); Cache.Clear(); return null; }
+            if (op == "cloudTest" || op == "cloudConnect") return Connect(m, op == "cloudConnect");
+            if (!File.Exists(FileName))
+            {
+                if (op == "cloudStatus") return null;
+                throw new IOException("请先连接坚果云");
+            }
+            var a = Load();
+            if (op == "cloudStatus") return a.Status();
+            if (m.S("space") != a.Space()) throw new IOException("同步目录已变化");
+            switch (op)
+            {
+            case "cloudScan": return Scan(a);
+            case "cloudInspect": return Inspect(m);
+            case "cloudUpload": Upload(a, m); return null;
+            case "cloudPull": return Pull(a, m);
+            case "cloudApply":
+                if (PendingWrite == null || Ticket != m.S("ticket")) throw new IOException("下载已过期，请重试");
+                var write = PendingWrite;
+                PendingWrite = null;
+                Ticket = null;
+                if (m.S("commit") == "True") write();
+                return null;
+            case "cloudPublish":
+                var bytes = Utf8.GetBytes(m.S("json"));
+                if (bytes.Length > IndexLimit) throw new IOException("同步清单已满");
+                var name = "junmd-" + a.Writer() + ".json";
+                Request(a, "PUT", a.Root() + name, bytes);
+                Cache[name] = Tuple.Create("", m.S("json"));
+                return true;
+            default: throw new IOException("未知同步操作");
+            }
+        }
+        catch (HttpRequestException) { throw new IOException("无法连接坚果云，请检查网络后重试"); }
+        catch (OperationCanceledException) { throw new IOException("坚果云请求超时，请稍后重试"); }
+        catch (XmlException) { throw new IOException("坚果云目录格式有误，已停止同步"); }
+        catch (CryptographicException) { throw new IOException("本机授权已失效，请断开后重新连接"); }
+    }
+}
+}

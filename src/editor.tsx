@@ -35,7 +35,7 @@ import {
   fromRaw,
   importImage,
   light,
-  link,
+  fileLink,
   lookup,
   paste,
   textIndex,
@@ -2529,13 +2529,20 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const at = dropPoint(e).at
     const target = { from: at, to: at, invalid: false }
     const release = trackInsertion(d, target)
-    const paths = await dropped(e.dataTransfer).finally(release)
+    let paths: string[], str: string
+    try {
+      paths = await dropped(e.dataTransfer)
+      str = paths.some(markdown) ? '' : (await Promise.all(paths.map((x) => fileLink(x, d.id)))).join('\n\n')
+    } catch (e) {
+      return warn(e)
+    } finally {
+      release()
+    }
     if (paths.some(markdown)) return files(paths, p)
     if (!paths.length || d.missing) return
     if (d.id !== p.doc || docs[d.id] !== d || target.invalid || !actions[p.id])
       return toast('目标已变化，请重新拖入')
     if (!isEdit) mode(p, 'edit')
-    const str = paths.map((x) => link(x, p.doc)).join('\n\n')
     const pos = target.from
     const pictures = listPictures(d.text, blocks, pos, pos, str)
     write(pos, pos, pictures ?? (pos && d.text[pos - 1] !== '\n' ? '\n\n' : '') + str + '\n\n')

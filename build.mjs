@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
 import { suggestions } from './src/codeLanguage.ts'
 const run = (exe, args) => execFileSync(exe, args, { stdio: 'inherit', windowsHide: true })
-const out = '.build/app',
+const cloudTest = process.argv.includes('--cloud-test')
+const out = cloudTest ? '.build/cloud-app' : '.build/app',
   sdk = '.build/wv',
   lib = sdk + '/lib/net462'
 for (const dir of ['.build', out + '/ui']) fs.mkdirSync(dir, { recursive: true })
@@ -60,6 +61,8 @@ run(process.env.WINDIR + '/Microsoft.NET/Framework64/v4.0.30319/csc.exe', [
   '/resource:desktop/UpdateKey.xml,UpdateKey',
   '/out:' + out + '/JunMD.exe',
   '.build\\Version.cs',
+  ...(cloudTest ? ['/define:CLOUD_TEST'] : []),
+  '/r:System.Security.dll',
   '/r:System.Web.Extensions.dll',
   '/r:System.Net.Http.dll',
   '/r:System.Xaml.dll',

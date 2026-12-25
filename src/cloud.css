@@ -1,0 +1,114 @@
+.welcome .welcomeCloud {
+  color: var(--accent);
+  border: 0;
+  font-size: 14px;
+  padding: 7px 12px;
+}
+.cloudPanel {
+  display: grid;
+  gap: 15px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.cloudPanel p,
+.cloudPanel footer {
+  margin: 0;
+}
+.cloudPanel small {
+  display: block;
+  color: var(--soft);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.cloudPanel small.error,
+.btn.cloudIssue {
+  color: var(--red);
+}
+.cloudHead,
+.cloudState,
+.cloudRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cloudHead > svg {
+  color: var(--accent);
+  background: var(--tint);
+  padding: 9px;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+}
+.cloudHead strong {
+  font-size: 16px;
+}
+.cloudPanel button {
+  flex: none;
+  gap: 6px;
+}
+.cloudHead button,
+.cloudRow button,
+.cloudState .cloudPause {
+  margin-left: auto;
+}
+.cloudHead button {
+  color: var(--accent);
+}
+.cloudState .cloudPause {
+  color: var(--accent);
+}
+.treeRow .cloudMark {
+  display: flex;
+  color: var(--accent);
+}
+.cloudMark svg {
+  width: 14px;
+  height: 14px;
+}
+.cloudPanel fieldset {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.cloudPanel label {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  align-items: center;
+}
+.cloudPanel .cloudHint,
+.cloudRow {
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
+}
+.cloudState {
+  padding: 14px;
+  background: var(--panel);
+  border-radius: 10px;
+}
+.cloudRow button {
+  color: var(--accent);
+  background: var(--tint);
+}
+.cloudPanel summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+@media (max-width: 520px) {
+  .settingsTabs {
+    gap: 0;
+  }
+  .settingsTabs button {
+    padding-inline: 6px;
+  }
+  .settingsTabs svg {
+    display: none;
+  }
+  .cloudHead,
+  .cloudState,
+  .cloudRow {
+    flex-wrap: wrap;
+  }
+}

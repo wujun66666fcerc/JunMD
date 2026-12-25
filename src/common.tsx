@@ -1,4 +1,5 @@
 import {
+  Cloud,
   ChevronDown,
   ChevronRight,
   FilePlus2,
@@ -11,7 +12,8 @@ import {
 import React, { useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Pane, panes } from './model'
-import { messages } from './bridge'
+import { messages, practicing } from './bridge'
+import { cloud, showCloud } from './cloud'
 import { active, browse, capture, change, create, emit, s, ui, warn } from './store'
 export function Btn({
   label,
@@ -64,6 +66,12 @@ export function Welcome({ p }: { p: Pane }) {
         </button>
       </div>
       <span>或将 Markdown 文件拖到这里</span>
+      {!practicing && !s.started && (
+        <button className="welcomeCloud" onClick={showCloud}>
+          <Cloud />
+          {cloud.user ? '云端同步' : '连接坚果云'}
+        </button>
+      )}
     </div>
   )
 }

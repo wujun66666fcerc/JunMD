@@ -28,7 +28,7 @@ static class UserDocuments
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("用户文档目录不能经过链接或联接点");
     }
-    static string Folder(string[] parts, bool create)
+    internal static string Folder(string[] parts, bool create)
     {
         if (parts.Length == 0) throw new IOException("缺少目标数据库");
         foreach (var name in parts) CheckName(name);

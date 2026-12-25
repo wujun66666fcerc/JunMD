@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify'
 import Turndown from 'turndown'
+import { isSynced } from './cloud'
 import { choose, copyText, host } from './bridge'
 import { parse } from './markdown'
 import { Asset, base, decode, image, key, markdown, Pane, relative, resolve, web, panes } from './model'
@@ -109,9 +110,17 @@ export function link(path: string, id: string) {
     '>)'
   )
 }
+export async function fileLink(path: string, id: string) {
+  if (isSynced(meta(id)) && image(path) && !web(path)) {
+    const local = await importImage(path, id)
+    return '![' + base(path).replace(/[\[\]]/g, '') + '](<' + local + '>)'
+  }
+  return link(path, id)
+}
 export async function importImage(src: string, id: string, reuse = false) {
   await waitForPath(id)
   const m = meta(id)
+  if (isSynced(m)) reuse = false
   const known = new Set(m.assets.map((a) => a.path))
   if (reuse && m.path) {
     const view = panes(s.layout).find((p) => p.doc === id)
@@ -178,7 +187,7 @@ export async function paste(
             ? '![图片](<' + (await importImage(path, id, true)) + '>)'
             : web(path)
               ? '![图片](<' + path + '>)'
-              : link(path, id),
+              : fileLink(path, id),
         ),
       )
     ).join('\n\n')
@@ -210,7 +219,11 @@ export async function paste(
     let i = 0
     for (const pic of pics) {
       const direct = paths.length === pics.length && image(paths[i]) ? paths[i] : ''
-      let src = direct ? source(direct, id) : pic.getAttribute('src') || ''
+      let src = direct
+        ? isSynced(meta(id))
+          ? await importImage(direct, id)
+          : source(direct, id)
+        : pic.getAttribute('src') || ''
       if (!direct && /^(file:\/\/\/|[a-z]:[\\/])/i.test(src)) {
         const local = resolve(src, folder(id))
         src = image(local) && (await host('exists', { path: local })) ? source(local, id) : ''

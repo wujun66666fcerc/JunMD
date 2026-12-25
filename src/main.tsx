@@ -5,6 +5,11 @@ import {
   CaseSensitive,
   Code2,
   ClipboardPaste,
+  CloudCheck,
+  Cloud,
+  CloudAlert,
+  CloudUpload,
+  RefreshCw,
   Columns2,
   Maximize,
   Settings as SettingsIcon,
@@ -58,6 +63,7 @@ import './writing.css'
 import './tags.css'
 import { TagDialog } from './tags'
 import { hint, resolveKey, type Action } from './shortcuts'
+import { cloud, cloudLabel, showCloud, startCloud, isSynced } from './cloud'
 import { SettingsCenter } from './settingsCenter'
 import { WhatsNew } from './whatsNew'
 import { TourWindow } from './tourWindow'
@@ -145,6 +151,7 @@ function toolbarMenu(e: React.MouseEvent<HTMLButtonElement>) {
 function openSettings() {
   if (practicing) return
   hide()
+  cloud.open = false
   ui.settings = true
   emit()
 }
@@ -279,6 +286,30 @@ function Toolbar() {
       >
         <Maximize />
       </Btn>
+      {cloud.user && (
+        <Btn
+          label="云端同步"
+          data-tip={(isSynced(m) ? '当前文档已加入 · ' : m ? '当前文档未加入 · ' : '') + cloudLabel()}
+          onClick={() => {
+            hide()
+            showCloud()
+          }}
+          aria-haspopup="dialog"
+          cls={cloud.error || cloud.conflicts.length || cloud.missing.length ? 'cloudIssue' : ''}
+        >
+          {cloud.busy ? (
+            <RefreshCw />
+          ) : cloud.error || cloud.conflicts.length || cloud.missing.length ? (
+            <CloudAlert />
+          ) : s.cloudPaused || (m && !isSynced(m)) ? (
+            <Cloud />
+          ) : cloud.pending || !cloud.last || (m && docs[m.id] && docs[m.id].text !== docs[m.id].clean) ? (
+            <CloudUpload />
+          ) : (
+            <CloudCheck />
+          )}
+        </Btn>
+      )}
       <Btn
         aria-haspopup="dialog"
         label="设置中心"
@@ -551,7 +582,9 @@ document.addEventListener('drop', (e) => {
 window.addEventListener('unhandledrejection', (e) => warn(e.reason))
 installHints()
 createRoot(document.getElementById('app')!).render(<App />)
-const start = practicing ? import('./practice').then(({ startPractice }) => startPractice()) : boot()
+const start = practicing
+  ? import('./practice').then(({ startPractice }) => startPractice())
+  : boot().then(startCloud)
 start.catch((e) => {
   document.getElementById('app')!.textContent = '工作区读取失败 · ' + e.message
 })

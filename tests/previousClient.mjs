@@ -24,6 +24,7 @@ export function previousClient(dir, source, key) {
       '/out:' + exe,
       '/r:System.Web.Extensions.dll',
       '/r:System.Net.Http.dll',
+      '/r:System.Security.dll',
       '/r:System.Xaml.dll',
       ...['UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'PresentationCore'].map(
         (n) => '/r:' + path.join(fw, 'WPF', n + '.dll'),

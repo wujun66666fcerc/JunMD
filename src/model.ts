@@ -23,6 +23,7 @@ export type Meta = {
   name: string
   removedFromLibrary?: true
   userFile?: true
+  cloud?: import('./cloudVersions').Binding
   tags: string[]
   notes: Mark[]
   assets: Asset[]

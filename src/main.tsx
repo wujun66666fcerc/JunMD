@@ -63,7 +63,7 @@ import './writing.css'
 import './tags.css'
 import { TagDialog } from './tags'
 import { hint, resolveKey, type Action } from './shortcuts'
-import { cloud, cloudLabel, showCloud, startCloud, isSynced } from './cloud'
+import { cloud, cloudLabel, showCloud, startCloud, isSynced, quickSync } from './cloud'
 import { SettingsCenter } from './settingsCenter'
 import { WhatsNew } from './whatsNew'
 import { TourWindow } from './tourWindow'
@@ -286,6 +286,17 @@ function Toolbar() {
       >
         <Maximize />
       </Btn>
+      {cloud.user && (
+        <Btn
+          cls="cloudRefresh"
+          label="立即同步坚果云"
+          disabled={cloud.busy}
+          onClick={quickSync}
+          data-tip={cloud.busy ? cloudLabel() : '立即同步坚果云'}
+        >
+          <RefreshCw />
+        </Btn>
+      )}
       {cloud.user && (
         <Btn
           label="云端同步"

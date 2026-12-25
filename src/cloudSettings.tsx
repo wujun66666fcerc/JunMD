@@ -1,15 +1,58 @@
 import { useState } from 'react'
 import { Cloud, ExternalLink, RefreshCw } from 'lucide-react'
+import { options as cloudOptions, toggleOption, resumeNow } from './cloudSession'
+import { totals } from './cloudTraffic'
 import { host } from './bridge'
-import { cloud, cloudLabel, configure, isSynced, sync, addCloud, toggleCloudPause } from './cloud'
-import { active, ask, meta, s, warn, emit } from './store'
+import { cloud, cloudLabel, configure, isSynced, sync, addCloud, toggleCloudPause, traffic } from './cloud'
+import { active, ask, meta, s, warn, emit, change } from './store'
 import './cloud.css'
 
+function bytes(n: number) {
+  if (n < 1000) return n + ' B'
+  return n < 1000000 ? (n / 1000).toFixed(1) + ' KB' : (n / 1000000).toFixed(2) + ' MB'
+}
 export function CloudSettings() {
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
   const [folder, setFolder] = useState('JunMD')
   const { user, busy, error, notice, conflicts, trash } = cloud
+  const [prefs, setPrefs] = useState({ notes: true, reading: true, style: false })
+  const selected = user ? cloudOptions() : prefs
+  const resume =
+    cloud.resume && Object.values(s.records).find((m) => isSynced(m) && m.cloud!.id === cloud.resume!.id)
+  const choices = (
+    <div className="cloudChoices">
+      {(
+        [
+          ['notes', '同步笔记和标签'],
+          ['reading', '跨设备续读'],
+          ['style', '同步阅读偏好'],
+        ] as const
+      ).map(([key, name]) => (
+        <label key={key}>
+          <input
+            type="checkbox"
+            checked={!!selected?.[key]}
+            disabled={busy || (key === 'style' && !selected?.reading)}
+            onChange={() =>
+              user
+                ? toggleOption(key)
+                : setPrefs({
+                    ...prefs,
+                    [key]: !prefs[key],
+                    ...(key === 'reading' && prefs.reading ? { style: false } : {}),
+                  })
+            }
+          />
+          {name}
+        </label>
+      ))}
+      <small>
+        仅限已加入的文档。笔记含心得、标记和摘录。续读会记录上次阅读位置，可一并带入主题、字号、行距和正文宽度。
+      </small>
+    </div>
+  )
+  const usage = user ? totals(traffic()) : null
   const current = meta(active().doc)
   const count = Object.values(s.records).filter(isSynced).length
   const invalid = busy || !account.trim() || !password.trim() || !folder.trim()
@@ -66,6 +109,44 @@ export function CloudSettings() {
               <RefreshCw />
               立即同步
             </button>
+          </div>
+          {resume && (
+            <div className="cloudRow">
+              <strong>{resume.name}</strong>
+              <button disabled={busy} onClick={() => void resumeNow().catch(warn)}>
+                继续阅读
+              </button>
+            </div>
+          )}
+          {choices}
+          <div className="cloudSaving">
+            <label>
+              <input
+                type="checkbox"
+                checked={!traffic().unlimited}
+                disabled={busy}
+                onChange={() => {
+                  traffic().unlimited = !traffic().unlimited
+                  change()
+                }}
+              />
+              免费版流量保护
+            </label>
+            {usage && (
+              <small>
+                近 31 天本机估算 · 上传 {bytes(usage.up)} / 400 MB · 下载 {bytes(usage.down)} / 1,200 MB
+              </small>
+            )}
+            <small>达到保护线后仅手动同步。用量不含其他设备或应用，以坚果云为准。</small>
+            <small>
+              启动时同步一次，连续修改合并上传，空闲时每 30 分钟检查一次。换电脑前可点工具栏的刷新按钮。
+            </small>
+            {cloud.usage && (
+              <small>
+                本次上传 {bytes(cloud.usage.up)} · 下载 {bytes(cloud.usage.down)} · {cloud.usage.requests}{' '}
+                次请求（估算）
+              </small>
+            )}
           </div>
           {cloud.missing.map((m) => (
             <div className="cloudRow" key={m.id}>
@@ -165,6 +246,7 @@ export function CloudSettings() {
               />
             </label>
           </fieldset>
+          {choices}
           <small>
             在坚果云「账户信息 → 安全选项」中为 JunMD 生成应用密码。请使用专用的一级目录，首次连接时自动创建。
           </small>
@@ -174,7 +256,7 @@ export function CloudSettings() {
         </>
       )}
       <small className="cloudHint">
-        同步 Markdown 原文和 JunMD 保存的随文图片。外部图片、分类和私人笔记留在本机。云端文件未做端到端加密。
+        同步 Markdown 和 JunMD 随文图片。外部图片和分类留在本机。云端未做端到端加密。
       </small>
       {!user && (
         <footer>
@@ -186,7 +268,7 @@ export function CloudSettings() {
             className="primary"
             disabled={invalid}
             onClick={() => {
-              void configure('cloudConnect', options)
+              void configure('cloudConnect', options, prefs)
               setPassword('')
             }}
           >

@@ -1,3 +1,4 @@
+import { rememberReading } from './cloudSession'
 import { LanguagePicker } from './languagePicker'
 import { InternalLink, findHeading } from './internalLinks'
 import { formulaRange, liveScope, sourceScope } from './selectionScope'
@@ -2743,7 +2744,9 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
                   view.scrollTop + view.clientHeight >= view.scrollHeight - 1
                 )
                   restore()
+                const before = p.spot
                 capture()
+                if (before !== p.spot) rememberReading(p)
                 couple(view)
               }}
               onDragStart={(e) => {

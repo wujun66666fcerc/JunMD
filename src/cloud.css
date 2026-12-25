@@ -65,6 +65,50 @@
   width: 14px;
   height: 14px;
 }
+.cloudChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.cloudPanel .cloudSaving label,
+.cloudPanel .cloudChoices label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cloudPanel .cloudSaving input[type='checkbox'],
+.cloudPanel .cloudChoices input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.cloudSaving,
+.cloudChoices {
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
+}
+.cloudChoices small {
+  width: 100%;
+}
+.cloudSaving strong {
+  font-size: 14px;
+}
+.cloudRefresh:disabled svg {
+  animation: cloudSpin 1.2s linear infinite;
+}
+@keyframes cloudSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cloudRefresh:disabled svg {
+    animation: none;
+  }
+}
 .cloudPanel fieldset {
   min-width: 0;
   display: grid;

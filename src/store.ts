@@ -1,5 +1,6 @@
 import { choose, host, messages } from './bridge'
-import { cloudChanged } from './cloud'
+import { cloud, cloudChanged, sync } from './cloud'
+import { rememberReading, studyChanged } from './cloudSession'
 import type { ListExit } from './writing'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -66,6 +67,8 @@ type Session = {
   remindAt?: number
   autoCheck?: boolean
   cloudPaused?: boolean
+  cloudTraffic?: Record<string, import('./cloudTraffic').Traffic>
+  cloudOptions?: Record<string, import('./cloudReading').Options>
   records: Record<string, Meta>
   tree: Entry[]
   layout: Layout
@@ -258,6 +261,11 @@ export const dirty = (d: Doc) => !!d && (d.text !== d.clean || (!meta(d.id).path
 export async function persist() {
   if (!ui.loaded) return
   clearTimeout(writeTimer)
+  try {
+    studyChanged()
+  } catch (e) {
+    cloud.error = (e as Error).message
+  }
   const unsaved = { ...pending }
   for (const d of Object.values(docs))
     // Undo can return to clean while an older snapshot is about to replace it on disk.
@@ -279,6 +287,7 @@ export function select(p: Pane) {
     actions[s.active]?.capture()
     actions[s.active]?.finish()
     s.active = p.id
+    rememberReading(p)
     ui.selected = []
     followLibrary(p.doc)
     change()
@@ -763,6 +772,7 @@ async function commit(id: string, as: boolean) {
   m.name = base(path)
   d.hash = next
   cloudChanged(m)
+  if (active().doc === m.id) rememberReading(active())
   stamps.delete(d)
   d.clean = snap
   d.error = ''
@@ -943,6 +953,7 @@ export async function open(id: string, p = active(), jump?: Jump, restore?: View
     if (focus) followLibrary(id)
     change()
   }
+  if (focus && p === active()) rememberReading(p)
   if (jump || restore)
     requestAnimationFrame(() => {
       if (current() && p.doc === id) actions[p.id]?.jump(jump || {})
@@ -1375,8 +1386,9 @@ export async function installUpdate() {
     emit()
   }
 }
+let flushingCloud = false
 async function shutdown() {
-  if (closing || ui.updating) return
+  if (closing || flushingCloud || ui.updating) return
   if (creating) return toast('正在新建文档，请稍后再关闭')
   if (pendingInsertions.size) return toast('正在插入内容或保存图片，请稍后再关闭')
   closing = true
@@ -1388,6 +1400,26 @@ async function shutdown() {
     const revision = changes
     await persist()
     if (pendingInsertions.size || changes !== revision) return toast('内容已变化，请完成编辑后再关闭')
+    // A short handoff for recent changes. Never hold the window open on a
+    // slow network. The workspace already contains the local edits and point.
+    if (cloud.user && cloud.pending && !cloud.error && !cloud.busy && !s.cloudPaused) {
+      flushingCloud = true
+      closing = false
+      try {
+        await Promise.race([
+          sync(undefined, { automatic: true, exiting: true }),
+          new Promise((r) => setTimeout(r, 1800)),
+        ])
+      } finally {
+        closing = true
+        flushingCloud = false
+      }
+      if (pendingInsertions.size || Object.values(docs).some((d) => dirty(d) || d.busy))
+        return toast('内容已变化，请完成编辑后再关闭')
+      const final = changes
+      await persist()
+      if (changes !== final) return toast('内容已变化，请完成编辑后再关闭')
+    }
     await host('exit')
   } finally {
     closing = false
@@ -1490,4 +1522,5 @@ export async function boot() {
     refreshVisible(true)
     if (!s.feed && !s.localUpdates && Date.now() - lastCheck >= 60000) auto()
   })
+  return !b.args.length && !b.damaged && !b.restarted && !ui.recovery.length
 }

@@ -1,4 +1,5 @@
 import { launch, root } from './driver.mjs'
+import { cloudReading } from './cloudReading.mjs'
 import { cloudEdges } from './cloudEdges.mjs'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -83,7 +84,7 @@ const server = createServer(async (req, res) => {
       '</d:href><d:propstat><d:prop><d:resourcetype>' +
       (data ? '' : '<d:collection/>') +
       '</d:resourcetype><d:getetag>' +
-      (data ? digest(data) : '0') +
+      (data ? '"' + digest(data) + '"' : '0') +
       '</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
     if (pausePair && req.headers.depth === '1') {
       if (unblock) {
@@ -114,6 +115,7 @@ const server = createServer(async (req, res) => {
     if (!dirs.has(url.slice(0, url.lastIndexOf('/') + 1))) return reply(409)
     if (failPublish && url.endsWith('.json')) return reply(503)
     files.set(url, body)
+    res.setHeader('ETag', '"' + digest(body) + '"')
     return reply(201)
   }
   if (op === 'GET' && url.endsWith('.md') && onBody) {
@@ -185,6 +187,9 @@ const fill = async (p, secret = password) => {
   await p.getByLabel('坚果云账号', { exact: true }).fill(account)
   await p.getByLabel('应用密码', { exact: true }).fill(secret)
   await p.getByLabel('云端目录', { exact: true }).fill(folder)
+  // Explicitly exercise the document-only privacy setting on these profiles.
+  await p.getByLabel('同步笔记和标签', { exact: true }).uncheck({ timeout: 3000 })
+  await p.getByLabel('跨设备续读', { exact: true }).uncheck({ timeout: 3000 })
 }
 const confirm = (p, name) =>
   p
@@ -260,6 +265,17 @@ try {
   await q.locator('.treeRow.leaf').filter({ hasText: '测试稿.md' }).click()
   await button(q, '源码').click()
   const writer = q.locator('textarea.writer')
+  // Advance the app's one-minute debounce without slowing the whole suite.
+  await q.evaluate(() => {
+    const original = window.setTimeout
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms === 60000) {
+        window.cloudDelay = ms
+        return original(fn, 1100, ...args)
+      }
+      return original(fn, ms, ...args)
+    }
+  })
   await writer.focus()
   await q.keyboard.press('Control+Home')
   await q.keyboard.insertText('来自乙')
@@ -271,7 +287,8 @@ try {
   while (!files.has(base + 'objects/' + digest(updated) + '.md') && Date.now() - autoStart < 15000)
     await delay(100)
   assert(files.has(base + 'objects/' + digest(updated) + '.md'), 'auto-upload after save')
-  console.log('automatic upload after local save ms', Date.now() - autoStart)
+  assert.equal(await q.evaluate(() => window.cloudDelay), 60000)
+  console.log('PASS automatic upload after one-minute debounce (accelerated)')
   await open(q)
   await wait(q)
   corrupt = true
@@ -401,6 +418,7 @@ try {
   await confirm(q, '断开连接')
   await button(q, '测试连接').waitFor()
   assert(!fs.existsSync(path.join(dir, 'b', 'test-nutstore.bin')))
+  await cloudReading({ dir, start, files, base, button, fill, wait, open, close, hits, read, state })
   await cloudEdges({
     dir,
     start,

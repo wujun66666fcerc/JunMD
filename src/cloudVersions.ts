@@ -1,10 +1,10 @@
 // One index per writer. Concurrent PUTs by two computers never target the
 // same mutable file. The object names depend only on their exact bytes.
-type Clock = Record<string, number>
+export type Clock = Record<string, number>
 export type Photo = { name: string; hash: string }
 export type Content = { hash: string; images: Photo[] }
 export type Revision = Content & { id: string; name: string; clock: Clock; deleted?: true }
-export type Binding = { space: string; id: string; base?: Revision }
+export type Binding = { space: string; id: string; base?: Revision; study?: import('./cloudReading').Cell[] }
 export type Index = Record<string, Revision>
 
 const token = /^[0-9a-f]{32}$/
@@ -62,13 +62,13 @@ export function parseIndex(writer: string, json: string): Index {
 export const covers = (newer: Clock, older: Clock) =>
   Object.entries(older).every(([k, n]) => (newer[k] || 0) >= n)
 
-export function joined(rows: Revision[]) {
+export function joined(rows: { clock: Clock }[]) {
   const clock: Clock = {}
   for (const r of rows) for (const [k, n] of Object.entries(r.clock)) clock[k] = Math.max(clock[k] || 0, n)
   return clock
 }
 
-export function advance(writer: string, rows: Revision[], base?: Revision) {
+export function advance(writer: string, rows: { clock: Clock }[], base?: Revision) {
   const clock = joined(base ? [...rows, base] : rows)
   clock[writer] = (clock[writer] || 0) + 1
   return clock

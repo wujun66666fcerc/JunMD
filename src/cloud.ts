@@ -1,5 +1,15 @@
 import { host } from './bridge'
-import { base, uid, type Asset, type Meta } from './model'
+import { limits, recordUsage, type Usage } from './cloudTraffic'
+import {
+  options,
+  setOptions,
+  markActiveReading,
+  reconcileNotes,
+  reconcileReading,
+  studyChanged,
+} from './cloudSession'
+import type { Options, Point } from './cloudReading'
+import { base, panes, uid, type Asset, type Meta } from './model'
 import {
   advance,
   decide,
@@ -12,6 +22,7 @@ import {
   type Revision,
 } from './cloudVersions'
 import {
+  actions,
   ask,
   change,
   cloudBlocked,
@@ -30,7 +41,7 @@ import {
   warn,
 } from './store'
 
-type Account = { account: string; space: string; writer: string; folder: string }
+type Account = { quota: string; account: string; space: string; writer: string; folder: string }
 type Conflict = { id: string; name: string; versions: string }
 type Choice = { action: 'merge' | 'trash' | 'restore' | 'recover'; id: string; versions?: string }
 const newId = () => uid().replaceAll('-', '')
@@ -42,11 +53,17 @@ export const cloud = {
   pending: false,
   error: '',
   last: 0,
+  resume: null as Point | null,
+  usage: null as Usage | null,
   notice: '',
   conflicts: [] as Conflict[],
   trash: [] as Revision[],
   missing: [] as Revision[],
   open: false,
+}
+export function traffic() {
+  const entries = (s.cloudTraffic ??= {})
+  return (entries[cloud.user!.quota] ??= { days: [], recent: [] })
 }
 const members = () => Object.values(s.records).filter(isSynced)
 export function isSynced(m?: Meta) {
@@ -55,11 +72,13 @@ export function isSynced(m?: Meta) {
 
 let timer = 0,
   lastAttempt = 0,
+  lastWrite = 0,
   failures = 0
 function autoSync() {
   if (s.cloudPaused || !cloud.user) return
+  if (/流量保护|坚果云 (401|403|429|507)/.test(cloud.error) && Date.now() - lastAttempt < idleInterval) return
   if (failures && Date.now() - lastAttempt < Math.min(900000, 30000 * 2 ** failures)) return
-  void sync()
+  void sync(undefined, { automatic: true })
 }
 export function toggleCloudPause() {
   s.cloudPaused = !s.cloudPaused
@@ -72,9 +91,16 @@ export function toggleCloudPause() {
 }
 export function cloudChanged(m: Meta) {
   if (!isSynced(m)) return
-  cloud.pending = true
+  if (!cloud.pending) {
+    cloud.pending = true
+    emit()
+  }
+  queueChanges()
+}
+export const idleInterval = 30 * 60 * 1000
+function queueChanges() {
   clearTimeout(timer)
-  timer = window.setTimeout(autoSync, 10000)
+  if (!s.cloudPaused) timer = window.setTimeout(autoSync, Math.max(60000, lastWrite + 300000 - Date.now()))
 }
 export function cloudLabel() {
   if (cloud.stopping) return '正在完成当前文档…'
@@ -87,31 +113,55 @@ export function cloudLabel() {
     return '本机有改动待同步'
   return cloud.last ? '已同步 · ' + new Date(cloud.last).toLocaleString() : '等待同步'
 }
+export async function quickSync() {
+  if (cloud.busy) return
+  await sync()
+  toast(cloud.error || (cloud.resume ? '发现另一台设备的阅读位置，可在云端同步里继续阅读' : cloudLabel()))
+}
 export function showCloud() {
   cloud.open = true
   ui.settings = true
   emit()
 }
-export async function startCloud() {
+function startupGuard() {
+  const controller = new AbortController()
+  for (const name of ['pointerdown', 'wheel', 'keydown', 'touchstart', 'drop'])
+    window.addEventListener(name, () => controller.abort(), {
+      capture: true,
+      passive: true,
+      signal: controller.signal,
+    })
+  return { safe: () => !controller.signal.aborted, end: () => controller.abort() }
+}
+export async function startCloud(allowResume: boolean) {
+  const guard = startupGuard()
   try {
     cloud.user = await host('cloudStatus')
     if (cloud.user) emit()
-    if (cloud.user) window.setTimeout(autoSync, 1300)
+    if (cloud.user && !s.cloudPaused) {
+      await sync(undefined, { safe: allowResume ? guard.safe : undefined, automatic: true })
+    }
   } catch (e) {
     cloud.error = (e as Error).message
     emit()
   }
+  guard.end()
   window.addEventListener('online', () => {
-    if (!s.cloudPaused && !/坚果云 (403|429|507)/.test(cloud.error)) void sync()
-  })
-  window.addEventListener('focus', () => {
-    if (Date.now() - lastAttempt > 60000) autoSync()
+    if (
+      (cloud.pending || failures || Date.now() - lastAttempt >= idleInterval) &&
+      !/坚果云 (403|429|507)/.test(cloud.error)
+    )
+      autoSync()
   })
   window.setInterval(() => {
-    if (Date.now() - lastAttempt >= (failures ? 0 : 110000)) autoSync()
-  }, 30000)
+    if (Date.now() - lastAttempt >= (failures ? 0 : idleInterval)) autoSync()
+  }, 60000)
 }
-export async function configure(op: 'cloudConnect' | 'cloudDisconnect' | 'cloudTest', args: object = {}) {
+export async function configure(
+  op: 'cloudConnect' | 'cloudDisconnect' | 'cloudTest',
+  args: object = {},
+  prefs?: Options,
+) {
   if (cloud.busy) return
   cloud.busy = true
   cloud.error = cloud.notice = ''
@@ -127,7 +177,18 @@ export async function configure(op: 'cloudConnect' | 'cloudDisconnect' | 'cloudT
       delete s.cloudPaused
       change()
     }
-    Object.assign(cloud, { user, conflicts: [], trash: [], missing: [], last: 0, pending: false })
+    Object.assign(cloud, {
+      user,
+      conflicts: [],
+      trash: [],
+      missing: [],
+      last: 0,
+      pending: false,
+      resume: null,
+      usage: null,
+    })
+    if (user && prefs) setOptions({ ...options(), ...prefs })
+    lastWrite = 0
     failures = 0
   } catch (e) {
     cloud.error = (e as Error).message
@@ -135,7 +196,14 @@ export async function configure(op: 'cloudConnect' | 'cloudDisconnect' | 'cloudT
     cloud.busy = false
     emit()
   }
-  if (cloud.user && !cloud.error) await sync()
+  if (cloud.user && !cloud.error) {
+    const guard = startupGuard()
+    try {
+      await sync(undefined, { safe: guard.safe })
+    } finally {
+      guard.end()
+    }
+  }
 }
 
 export async function addCloud(...ids: string[]) {
@@ -156,7 +224,10 @@ export async function addCloud(...ids: string[]) {
         user.account +
         ' / ' +
         user.folder +
-        '。其他电脑的修改也会写回本机原件。私人笔记和外部图片不会上传。',
+        '。其他电脑的修改也会写回本机原件。' +
+        (options()?.notes ? '笔记、标记和标签也会上传。' : '笔记和标签仅保存在本机。') +
+        (options()?.reading ? '阅读位置会同步。' : '') +
+        '外部图片不会上传。',
       undefined,
       ['加入同步', '取消'],
     ))
@@ -178,6 +249,7 @@ export async function addCloud(...ids: string[]) {
     return warn(e)
   }
   cloudChanged(selected[0].m)
+  markActiveReading()
   if (!s.cloudPaused) await sync()
   toast(cloudLabel())
 }
@@ -202,7 +274,7 @@ export async function trashCloud(id: string) {
 }
 
 function bind(m: Meta, space: string, row: Revision) {
-  m.cloud = { space, id: row.id, base: row }
+  m.cloud = { space, id: row.id, base: row, study: m.cloud?.study }
   change()
 }
 async function pull(
@@ -256,11 +328,23 @@ async function pull(
   await persist()
 }
 
-async function reconcile({ space, writer }: Account, choice?: Choice) {
+type Run = { safe?: () => boolean; automatic?: boolean; exiting?: boolean }
+async function reconcile(
+  { space, writer }: Account,
+  choice: Choice | undefined,
+  { safe, automatic = false, exiting }: Run,
+) {
   const pages: Record<string, Index> = {}
-  const raw = await host<Record<string, string>>('cloudScan', { space })
+  const prefs = options()
+  const raw = await host<Record<string, string>>('cloudScan', {
+    space,
+    notes: !!prefs?.notes,
+    reading: !!prefs?.reading,
+    ...limits(traffic(), automatic),
+  })
   const uploaded = new Set<string>()
   for (const [k, json] of Object.entries(raw)) {
+    if (k.startsWith('notes-') || k.startsWith('read-')) continue
     pages[k] = parseIndex(k, json)
     for (const r of Object.values(pages[k])) {
       uploaded.add(r.hash + '.md')
@@ -382,6 +466,7 @@ async function reconcile({ space, writer }: Account, choice?: Choice) {
         staged.set(id, { ...remote!, deleted: true, clock: advance(writer, rows) })
         continue
       } else if (action === 'pull') {
+        if (exiting) continue
         await pull(space, remote!, m, data?.hash)
         continue
       } else if (action === 'same') {
@@ -401,7 +486,7 @@ async function reconcile({ space, writer }: Account, choice?: Choice) {
       staged.set(id, next)
     } catch (e) {
       const message = (e as Error).message
-      if (/坚果云 (401|403|429|507)|无法连接坚果云|请求超时/.test(message)) throw e
+      if (/流量保护|坚果云 (401|403|429|507)|无法连接坚果云|请求超时/.test(message)) throw e
       errors.push((m?.name || remote?.name || '文档') + ' · ' + message)
     }
   }
@@ -412,11 +497,13 @@ async function reconcile({ space, writer }: Account, choice?: Choice) {
   cloud.trash = [...heads(pages).values()].flatMap((rows) =>
     rows.every((r) => r.deleted && same(r, rows[0])) ? [rows[0]] : [],
   )
+  if (!cloud.stopping && prefs?.notes) await reconcileNotes(raw, members(), exiting)
+  if (!cloud.stopping && prefs?.reading) await reconcileReading(raw, safe)
   if (deferred) cloud.pending = true
   if (errors.length) throw Error(errors[0] + (errors.length > 1 ? ' 等 ' + errors.length + ' 项' : ''))
 }
 
-export async function sync(choice?: Choice) {
+export async function sync(choice?: Choice, run: Run = {}) {
   if (!cloud.user || cloud.busy || ui.updating || ui.recovery.length) return
   clearTimeout(timer)
   lastAttempt = Date.now()
@@ -426,7 +513,16 @@ export async function sync(choice?: Choice) {
   cloud.error = cloud.notice = ''
   emit()
   try {
-    await reconcile(cloud.user, choice)
+    if (!run.automatic && !choice && !run.safe) {
+      for (const m of members()) {
+        if (!dirty(docs[m.id]) || panes(s.layout).some((p) => p.doc === m.id && actions[p.id]?.composing()))
+          continue
+        await save(m.id)
+      }
+      clearTimeout(timer)
+      cloud.pending = false
+    }
+    await reconcile(cloud.user, choice, run)
     if (!cloud.stopping) cloud.last = Date.now()
     if (cloud.conflicts.length > previousConflict && !ui.settings)
       toast('坚果云有改稿冲突，请在云端同步中核对')
@@ -435,12 +531,24 @@ export async function sync(choice?: Choice) {
     cloud.error = (e as Error).message
     failures++
   } finally {
+    cloud.usage = await host<typeof cloud.usage>('cloudUsage', { space: cloud.user.space }).catch(() => null)
+    if (cloud.usage) {
+      recordUsage(traffic(), cloud.usage)
+      await persist().catch((e) => {
+        cloud.error = (e as Error).message
+      })
+    }
+    if (cloud.usage?.up && run.automatic) lastWrite = Date.now()
     cloud.busy = cloud.stopping = false
     cloud.progress = ''
+    try {
+      studyChanged()
+    } catch (e) {
+      cloud.error = (e as Error).message
+    }
     emit()
     if (cloud.pending && !cloud.error && !s.cloudPaused) {
-      clearTimeout(timer)
-      timer = window.setTimeout(autoSync, 10000)
+      queueChanges()
     }
   }
 }

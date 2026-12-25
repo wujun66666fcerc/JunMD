@@ -28,8 +28,15 @@ static class Nutstore
     }) { Timeout = TimeSpan.FromSeconds(40), MaxResponseContentBufferSize = 32 * 1024 * 1024 };
     static readonly XNamespace Dav = "DAV:";
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
-    static readonly Regex Index = new Regex(@"\Ajunmd-([a-f0-9]{32})\.json\z");
+    static readonly Regex Index = new Regex(@"\Ajunmd-((?:notes-|read-)?[a-f0-9]{32})\.json\z");
     static readonly Dictionary<string, Tuple<string, string>> Cache = new Dictionary<string, Tuple<string, string>>();
+    static long Up, Down, MaxUp = long.MaxValue, MaxDown = long.MaxValue, MaxRequests = long.MaxValue;
+    static long Limit(Map m, string key)
+    {
+        long n;
+        return long.TryParse(m.S(key), out n) ? n : long.MaxValue;
+    }
+    static int Requests;
     const string Objects = "objects/";
     const int IndexLimit = 4 * 1024 * 1024;
     static string Endpoint()
@@ -52,7 +59,8 @@ static class Nutstore
             // A copied profile in another local folder must never share the writer.
             return Disk.Hash(Utf8.GetBytes(Device + Disk.Home)).Substring(0, 32).ToLowerInvariant();
         }
-        public object Status() { return new { account = User, folder = Folder, space = Space(), writer = Writer() }; }
+        public object Status() { return new { account = User, folder = Folder, space = Space(), writer = Writer(),
+            quota = Disk.Hash(Utf8.GetBytes(User.ToLowerInvariant())).Substring(0, 24) }; }
     }
     static Account Load()
     {
@@ -101,6 +109,10 @@ static class Nutstore
                 req.Content = new ByteArrayContent(data);
                 req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             }
+            if (Requests >= MaxRequests || Up >= MaxUp || Down >= MaxDown || (data != null && data.Length > MaxUp - Up))
+                throw new IOException("本机流量保护已暂停自动传输，请核对用量后手动同步");
+            Requests++;
+            Up += data == null ? 0 : data.Length;
             using (var res = Http.SendAsync(req).GetAwaiter().GetResult())
             {
                 int code = (int)res.StatusCode;
@@ -108,7 +120,17 @@ static class Nutstore
                 if (method == "PROPFIND" ? code != 207 : method == "GET" ? code != 200 :
                     code != 200 && code != 201 && code != 204 && !(method == "MKCOL" && code == 405))
                     throw Failure(code);
-                return res.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                if (method == "PUT" && relative.EndsWith(".json") && res.Headers.ETag != null)
+                {
+                    var name = relative.Substring(relative.LastIndexOf('/') + 1);
+                    var tag = res.Headers.ETag.ToString();
+                    var value = Utf8.GetString(data);
+                    Remember(a, name, tag, value);
+                    Cache[name] = Tuple.Create(tag, value);
+                }
+                var received = res.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                Down += received.Length;
+                return received;
             }
         }
     }
@@ -139,6 +161,7 @@ static class Nutstore
     }
     static object Connect(Map m, bool enable)
     {
+        MaxUp = MaxDown = MaxRequests = long.MaxValue;
         var a = new Account { User = m.S("account").Trim(), Password = m.S("password").Trim(),
                               Folder = m.S("folder").Trim(), Device = Guid.NewGuid().ToString("N") };
         if (String.IsNullOrEmpty(a.User) || a.User.Contains(":") || String.IsNullOrEmpty(a.Password) ||
@@ -153,9 +176,52 @@ static class Nutstore
         Cache.Clear();
         return a.Status();
     }
-    static object Scan(Account a)
+    // Cache only tagged responses. Store the tag with the bytes, protected for
+    // this local profile. Never reuse a response across accounts or folders.
+    static string CachePath(Account a, string name)
     {
+        return Path.Combine(Disk.Home, "DavCache", a.Space() + "-" + name + ".bin");
+    }
+    static Tuple<string,string> Cached(Account a, string name, string tag)
+    {
+        Tuple<string,string> entry;
+        if (Cache.TryGetValue(name, out entry)) return entry.Item1 == tag ? entry : null;
+        var path = CachePath(a, name);
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length > IndexLimit + 65536) return null;
+            var bytes = ProtectedData.Unprotect(File.ReadAllBytes(path), Utf8.GetBytes(a.Space() + name), DataProtectionScope.CurrentUser);
+            var value = Utf8.GetString(bytes);
+            if (value.StartsWith(tag + "\n", StringComparison.Ordinal))
+                return Tuple.Create(tag, value.Substring(tag.Length + 1));
+        }
+        catch (IOException) {}
+        catch (CryptographicException) {}
+        catch (UnauthorizedAccessException) {}
+        catch (ArgumentException) {}
+        return null;
+    }
+    static void Remember(Account a, string name, string tag, string json)
+    {
+        var path = CachePath(a, name);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllBytes(path, ProtectedData.Protect(Utf8.GetBytes(tag + "\n" + json), Utf8.GetBytes(a.Space() + name), DataProtectionScope.CurrentUser));
+        }
+        catch (IOException) {}
+        catch (CryptographicException) {}
+        catch (UnauthorizedAccessException) {}
+    }
+    static object Scan(Account a, Map m)
+    {
+        Up = Down = Requests = 0;
+        MaxUp = Limit(m, "maxUp");
+        MaxDown = Limit(m, "maxDown");
+        MaxRequests = Limit(m, "maxRequests");
         var pages = new Dictionary<string, string>();
+        Func<string, bool> wanted = key => key.StartsWith("read-") ? m.S("reading") == "True" :
+            !key.StartsWith("notes-") || m.S("notes") == "True";
         var rows = Rows(Request(a, "PROPFIND", a.Root(), null, false, true));
         if (rows.Length >= 750) throw new IOException("同步目录条目过多，请使用单独的坚果云目录");
         foreach (var row in rows)
@@ -163,20 +229,22 @@ static class Nutstore
             var href = (string)row.Element(Dav + "href") ?? "";
             string name = Uri.UnescapeDataString(href.Substring(href.LastIndexOf('/') + 1));
             var match = Index.Match(name);
-            if (!match.Success) continue;
+            if (!match.Success || !wanted(match.Groups[1].Value)) continue;
             string tag = (string)row.Descendants(Dav + "getetag").FirstOrDefault();
-            Tuple<string, string> entry;
-            if (String.IsNullOrWhiteSpace(tag) || !Cache.TryGetValue(name, out entry) || entry.Item1 != tag)
+            bool tagged = !String.IsNullOrWhiteSpace(tag) && tag.Length < 2048 && !tag.Contains("\n");
+            var entry = tagged ? Cached(a, name, tag) : null;
+            if (entry == null)
             {
                 var bytes = Request(a, "GET", a.Root() + name);
                 if (bytes.Length > IndexLimit) throw new IOException("云端清单过大，已停止同步");
                 entry = Tuple.Create(tag, Utf8.GetString(bytes));
-                Cache[name] = entry;
+                if (tagged) Remember(a, name, tag, entry.Item2);
             }
+            Cache[name] = entry;
             pages.Add(match.Groups[1].Value, entry.Item2);
         }
         // A truncated listing must not cause a replacement index with missing documents.
-        if (Cache.Keys.Any(name => !pages.ContainsKey(Index.Match(name).Groups[1].Value)))
+        if (Cache.Keys.Select(name => Index.Match(name).Groups[1].Value).Any(key => wanted(key) && !pages.ContainsKey(key)))
             throw new IOException("云端清单缺失，请检查同步目录");
         return pages;
     }
@@ -333,7 +401,8 @@ static class Nutstore
             if (m.S("space") != a.Space()) throw new IOException("同步目录已变化");
             switch (op)
             {
-            case "cloudScan": return Scan(a);
+            case "cloudScan": return Scan(a, m);
+            case "cloudUsage": return new { up = Up, down = Down, requests = Requests };
             case "cloudInspect": return Inspect(m);
             case "cloudUpload": Upload(a, m); return null;
             case "cloudPull": return Pull(a, m);
@@ -347,9 +416,11 @@ static class Nutstore
             case "cloudPublish":
                 var bytes = Utf8.GetBytes(m.S("json"));
                 if (bytes.Length > IndexLimit) throw new IOException("同步清单已满");
-                var name = "junmd-" + a.Writer() + ".json";
+                var kind = m.S("kind");
+                if (kind != "" && kind != "read" && kind != "notes") throw new IOException("同步类型无效");
+                var name = "junmd-" + (kind == "" ? "" : kind + "-") + a.Writer() + ".json";
                 Request(a, "PUT", a.Root() + name, bytes);
-                Cache[name] = Tuple.Create("", m.S("json"));
+                if (!Cache.ContainsKey(name)) Cache[name] = Tuple.Create("", m.S("json"));
                 return true;
             default: throw new IOException("未知同步操作");
             }

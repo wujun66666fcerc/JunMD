@@ -5,6 +5,16 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.9.1',
+    {
+      新增: [
+        '坚果云可同步笔记、标记和标签，在另一台电脑启动时接着上次的位置阅读，也可同步阅读偏好。',
+        '工具栏可一键同步，在云端同步设置里可查看本次传输量。',
+      ],
+      优化: ['合并连续改动，减少空闲检查，复用未变化的清单，只翻页时单独上传阅读位置。'],
+    },
+  ],
+  [
     '1.9.0',
     {
       新增: [

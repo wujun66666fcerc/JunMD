@@ -36,6 +36,7 @@ export type Entry = {
   name: string
   doc?: string
   children: Entry[]
+  cloudFolder?: true
   fold?: boolean
 }
 export type Spot = {

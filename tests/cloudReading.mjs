@@ -54,11 +54,14 @@ export async function cloudReading({
     p = a.page
   await open(p)
   await connect(p)
+  await button(p, '选择文档').click()
+  await p.getByRole('checkbox', { name, exact: true }).click()
   await button(p, '加入同步').click()
   await p
     .getByRole('dialog', { name: /加入坚果云同步/ })
     .getByRole('button', { name: '加入同步', exact: true })
     .click()
+  await open(p)
   await wait(p)
   await a.shot('cloud-reading')
   const index = () => [...files.keys()].find((k) => k.includes('junmd-notes-'))

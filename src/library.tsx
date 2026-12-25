@@ -1,11 +1,30 @@
-import { Cloud, Copy, Link2, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
+import {
+  Square,
+  SquareCheck,
+  ListChecks,
+  Cloud,
+  Copy,
+  Link2,
+  MoreHorizontal,
+  Plus,
+  Undo2,
+} from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { choose, copyText, host } from './bridge'
 import { Branch, TreeProjection, useTreeDrag } from './treeDrag'
 import { layoutTree, rowHeight, rowGap, rootGap } from './treeLayout'
 import { Btn, Modal, Sidebar } from './common'
 import { hint } from './shortcuts'
-import { cloud, isSynced, addCloud, trashCloud } from './cloud'
+import {
+  cloud,
+  isSynced,
+  addCloud,
+  trashCloud,
+  showCloud,
+  selectDocuments,
+  removedLocally,
+  sync,
+} from './cloud'
 import { openExport } from './exportDialog'
 import { Asset, type Pane, panes, base, Entry, flatten, homeId, move, prune, stem, uid } from './model'
 import { editTags } from './tags'
@@ -27,6 +46,7 @@ import {
   docs,
   emit,
   forget,
+  persist,
   get,
   managed,
   menu,
@@ -174,6 +194,7 @@ const LibraryItem = React.memo(function LibraryItem({
   active,
   editing,
   selection,
+  selecting,
   menuOpen,
   actions,
 }: {
@@ -185,6 +206,7 @@ const LibraryItem = React.memo(function LibraryItem({
   fold?: boolean
   active: boolean
   editing: boolean
+  selecting: boolean
   selection: string
   menuOpen: boolean
   actions: React.RefObject<TreeActions>
@@ -199,7 +221,9 @@ const LibraryItem = React.memo(function LibraryItem({
       aria-current={active ? 'page' : undefined}
       tabIndex={0}
       draggable={false}
-      onPointerDown={(e) => actions.current.start(e)}
+      onPointerDown={(e) => {
+        if (!selecting) actions.current.start(e)
+      }}
       className={'treeRow ' + (!lines ? 'db ' : '') + (node.doc ? 'leaf ' : '') + selection}
       style={{ '--depth': lines.length } as React.CSSProperties}
       title={title}
@@ -207,13 +231,25 @@ const LibraryItem = React.memo(function LibraryItem({
         if (!node.doc || e.detail < 2) actions.current.select(e, node)
       }}
       onDoubleClick={(e) => {
-        if (e.ctrlKey || e.shiftKey || (e.target as Element).closest('button,input')) return
+        if (selecting || e.ctrlKey || e.shiftKey || (e.target as Element).closest('button,input')) return
         actions.current.rename(node)
       }}
       onKeyDown={(e) => actions.current.key(e, node)}
       onContextMenu={(e) => actions.current.context(e, node)}
     >
       <Branch lines={lines} file={!!node.doc} fold={fold} />
+      {selecting && node.doc && (
+        <button
+          type="button"
+          tabIndex={-1}
+          className="pickDoc"
+          role="checkbox"
+          aria-checked={!!selection}
+          aria-label={label}
+        >
+          {selection ? <SquareCheck /> : <Square />}
+        </button>
+      )}
       {editing ? <Rename entry={node} /> : <span>{label}</span>}
       {synced && !editing && (
         <i className="cloudMark" aria-label="已加入坚果云同步" title="已加入坚果云同步">
@@ -361,8 +397,32 @@ export function Library() {
     click = useRef<{ node: Entry; undo: () => void } | null>(null)
   const current = active().doc
   const chosen = new Set(ui.selected)
-  const docIds: string[] = []
-  if (chosen.size) for (const { node } of rows) if (node.doc && chosen.has(node.id)) docIds.push(node.doc)
+  const selectedNodes = chosen.size
+    ? flatten(s.tree)
+        .map((x) => x.node)
+        .filter((n) => chosen.has(n.id))
+    : []
+  const docIds = [...new Set(selectedNodes.flatMap((n) => (n.doc ? [n.doc] : [])))]
+  const available = (ids: string[]) =>
+    ids.filter((id) => meta(id)?.path && !meta(id).cloud && !docs[id]?.missing)
+  const add = (ids: string[]) => (cloud.user ? addCloud(...available(ids)) : showCloud())
+  const eligible = available(docIds)
+  function finishSelection() {
+    ui.selecting = false
+    ui.selected = []
+    last.current = ''
+    emit()
+  }
+  useEffect(() => {
+    if (!ui.selecting) return
+    last.current = ''
+    const end = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !ui.menu && !ui.question && !ui.settings && !ui.deleting.length)
+        finishSelection()
+    }
+    window.addEventListener('keydown', end)
+    return () => window.removeEventListener('keydown', end)
+  }, [ui.selecting])
   function visit(n: Entry) {
     const p = active()
     if (!n.doc) {
@@ -396,18 +456,26 @@ export function Library() {
   function select(e: React.MouseEvent | React.KeyboardEvent, n: Entry) {
     if (ui.rename) return
     click.current = null
+    if (ui.selecting && !n.doc) {
+      n.fold = !n.fold
+      change()
+      return
+    }
     const anchor = e.shiftKey
       ? rows.findIndex((x) => (last.current ? x.node.id === last.current : x.node.doc === current))
       : -1
     if (e.shiftKey && anchor >= 0) {
       const b = rows.findIndex((x) => x.node === n)
-      ui.selected = rows.slice(Math.min(anchor, b), 1 + Math.max(anchor, b)).map((x) => x.node.id)
+      const range = rows.slice(Math.min(anchor, b), 1 + Math.max(anchor, b))
+      const next = range.filter((x) => !ui.selecting || x.node.doc).map((x) => x.node.id)
+      ui.selected = ui.selecting ? [...new Set([...ui.selected, ...next])] : next
     } else {
       last.current = n.id
-      if (!e.ctrlKey) return visit(n)
-      const base = ui.selected.length
-        ? ui.selected
-        : rows.filter((row) => row.node.doc === current).map((row) => row.node.id)
+      if (!e.ctrlKey && !ui.selecting) return visit(n)
+      const base =
+        ui.selecting || ui.selected.length
+          ? ui.selected
+          : rows.filter((row) => row.node.doc === current).map((row) => row.node.id)
       ui.selected = base.includes(n.id) ? base.filter((id) => id !== n.id) : [...base, n.id]
     }
     cancelOpen(active())
@@ -418,7 +486,7 @@ export function Library() {
     e.stopPropagation()
     cancelOpen(active())
     ui.selected = ui.selected.includes(n.id) ? [...ui.selected] : [n.id]
-    const nodes = rows.map((x) => x.node).filter((x) => ui.selected.includes(x.id)),
+    const nodes = chosen.has(n.id) ? selectedNodes : [n],
       ids = nodes.filter((x) => x.doc).map((x) => x.doc!)
     const unavailable = ids.some((id) => docs[id]?.missing)
     const items: Parameters<typeof menu>[2] = []
@@ -454,8 +522,7 @@ export function Library() {
     }
     if (ids.length) {
       if (!unavailable) items.push(['复制文件', () => copy(ids)])
-      if (cloud.user && ids.length === nodes.length && !unavailable && ids.some((id) => !meta(id)?.cloud))
-        items.push(['加入坚果云同步…', () => addCloud(...ids)])
+      if (available(ids).length) items.push(['加入坚果云同步…', () => add(ids)])
       items.push(['复制完整路径', () => copy(ids, true)], null)
     }
     if (!nodes.some((n) => n.id === homeId)) items.push(['从文档库移除', () => remove(nodes)])
@@ -470,7 +537,7 @@ export function Library() {
   }
   function key(e: React.KeyboardEvent, n: Entry) {
     if (e.target !== e.currentTarget || e.altKey) return
-    if (e.key === 'F2') return beginRename(n)
+    if (e.key === 'F2' && !ui.selecting) return beginRename(n)
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       if (!e.repeat) select(e, n)
@@ -506,7 +573,17 @@ export function Library() {
     <Sidebar
       tools={
         <>
-          {ui.previous && (
+          <button
+            className="libraryPick"
+            title={ui.selecting ? '取消多选' : '多选'}
+            aria-label={ui.selecting ? '取消多选' : '多选'}
+            aria-pressed={ui.selecting}
+            onClick={() => (ui.selecting ? finishSelection() : selectDocuments())}
+          >
+            <ListChecks />
+            <span>{ui.selecting ? '取消' : '多选'}</span>
+          </button>
+          {ui.previous && !ui.selecting && (
             <Btn label={ui.previous.label} onClick={undoTree}>
               <Undo2 />
             </Btn>
@@ -547,7 +624,7 @@ export function Library() {
                 ? chosen.size > 1
                   ? 'chosen batch'
                   : 'chosen'
-                : n.doc === current && !chosen.size
+                : !ui.selecting && n.doc === current && !chosen.size
                   ? 'current'
                   : ''
               return (
@@ -561,6 +638,7 @@ export function Library() {
                   fold={n.fold}
                   active={n.doc === current}
                   editing={ui.rename === n.id}
+                  selecting={ui.selecting}
                   selection={selection}
                   menuOpen={menuId === n.id}
                   actions={actions}
@@ -572,17 +650,44 @@ export function Library() {
           {drag.pointerLayer}
         </div>
       </div>
-      {docIds.length > 1 && (
+      {(ui.selecting || docIds.length > 1) && (
         <div className="multi">
-          <span>已选 {docIds.length} 项</span>
-          {!docIds.some((id) => docs[id]?.missing) && (
+          <span>已选 {docIds.length} 篇</span>
+          {ui.selecting && (
+            <button
+              className="pickAll"
+              onClick={() => {
+                const visible = rows.filter((x) => !!x.node.doc).map((x) => x.node.id)
+                ui.selected = visible.every((id) => chosen.has(id))
+                  ? []
+                  : [...new Set([...ui.selected, ...visible])]
+                emit()
+              }}
+            >
+              {rows.some((x) => x.node.doc && !chosen.has(x.node.id)) ? '全选' : '清空'}
+            </button>
+          )}
+          {!ui.selecting && !docIds.some((id) => docs[id]?.missing) && (
             <Btn label="复制文件" onClick={() => copy(docIds)}>
               <Copy />
             </Btn>
           )}
-          <Btn label="复制完整路径" onClick={() => copy(docIds, true)}>
-            <Link2 />
-          </Btn>
+          {!ui.selecting && (
+            <Btn label="复制完整路径" onClick={() => copy(docIds, true)}>
+              <Link2 />
+            </Btn>
+          )}
+          <button
+            className="primary pickSync"
+            onClick={() => add(docIds)}
+            disabled={!!cloud.busy || !eligible.length}
+          >
+            {docIds.length && docIds.every((id) => isSynced(meta(id)))
+              ? '已同步'
+              : cloud.user
+                ? '加入同步'
+                : '连接坚果云'}
+          </button>
         </div>
       )}
     </Sidebar>
@@ -646,13 +751,19 @@ export function DeleteDialog() {
         if (inserting(docs[id])) throw Error('正在插入内容或保存图片，请稍后再删除')
         if (dirty(docs[id]) || docs[id]?.busy) throw Error('请先保存尚未写入的内容')
         await host('delete', { path, hash: hashes[id] })
+        removedLocally(meta(id))
         gone.push(id)
       } catch (e) {
         errors.push({ id, path, pic, reason: String(e) })
       }
     }
     ui.previous = null
+    const released = gone.some((id) => meta(id)?.cloud)
     forget(gone)
+    if (released) {
+      await persist().catch(warn)
+      if (cloud.user && !s.cloudPaused && !cloud.busy) void sync(undefined, { automatic: true })
+    }
     if (withPics)
       for (const pic of pics.filter((x) => x.checked && gone.includes(x.id))) {
         try {
@@ -688,9 +799,7 @@ export function DeleteDialog() {
       ) : (
         <>
           <p className="error">此操作不可恢复。原文件及其关联笔记将永久删除。</p>
-          {valid.some((id) => meta(id).cloud) && (
-            <p>这里只删除本机原件，云端文档会在下次同步时重新下载。如需停止同步，请先移到云端回收站。</p>
-          )}
+          {valid.some((id) => meta(id).cloud) && <p>仅删除本机文件。最后一台设备删除后，云端保留 7 天。</p>}
           <div className="explain">
             {valid.map((id) => (
               <p key={id}>

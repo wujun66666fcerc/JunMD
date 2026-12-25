@@ -1,5 +1,6 @@
 import { launch, root } from './driver.mjs'
 import { cloudReading } from './cloudReading.mjs'
+import { cloudLibrary } from './cloudLibrary.mjs'
 import { cloudEdges } from './cloudEdges.mjs'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -26,6 +27,7 @@ const files = new Map(),
 const base = '/dav/' + folder + '/'
 const digest = (b) => createHash('sha256').update(b).digest('hex').toUpperCase()
 const hits = []
+let deletionError = false
 let limitPuts = Infinity
 let outage = false,
   redirect = false,
@@ -106,6 +108,7 @@ const server = createServer(async (req, res) => {
         '</d:multistatus>',
     )
   }
+  if (op === 'DELETE') return reply(deletionError ? 503 : files.delete(url) ? 204 : 404)
   if (op === 'MKCOL') {
     dirs.add(url + '/')
     return reply(201)
@@ -435,8 +438,30 @@ try {
     },
   })
   assert(!hits.some(([op]) => op === 'DELETE'))
+  await cloudLibrary({
+    dir,
+    start,
+    files,
+    base,
+    digest,
+    button,
+    fill,
+    wait,
+    open,
+    close,
+    hits,
+    read,
+    state,
+    sync,
+    offline: (value) => {
+      outage = value
+    },
+    failDelete: (value) => {
+      deletionError = value
+    },
+  })
   for (const app of apps) assert.deepEqual(app.errors, [])
-  console.log('PASS Nutstore WebDAV · two isolated Windows profiles,', hits.length, 'requests')
+  console.log('PASS Nutstore WebDAV · isolated Windows profiles,', hits.length, 'requests')
 } finally {
   for (const app of apps) if (app.child.exitCode === null) await app.quit()
   server.closeAllConnections()

@@ -4,6 +4,83 @@
   font-size: 14px;
   padding: 7px 12px;
 }
+.libraryPick,
+.pickAll,
+.pickSync {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  background: transparent;
+  font-size: 13px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.libraryPick:hover,
+.libraryPick[aria-pressed='true'],
+.pickAll:hover {
+  background: var(--tint);
+}
+.libraryPick svg {
+  display: none;
+}
+.library .multi {
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  font-size: 13px;
+}
+.library .multi span {
+  margin-right: auto;
+}
+.library .multi .pickSync {
+  color: white;
+  background: var(--accent);
+  padding: 7px 10px;
+}
+.library .pickSync:disabled {
+  opacity: 0.55;
+}
+.treeRow .pickDoc {
+  display: flex;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--soft);
+}
+.treeRow .pickDoc[aria-checked='true'] {
+  color: var(--accent);
+}
+@container (max-width:218px) {
+  .library header .grip {
+    display: none;
+  }
+  .library header .libraryPick {
+    padding-inline: 4px;
+  }
+  .library .multi .pickSync {
+    flex-basis: 100%;
+    justify-content: center;
+  }
+}
+@container (max-width:185px) {
+  .libraryPick span {
+    display: none;
+  }
+  .libraryPick svg {
+    display: block;
+  }
+  .libraryPick {
+    padding: 4px;
+  }
+}
+@container (max-width:170px) {
+  .library header .btn[aria-label='切换停靠侧'] {
+    display: none;
+  }
+}
 .cloudPanel {
   display: grid;
   gap: 15px;
@@ -135,6 +212,70 @@
 .cloudRow button {
   color: var(--accent);
   background: var(--tint);
+}
+.cloudManage,
+.cloudFile,
+.cloudListToggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cloudPanel .cloudPick,
+.cloudPanel .cloudFile button,
+.cloudPanel .cloudListToggle {
+  color: var(--accent);
+  background: var(--tint);
+}
+.cloudPanel .cloudListToggle {
+  background: transparent;
+  margin-left: auto;
+}
+.cloudListToggle span {
+  font-size: 12px;
+}
+.cloudFiles {
+  background: var(--panel);
+  padding: 4px 12px;
+  border-radius: 9px;
+}
+.cloudFiles input {
+  width: 100%;
+  margin: 6px 0;
+}
+.cloudFiles .scroller {
+  max-height: 230px;
+  overflow: auto;
+}
+.cloudFile {
+  padding: 9px 0;
+  gap: 4px;
+}
+.cloudFile + .cloudFile {
+  border-top: 1px solid var(--edge);
+}
+.cloudFile > div {
+  flex: 1 1 135px;
+  min-width: 0;
+}
+.cloudFile strong {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 14px;
+}
+.cloudPanel .cloudFile button {
+  padding: 6px 9px;
+  font-size: 13px;
+}
+.cloudPanel .cloudFile .cloudErase,
+.cloudPanel .cloudRow .cloudErase {
+  background: transparent;
+  color: var(--red);
+}
+.cloudPanel .cloudFile .cloudErase:hover {
+  background: color-mix(in srgb, var(--red) 8%, transparent);
 }
 .cloudPanel summary {
   cursor: pointer;

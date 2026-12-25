@@ -1,4 +1,16 @@
+import { locations, paths, validPath, destination, equalPath, relocate } from './cloudFolders'
 import { host } from './bridge'
+import {
+  candidates,
+  cleanupPlan,
+  emptyLinks,
+  identity,
+  objects,
+  readLibrary,
+  status,
+  week,
+  type Listing,
+} from './cloudLinks'
 import { limits, recordUsage, type Usage } from './cloudTraffic'
 import {
   options,
@@ -10,19 +22,10 @@ import {
 } from './cloudSession'
 import type { Options, Point } from './cloudReading'
 import { base, panes, uid, type Asset, type Meta } from './model'
-import {
-  advance,
-  decide,
-  heads,
-  joined,
-  parseIndex,
-  same,
-  type Content,
-  type Index,
-  type Revision,
-} from './cloudVersions'
+import { advance, decide, heads, joined, same, type Content, type Revision } from './cloudVersions'
 import {
   actions,
+  applyTree,
   ask,
   change,
   cloudBlocked,
@@ -31,19 +34,25 @@ import {
   emit,
   enrollRecords,
   meta,
+  managed,
   persist,
   record,
   refreshSynced,
   s,
   save,
   toast,
+  treeBusy,
   ui,
   warn,
 } from './store'
 
 type Account = { quota: string; account: string; space: string; writer: string; folder: string }
 type Conflict = { id: string; name: string; versions: string }
-type Choice = { action: 'merge' | 'trash' | 'restore' | 'recover'; id: string; versions?: string }
+type Choice = {
+  action: 'merge' | 'trash' | 'restore' | 'recover' | 'download' | 'erase'
+  id: string
+  versions?: string
+}
 const newId = () => uid().replaceAll('-', '')
 export const cloud = {
   user: null as Account | null,
@@ -57,7 +66,9 @@ export const cloud = {
   usage: null as Usage | null,
   notice: '',
   conflicts: [] as Conflict[],
-  trash: [] as Revision[],
+  library: [] as Listing[],
+  erased: new Set<string>(),
+  trash: [] as (Revision & { version: string })[],
   missing: [] as Revision[],
   open: false,
 }
@@ -161,6 +172,7 @@ export async function configure(
   op: 'cloudConnect' | 'cloudDisconnect' | 'cloudTest',
   args: object = {},
   prefs?: Options,
+  reuse = false,
 ) {
   if (cloud.busy) return
   cloud.busy = true
@@ -181,6 +193,8 @@ export async function configure(
       user,
       conflicts: [],
       trash: [],
+      library: [],
+      erased: new Set<string>(),
       missing: [],
       last: 0,
       pending: false,
@@ -199,16 +213,35 @@ export async function configure(
   if (cloud.user && !cloud.error) {
     const guard = startupGuard()
     try {
-      await sync(undefined, { safe: guard.safe })
+      await sync(undefined, { safe: guard.safe, reuse })
     } finally {
       guard.end()
     }
   }
 }
 
+export function selectDocuments() {
+  ui.settings = false
+  cloud.open = false
+  ui.focus = false
+  s.library = true
+  ui.selecting = true
+  ui.selected = []
+  change()
+}
+
+export function removedLocally(m: Meta) {
+  const link = m.cloud
+  if (!link) return
+  const all = (s.cloudRemoved ??= {})
+  const released = (all[link.space] ??= {})
+  released[link.id] = Date.now()
+  if (isSynced(m)) cloudChanged(m)
+}
+
 export async function addCloud(...ids: string[]) {
   const user = cloud.user
-  const selected = ids
+  const selected = [...new Set(ids)]
     .map(meta)
     .filter((m) => m?.path && !m.cloud)
     .map((m) => ({ m, path: m.path }))
@@ -218,16 +251,11 @@ export async function addCloud(...ids: string[]) {
   if (
     !(await ask(
       '加入坚果云同步？',
-      '将' +
-        title +
-        '的正文和 JunMD 随文图片上传到 ' +
-        user.account +
-        ' / ' +
+      title +
+        '及所在分类将同步到「' +
         user.folder +
-        '。其他电脑的修改也会写回本机原件。' +
-        (options()?.notes ? '笔记、标记和标签也会上传。' : '笔记和标签仅保存在本机。') +
-        (options()?.reading ? '阅读位置会同步。' : '') +
-        '外部图片不会上传。',
+        '」。其他设备的修改会写回本机。' +
+        (options()?.notes ? '包含笔记和标签。' : ''),
       undefined,
       ['加入同步', '取消'],
     ))
@@ -239,21 +267,84 @@ export async function addCloud(...ids: string[]) {
     selected.some(({ m, path }) => meta(m.id) !== m || m.path !== path || m.cloud || cloudBlocked(m))
   )
     return toast('文档正忙或位置已变化，请重新选择')
-  for (const { m } of selected) m.cloud = { space: user.space, id: newId() }
+  const added: Meta[] = []
+  const used = new Set(members().map((m) => m.cloud!.id))
+  const fingerprints = new Set(
+    members().flatMap((m) => (m.cloud?.base ? [identity(base(m.path), m.cloud.base)] : [])),
+  )
+  const planned = []
+  for (const { m, path } of selected) {
+    try {
+      const data = await host<Content | null>('cloudInspect', {
+        space: user.space,
+        path,
+        assets: m.assets.map((x) => x.path),
+      })
+      if (!data) continue
+      const key = identity(base(path), data)
+      if (fingerprints.has(key)) continue
+      let id = await host<string>('cloudIdentity', { space: user.space, value: key })
+      if (used.has(id) || cloud.erased.has(id)) id = newId()
+      used.add(id)
+      fingerprints.add(key)
+      planned.push({ m, path, id })
+    } catch (e) {
+      return warn(e)
+    }
+  }
+  if (!planned.length) return toast('没有可新增的文档，请检查文件和同步列表')
+  if (user !== cloud.user || planned.some(({ m, path }) => m.path !== path || m.cloud || cloudBlocked(m)))
+    return toast('本机文档已变化，请重新选择')
+  for (const { m, id } of planned) {
+    m.cloud = { space: user.space, id }
+    added.push(m)
+  }
   change()
   try {
     await persist()
   } catch (e) {
-    for (const { m } of selected) delete m.cloud
+    for (const m of added) delete m.cloud
     change()
     return warn(e)
   }
-  cloudChanged(selected[0].m)
+  if (ui.selecting) {
+    ui.selecting = false
+    ui.selected = []
+  }
+  cloudChanged(added[0])
   markActiveReading()
   if (!s.cloudPaused) await sync()
-  toast(cloudLabel())
+  toast(
+    added.length === selected.length || cloud.error
+      ? cloudLabel()
+      : '已加入 ' + added.length + ' 篇，跳过重复或缺失的文件',
+  )
 }
 
+export async function eraseCloud(file: Pick<Listing, 'id' | 'name' | 'version'>) {
+  const user = cloud.user
+  if (!user || cloud.busy) return
+  const folder = cloud.library.find((m) => m.id === file.id)?.folder
+  if (
+    !(await ask(
+      '删除云端副本？',
+      '「' +
+        (folder ? folder + ' / ' : '') +
+        file.name +
+        '」将从云端永久删除，所有设备都会停止同步。本机及其他设备上的文件都会保留。',
+      undefined,
+      ['删除云端副本', '取消'],
+      true,
+    ))
+  )
+    return
+  if (user !== cloud.user || cloud.busy) return
+  await sync({ action: 'erase', id: file.id, versions: file.version })
+  toast(
+    cloud.error ||
+      ([...cloud.library, ...cloud.trash].some((m) => m.id === file.id) ? '请稍后重试' : '云端副本已删除'),
+  )
+}
 export async function trashCloud(id: string) {
   const m = meta(id),
     link = m?.cloud
@@ -261,7 +352,7 @@ export async function trashCloud(id: string) {
   if (
     !(await ask(
       '移到云端回收站？',
-      '所有设备将停止同步「' + m.name + '」，各自的本机文档都保留。可以在云端同步设置里恢复。',
+      '所有设备将停止同步「' + m.name + '」，各自的本机文档都保留。7 天内可恢复。',
       undefined,
       ['移到回收站', '取消'],
       true,
@@ -274,7 +365,7 @@ export async function trashCloud(id: string) {
 }
 
 function bind(m: Meta, space: string, row: Revision) {
-  m.cloud = { space, id: row.id, base: row, study: m.cloud?.study }
+  m.cloud = { space, id: row.id, base: row, folders: m.cloud?.folders, study: m.cloud?.study }
   change()
 }
 async function pull(
@@ -284,6 +375,7 @@ async function pull(
   expected?: string,
   copy = false,
   recover = false,
+  folders?: string[],
 ) {
   const path = m?.path || ''
   const dot = row.name.lastIndexOf('.')
@@ -323,18 +415,17 @@ async function pull(
   if (!copy) bind(target, space, row)
   if (!m) {
     s.started = true
-    enrollRecords([target])
+    enrollRecords([target], folders ? destination(s.tree, folders) : s.tree[0])
   }
   await persist()
 }
 
-type Run = { safe?: () => boolean; automatic?: boolean; exiting?: boolean }
+type Run = { reuse?: boolean; safe?: () => boolean; automatic?: boolean; exiting?: boolean }
 async function reconcile(
   { space, writer }: Account,
   choice: Choice | undefined,
-  { safe, automatic = false, exiting }: Run,
+  { safe, automatic = false, exiting, reuse }: Run,
 ) {
-  const pages: Record<string, Index> = {}
   const prefs = options()
   const raw = await host<Record<string, string>>('cloudScan', {
     space,
@@ -342,18 +433,84 @@ async function reconcile(
     reading: !!prefs?.reading,
     ...limits(traffic(), automatic),
   })
+  const { pages, library } = readLibrary(raw)
+  const serverTime = await host<number>('cloudTime', { space })
+  function releaseTime() {
+    if (!Number.isSafeInteger(serverTime) || serverTime < 1e12) throw Error('无法确认云端时间，请稍后重试')
+    return serverTime
+  }
+  const seen = (s.cloudWriters ??= {})
+  if (seen[space]?.some((k) => !pages[k])) throw Error('云端清单缺失，请检查同步目录')
+  seen[space] = Object.keys(pages)
+  const own = (pages[writer] ??= {})
+  const device = (library[writer] ??= emptyLinks())
+  const previousLinks = JSON.stringify(device)
+  const latest = heads(pages)
   const uploaded = new Set<string>()
-  for (const [k, json] of Object.entries(raw)) {
-    if (k.startsWith('notes-') || k.startsWith('read-')) continue
-    pages[k] = parseIndex(k, json)
-    for (const r of Object.values(pages[k])) {
-      uploaded.add(r.hash + '.md')
-      for (const p of r.images) uploaded.add(p.hash + p.name.slice(p.name.lastIndexOf('.')))
+  const erased = new Set(Object.values(library).flatMap((info) => Object.keys(info.erased)))
+  const detached = ((s.cloudRemoved ??= {})[space] ??= {})
+  const remoteFolders = locations(library)
+  const folderWrites = new Map<string, string[]>()
+  function sendFolder(id: string, path: string[]) {
+    if (!validPath(path)) throw Error('请检查文档库的分类名称')
+    const tick = (remoteFolders[id]?.tick || 0) + 1
+    device.folders[id] = remoteFolders[id] = { tick, path }
+    folderWrites.set(id, path)
+  }
+  const matching = new Map<string, string>()
+  for (const [id, rows] of latest) {
+    if (erased.has(id)) continue
+    for (const row of rows) for (const key of objects(row)) uploaded.add(key)
+    if (rows.length === 1 && !rows[0].deleted) matching.set(identity(rows[0].name, rows[0]), id)
+  }
+  const local = new Map<string, Meta>()
+  for (const m of members().sort((a, b) => Number(!!b.cloud!.base) - Number(!!a.cloud!.base))) {
+    const link = m.cloud!
+    if (!link.base && !cloudBlocked(m)) {
+      const data = await host<Content | null>('cloudInspect', {
+        space,
+        path: m.path,
+        assets: m.assets.map((a) => a.path),
+      })
+      if (data && m.cloud === link && !cloudBlocked(m)) {
+        const hit = matching.get(identity(base(m.path), data))
+        if (hit) link.id = hit
+        else if (latest.has(link.id) && !erased.has(link.id)) link.id = newId()
+      }
+    }
+    if (m.cloud !== link) continue
+    if (erased.has(link.id) || local.has(link.id)) {
+      delete m.cloud
+      change()
+      continue
+    }
+    local.set(link.id, m)
+  }
+  // Reuse existing originals only on a connection that explicitly allows it.
+  if (reuse) {
+    const names = new Set([...latest.values()].map((rows) => rows[0].name.toLowerCase()))
+    for (const m of Object.values(s.records)) {
+      if (!m.path || m.cloud || !names.has(base(m.path).toLowerCase()) || !managed(m.id) || cloudBlocked(m))
+        continue
+      const path = m.path
+      const data = await host<Content | null>('cloudInspect', {
+        space,
+        path,
+        assets: m.assets.map((a) => a.path),
+      }).catch(() => null)
+      const hit = data && matching.get(identity(base(path), data))
+      if (!hit || local.has(hit) || device.links[hit] || detached[hit] || status(library, hit).expires)
+        continue
+      if (m.cloud || m.path !== path || cloudBlocked(m)) continue
+      bind(m, space, latest.get(hit)![0])
+      local.set(hit, m)
     }
   }
-  const own = (pages[writer] ??= {})
-  const latest = heads(pages)
-  const local = new Map(members().map((m) => [m.cloud!.id, m]))
+  for (const [id] of Object.entries(detached)) {
+    if (!local.has(id) && !erased.has(id) && latest.has(id) && !device.links[id])
+      device.links[id] = releaseTime()
+  }
+  cloud.erased = erased
   // Never rebuild an incomplete writer page from the remaining local subset.
   for (const [id, m] of local) {
     const previous = m.cloud!.base?.clock[writer]
@@ -371,10 +528,31 @@ async function reconcile(
     progressAt = 0
   // Keep a long import resumable when the server throttles later PUTs.
   // Publish only revisions whose body and images have finished uploading.
-  async function publishBatch() {
-    for (const [id, row] of staged) own[id] = row
-    const json = JSON.stringify({ version: 1, writer, docs: Object.values(own) })
+  let published = previousLinks
+  async function publish() {
+    const json = JSON.stringify({ version: 1, writer, docs: Object.values(own), ...device })
     await host('cloudPublish', { space, json })
+    if (!seen[space].includes(writer)) seen[space].push(writer)
+    published = JSON.stringify(device)
+    for (const [id, path] of folderWrites) {
+      const link = local.get(id)?.cloud
+      if (link?.id === id) link.folders = path
+    }
+    folderWrites.clear()
+  }
+  async function publishBatch() {
+    const current = paths(s.tree)
+    for (const [id, row] of staged) {
+      if (own[id] && !erased.has(id))
+        device.history[id] = [...new Set([...(device.history[id] || []), ...objects(own[id])])]
+      own[id] = row
+      const m = local.get(id)
+      const path = m && current.get(m.id)
+      if (!row.deleted && path && !remoteFolders[id]) sendFolder(id, path)
+      if (row.deleted) delete device.links[id]
+      else if (!detached[id] || local.has(id) || choice?.action === 'restore') device.links[id] = 0
+    }
+    await publish()
     for (const [id, row] of staged) {
       const prior = local.get(id)
       const m = prior?.cloud?.id === id ? prior : members().find((file) => file.cloud?.id === id)
@@ -383,13 +561,51 @@ async function reconcile(
           delete m.cloud
           change()
         } else bind(m, space, row)
-      } else if (!row.deleted && !prior) await pull(space, row)
+      } else if (!row.deleted && !prior)
+        await pull(space, row, undefined, undefined, false, false, remoteFolders[id]?.path)
     }
     await persist()
     staged.clear()
     checkpoint = false
   }
+  const version = (rows: Revision[]) =>
+    JSON.stringify([remoteFolders[rows[0].id], rows.map((r) => [r.name, r.hash, r.clock, r.deleted])])
+  const expire: string[] = []
+  for (const [id, rows] of latest) {
+    const info = status(library, id)
+    if (info.deleted) continue
+    if (info.expires && info.expires <= serverTime && !local.has(id) && rows.every((r) => !r.deleted))
+      expire.push(id)
+    if (rows.every((r) => r.deleted && r.trashedAt && r.trashedAt + week <= serverTime)) expire.push(id)
+  }
+  if (choice?.action === 'erase') {
+    const rows = latest.get(choice.id)
+    if (!rows || version(rows) !== choice.versions) throw Error('云端文档已变化，请刷新后再确认')
+    if (!expire.includes(choice.id)) expire.push(choice.id)
+  }
+  if (expire.length) {
+    // Revalidate all device registrations before finalizing a retention period.
+    const verified = await host<Record<string, string>>('cloudScan', { space, more: true })
+    const keys = Object.keys(raw).filter((k) => !k.includes('-'))
+    if (keys.length !== Object.keys(verified).length || keys.some((k) => raw[k] !== verified[k]))
+      throw Error('其他设备刚完成同步，请刷新后重试')
+    for (const id of expire) {
+      const rows = latest.get(id)!
+      device.erased[id] = candidates(pages, library, id)
+      delete device.history[id]
+      erased.add(id)
+      staged.set(id, { ...rows[0], deleted: true, clock: advance(writer, rows) })
+    }
+    await publishBatch()
+  }
   for (const id of todo) {
+    if (erased.has(id)) {
+      delete device.links[id]
+      delete device.folders[id]
+      delete device.history[id]
+      delete detached[id]
+      continue
+    }
     if (staged.size >= 24) await publishBatch()
     if (cloud.stopping) {
       deferred = true
@@ -406,6 +622,13 @@ async function reconcile(
       prior = m?.cloud?.base
     const intent = choice?.id === id ? choice : undefined
     const remote = rows.length ? { ...rows[0], clock: joined(rows) } : undefined
+    if (
+      !m &&
+      (detached[id] || device.links[id] || status(library, id).expires) &&
+      intent?.action !== 'download' &&
+      intent?.action !== 'restore'
+    )
+      continue
     try {
       if (m && (cloudBlocked(m) || !isSynced(m))) {
         deferred = true
@@ -446,10 +669,12 @@ async function reconcile(
         if (!m) {
           const next = { ...keep, id, name: remote!.name, clock: advance(writer, rows) }
           delete (next as Revision).deleted
+          delete (next as Revision).trashedAt
           staged.set(id, next)
           continue
         }
       } else if (action === 'trash') {
+        delete device.links[id]
         if (m) {
           delete m.cloud
           change()
@@ -458,16 +683,17 @@ async function reconcile(
         if (intent?.action === 'restore') {
           const next = { ...remote!, clock: advance(writer, rows) }
           delete next.deleted
+          delete next.trashedAt
           staged.set(id, next)
         }
         continue
       } else if (intent?.action === 'trash') {
         if (action !== 'same') throw Error('请先同步最新改动，再移到云端回收站')
-        staged.set(id, { ...remote!, deleted: true, clock: advance(writer, rows) })
+        staged.set(id, { ...remote!, deleted: true, trashedAt: releaseTime(), clock: advance(writer, rows) })
         continue
       } else if (action === 'pull') {
         if (exiting) continue
-        await pull(space, remote!, m, data?.hash)
+        await pull(space, remote!, m, data?.hash, false, false, remoteFolders[id]?.path)
         continue
       } else if (action === 'same') {
         if (JSON.stringify(prior) !== JSON.stringify(remote)) {
@@ -491,12 +717,76 @@ async function reconcile(
     }
   }
   if (staged.size) await publishBatch()
+  const current = paths(s.tree)
+  const moves = new Map<string, string[]>()
+  const connected = new Set<string>()
+  for (const m of members()) {
+    const link = m.cloud!
+    if (!link.base || erased.has(link.id)) continue
+    connected.add(link.id)
+    device.links[link.id] = 0
+    delete detached[link.id]
+    const path = current.get(m.id)
+    if (!path) continue
+    const remote = remoteFolders[link.id]?.path
+    if (!remote || (link.folders && !equalPath(path, link.folders) && !equalPath(path, remote))) {
+      sendFolder(link.id, path)
+    } else if (!equalPath(path, remote)) {
+      if (cloudBlocked(m) || exiting || ui.rename || ui.deleting.length) deferred = true
+      else moves.set(m.id, remote)
+    } else link.folders = path
+  }
+  if (moves.size) {
+    if (treeBusy() || !(await applyTree(relocate(s.tree, moves), ui.selected, undefined, true)))
+      throw Error('分类暂未更新，请检查同名文件后重试')
+    const actual = paths(s.tree)
+    for (const id of moves.keys()) {
+      const link = meta(id)?.cloud
+      if (link) link.folders = actual.get(id)
+    }
+    checkpoint = true
+  }
+  for (const id of Object.keys(detached)) {
+    if (!erased.has(id) && !device.links[id] && own[id]) device.links[id] = releaseTime()
+  }
+  if (published !== JSON.stringify(device)) await publish()
+  for (const id of Object.keys(detached)) {
+    if (device.links[id] || erased.has(id)) delete detached[id]
+  }
   if (checkpoint) await persist()
   cloud.missing = missing
   cloud.conflicts = conflicts
-  cloud.trash = [...heads(pages).values()].flatMap((rows) =>
-    rows.every((r) => r.deleted && same(r, rows[0])) ? [rows[0]] : [],
-  )
+  const visible = [...heads(pages)].filter(([id]) => !erased.has(id))
+  cloud.library = visible.flatMap(([id, rows]) => {
+    if (rows.every((r) => r.deleted)) return []
+    const { count, expires } = status(library, id)
+    return [
+      {
+        id,
+        name: rows[0].name,
+        folder: remoteFolders[id]?.path.join(' / ') || '',
+        local: connected.has(id),
+        count,
+        expires,
+        version: version(rows),
+      },
+    ]
+  })
+  cloud.trash = visible
+    .map(([, rows]) => rows)
+    .flatMap((rows) =>
+      rows.every((r) => r.deleted && same(r, rows[0])) ? [{ ...rows[0], version: version(rows) }] : [],
+    )
+  if (!cloud.stopping && [...erased].some((id) => !status(library, id).complete)) {
+    const fresh = await host<Record<string, string>>('cloudScan', { space, more: true })
+    if (seen[space].some((k) => !fresh[k])) throw Error('云端清单缺失，已暂停清理')
+    const { ids, keys } = cleanupPlan(fresh)
+    for (const key of keys) await host('cloudObjectDelete', { space, key })
+    if (ids.size) {
+      for (const id of ids) device.erased[id] = []
+      await publish()
+    }
+  }
   if (!cloud.stopping && prefs?.notes) await reconcileNotes(raw, members(), exiting)
   if (!cloud.stopping && prefs?.reading) await reconcileReading(raw, safe)
   if (deferred) cloud.pending = true

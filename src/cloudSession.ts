@@ -123,6 +123,11 @@ export async function reconcileNotes(raw: Record<string, string>, files: Meta[],
   const own = (pages[writer] ??= {})
   const plans = []
   let publish = false
+  for (const id of cloud.erased)
+    if (own[id]) {
+      delete own[id]
+      publish = true
+    }
   for (const m of files) {
     const link = m.cloud!
     if (!link.base || cloud.conflicts.some((c) => c.id === link.id)) continue

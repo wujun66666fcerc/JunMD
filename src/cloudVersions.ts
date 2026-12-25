@@ -3,8 +3,20 @@
 export type Clock = Record<string, number>
 export type Photo = { name: string; hash: string }
 export type Content = { hash: string; images: Photo[] }
-export type Revision = Content & { id: string; name: string; clock: Clock; deleted?: true }
-export type Binding = { space: string; id: string; base?: Revision; study?: import('./cloudReading').Cell[] }
+export type Revision = Content & {
+  id: string
+  name: string
+  clock: Clock
+  deleted?: true
+  trashedAt?: number
+}
+export type Binding = {
+  space: string
+  id: string
+  base?: Revision
+  folders?: string[]
+  study?: import('./cloudReading').Cell[]
+}
 export type Index = Record<string, Revision>
 
 const token = /^[0-9a-f]{32}$/
@@ -36,6 +48,8 @@ export function parseIndex(writer: string, json: string): Index {
         ([k, n]) => !token.test(k) || !Number.isSafeInteger(n) || n < 1 || n >= Number.MAX_SAFE_INTEGER,
       ) ||
       (r.deleted !== undefined && r.deleted !== true) ||
+      (r.trashedAt !== undefined &&
+        (!r.deleted || !Number.isSafeInteger(r.trashedAt) || r.trashedAt < 1e12 || r.trashedAt > 8.64e15)) ||
       !Array.isArray(r.images) ||
       r.images.some(
         (p) =>
@@ -54,6 +68,7 @@ export function parseIndex(writer: string, json: string): Index {
       images: r.images.map(({ name, hash }) => ({ name, hash })),
       clock: r.clock,
       ...(r.deleted ? { deleted: true } : {}),
+      ...(r.trashedAt ? { trashedAt: r.trashedAt } : {}),
     }
   }
   return out

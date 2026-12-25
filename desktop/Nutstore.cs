@@ -37,6 +37,7 @@ static class Nutstore
         return long.TryParse(m.S(key), out n) ? n : long.MaxValue;
     }
     static int Requests;
+    static long ServerTime;
     const string Objects = "objects/";
     const int IndexLimit = 4 * 1024 * 1024;
     static string Endpoint()
@@ -61,6 +62,13 @@ static class Nutstore
         }
         public object Status() { return new { account = User, folder = Folder, space = Space(), writer = Writer(),
             quota = Disk.Hash(Utf8.GetBytes(User.ToLowerInvariant())).Substring(0, 24) }; }
+    }
+    // Keep a device's manifest identity across disconnects. No account,
+    // password or path is stored in the random installation identifier.
+    static void RememberDevice(Account a)
+    {
+        string path = FileName + ".device";
+        if (!File.Exists(path)) File.WriteAllText(path, a.Device);
     }
     static Account Load()
     {
@@ -116,6 +124,7 @@ static class Nutstore
             using (var res = Http.SendAsync(req).GetAwaiter().GetResult())
             {
                 int code = (int)res.StatusCode;
+                if (listing) ServerTime = res.Headers.Date.HasValue ? res.Headers.Date.Value.ToUnixTimeMilliseconds() : 0;
                 if (missing && code == 404) return null;
                 if (method == "PROPFIND" ? code != 207 : method == "GET" ? code != 200 :
                     code != 200 && code != 201 && code != 204 && !(method == "MKCOL" && code == 405))
@@ -172,6 +181,10 @@ static class Nutstore
         if (!enable) return true;
         Ensure(a, a.Root());
         Ensure(a, a.Root() + Objects);
+        RememberDevice(a);
+        var device = File.ReadAllText(FileName + ".device");
+        if (!Regex.IsMatch(device, @"\A[a-f0-9]{32}\z")) throw new IOException("本机设备记录损坏");
+        a.Device = device;
         Save(a);
         Cache.Clear();
         return a.Status();
@@ -215,10 +228,13 @@ static class Nutstore
     }
     static object Scan(Account a, Map m)
     {
-        Up = Down = Requests = 0;
-        MaxUp = Limit(m, "maxUp");
-        MaxDown = Limit(m, "maxDown");
-        MaxRequests = Limit(m, "maxRequests");
+        if (m.S("more") != "True")
+        {
+            Up = Down = Requests = 0;
+            MaxUp = Limit(m, "maxUp");
+            MaxDown = Limit(m, "maxDown");
+            MaxRequests = Limit(m, "maxRequests");
+        }
         var pages = new Dictionary<string, string>();
         Func<string, bool> wanted = key => key.StartsWith("read-") ? m.S("reading") == "True" :
             !key.StartsWith("notes-") || m.S("notes") == "True";
@@ -397,12 +413,20 @@ static class Nutstore
                 throw new IOException("请先连接坚果云");
             }
             var a = Load();
-            if (op == "cloudStatus") return a.Status();
+            if (op == "cloudStatus") { RememberDevice(a); return a.Status(); }
             if (m.S("space") != a.Space()) throw new IOException("同步目录已变化");
             switch (op)
             {
             case "cloudScan": return Scan(a, m);
+            case "cloudTime": return ServerTime;
             case "cloudUsage": return new { up = Up, down = Down, requests = Requests };
+            case "cloudObjectDelete":
+                var key = m.S("key");
+                if (!Regex.IsMatch(key, @"\A[A-F0-9]{64}\.[a-zA-Z0-9]+\z")) throw new IOException("云端文件标识无效");
+                Request(a, "DELETE", a.Root() + ObjectName(key.Substring(0, 64), key.Substring(64)), null, true);
+                return true;
+            case "cloudIdentity":
+                return Disk.Hash(Utf8.GetBytes(a.Space() + "\n" + m.S("value"))).Substring(0,32).ToLowerInvariant();
             case "cloudInspect": return Inspect(m);
             case "cloudUpload": Upload(a, m); return null;
             case "cloudPull": return Pull(a, m);

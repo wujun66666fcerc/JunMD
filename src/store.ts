@@ -1,5 +1,5 @@
 import { choose, host, messages } from './bridge'
-import { cloud, cloudChanged, sync } from './cloud'
+import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
 import type { ListExit } from './writing'
 import type { LucideIcon } from 'lucide-react'
@@ -67,6 +67,8 @@ type Session = {
   remindAt?: number
   autoCheck?: boolean
   cloudPaused?: boolean
+  cloudWriters?: Record<string, string[]>
+  cloudRemoved?: Record<string, Record<string, number>>
   cloudTraffic?: Record<string, import('./cloudTraffic').Traffic>
   cloudOptions?: Record<string, import('./cloudReading').Options>
   records: Record<string, Meta>
@@ -148,6 +150,7 @@ export const ui = {
   checkStatus: '',
   focus: false,
   toast: '',
+  selecting: false,
   selected: [] as string[],
   rename: '',
   prefs: false,
@@ -502,6 +505,7 @@ export async function relink(id: string) {
   const data = await host<FileData>('read', { path })
   if (m.path !== prior || renames.has(id)) return toast('文件位置已变化，请重新定位')
   delete m.userFile
+  removedLocally(m)
   delete m.cloud
   m.path = path
   m.name = base(path)
@@ -1007,7 +1011,7 @@ export function treeBusy() {
 // A library entry alone never grants permission to move an original.
 // Wait for previous writes and hold the same writer as rename until both
 // the native batch and all in-memory paths have been committed.
-export async function applyTree(next: Entry[], selected: string[], label?: string) {
+export async function applyTree(next: Entry[], selected: string[], label?: string, fromCloud = false) {
   if (treeBusy()) return false
   const rows = flatten(next)
   const groups = new Map(rows.map(({ node }) => [node.id, node.name]))
@@ -1024,6 +1028,10 @@ export async function applyTree(next: Entry[], selected: string[], label?: strin
     s.tree = next
     ui.selected = selected
     change()
+    if (!fromCloud && cloud.user) {
+      const linked = Object.values(s.records).find((m) => m.cloud?.space === cloud.user!.space)
+      if (linked) cloudChanged(linked)
+    }
   }
   if (!moves.length) {
     commitTree()

@@ -3,8 +3,18 @@ import { Cloud, ExternalLink, RefreshCw } from 'lucide-react'
 import { options as cloudOptions, toggleOption, resumeNow } from './cloudSession'
 import { totals } from './cloudTraffic'
 import { host } from './bridge'
-import { cloud, cloudLabel, configure, isSynced, sync, addCloud, toggleCloudPause, traffic } from './cloud'
-import { active, ask, meta, s, warn, emit, change } from './store'
+import {
+  cloud,
+  cloudLabel,
+  configure,
+  isSynced,
+  sync,
+  selectDocuments,
+  eraseCloud,
+  toggleCloudPause,
+  traffic,
+} from './cloud'
+import { ask, s, warn, emit, change } from './store'
 import './cloud.css'
 
 function bytes(n: number) {
@@ -14,6 +24,9 @@ function bytes(n: number) {
 export function CloudSettings() {
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const [reuse, setReuse] = useState(true)
+  const [query, setQuery] = useState('')
   const [folder, setFolder] = useState('JunMD')
   const { user, busy, error, notice, conflicts, trash } = cloud
   const [prefs, setPrefs] = useState({ notes: true, reading: true, style: false })
@@ -22,6 +35,17 @@ export function CloudSettings() {
     cloud.resume && Object.values(s.records).find((m) => isSynced(m) && m.cloud!.id === cloud.resume!.id)
   const choices = (
     <div className="cloudChoices">
+      {!user && Object.values(s.records).some((m) => m.path && !m.cloud) && (
+        <label>
+          <input
+            type="checkbox"
+            checked={reuse}
+            disabled={busy}
+            onChange={(e) => setReuse(e.target.checked)}
+          />
+          直接同步本机同名且内容相同的文档
+        </label>
+      )}
       {(
         [
           ['notes', '同步笔记和标签'],
@@ -47,14 +71,15 @@ export function CloudSettings() {
           {name}
         </label>
       ))}
-      <small>
-        仅限已加入的文档。笔记含心得、标记和摘录。续读会记录上次阅读位置，可一并带入主题、字号、行距和正文宽度。
-      </small>
     </div>
   )
   const usage = user ? totals(traffic()) : null
-  const current = meta(active().doc)
+
   const count = Object.values(s.records).filter(isSynced).length
+  const remote = cloud.library.filter((f) => !f.local)
+  const visible = [...remote, ...cloud.library.filter((f) => f.local)].filter((f) =>
+    (f.folder + '/' + f.name).toLowerCase().includes(query.trim().toLowerCase()),
+  )
   const invalid = busy || !account.trim() || !password.trim() || !folder.trim()
   const options = { account, password, folder }
   async function disconnect() {
@@ -93,7 +118,7 @@ export function CloudSettings() {
         <>
           <div className="cloudState">
             <div>
-              <strong>已加入 {count} 篇文档</strong>
+              <strong>{count ? '本机同步 ' + count + ' 篇' : '未添加文档'}</strong>
               <small role="status" className={error ? 'error' : ''}>
                 {cloudLabel()}
               </small>
@@ -118,6 +143,60 @@ export function CloudSettings() {
               </button>
             </div>
           )}
+          <div className="cloudManage">
+            <button className="cloudPick" disabled={busy} onClick={selectDocuments}>
+              选择文档
+            </button>
+            {!!cloud.library.length && (
+              <button
+                className="cloudListToggle"
+                aria-expanded={expanded}
+                onClick={() => {
+                  setExpanded(!expanded)
+                  setQuery('')
+                }}
+              >
+                {expanded ? '收起列表' : '云端文档（' + cloud.library.length + '）'}
+                {!expanded && !!remote.length && <span>{remote.length} 篇可恢复</span>}
+              </button>
+            )}
+          </div>
+          {expanded && !!cloud.library.length && (
+            <div className="cloudFiles">
+              {(cloud.library.length > 6 || query) && (
+                <input
+                  aria-label="搜索云端文档"
+                  placeholder="搜索云端文档"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              )}
+              <div className="scroller">
+                {visible.map((f) => (
+                  <div className="cloudFile" key={f.id}>
+                    <div>
+                      <strong title={f.folder + ' / ' + f.name}>{f.name}</strong>
+                      <small>
+                        {f.folder && f.folder + ' · '}
+                        {f.expires
+                          ? '保留至 ' + new Date(f.expires).toLocaleString()
+                          : (f.local ? '本机已同步' : '本机未保留') + ' · ' + f.count + ' 台设备'}
+                      </small>
+                    </div>
+                    {!f.local && (
+                      <button disabled={busy} onClick={() => sync({ action: 'download', id: f.id })}>
+                        恢复到本机
+                      </button>
+                    )}
+                    <button className="cloudErase" disabled={busy} onClick={() => void eraseCloud(f)}>
+                      删除云端副本
+                    </button>
+                  </div>
+                ))}
+                {!visible.length && <small>未找到文档</small>}
+              </div>
+            </div>
+          )}
           {choices}
           <div className="cloudSaving">
             <label>
@@ -137,22 +216,12 @@ export function CloudSettings() {
                 近 31 天本机估算 · 上传 {bytes(usage.up)} / 400 MB · 下载 {bytes(usage.down)} / 1,200 MB
               </small>
             )}
-            <small>达到保护线后仅手动同步。用量不含其他设备或应用，以坚果云为准。</small>
-            <small>
-              启动时同步一次，连续修改合并上传，空闲时每 30 分钟检查一次。换电脑前可点工具栏的刷新按钮。
-            </small>
-            {cloud.usage && (
-              <small>
-                本次上传 {bytes(cloud.usage.up)} · 下载 {bytes(cloud.usage.down)} · {cloud.usage.requests}{' '}
-                次请求（估算）
-              </small>
-            )}
           </div>
           {cloud.missing.map((m) => (
             <div className="cloudRow" key={m.id}>
               <div>
                 <strong>{m.name}</strong>
-                <small>找不到本机原件。下载后将改为同步 UserData 下的新副本，原路径不写入。</small>
+                <small>找不到本机原件，可下载新副本。</small>
               </div>
               <button disabled={busy} onClick={() => sync({ action: 'recover', id: m.id })}>
                 下载副本
@@ -163,7 +232,7 @@ export function CloudSettings() {
             <div className="cloudRow" key={c.id}>
               <div>
                 <strong>{c.name} · 改稿冲突</strong>
-                <small>同步本机版本，其他改稿另存到本机 Home。尚未下载时保留首个有效版本。</small>
+                <small>保留当前版本，其他改稿另存为副本。</small>
               </div>
               <button
                 disabled={busy}
@@ -173,26 +242,6 @@ export function CloudSettings() {
               </button>
             </div>
           ))}
-          {current?.path && (
-            <div className="cloudRow">
-              <div>
-                <strong>{current.name}</strong>
-                <small>
-                  {isSynced(current)
-                    ? '当前文档已加入同步'
-                    : current.cloud
-                      ? '已关联其他同步目录'
-                      : '当前文档仅保存在本机'}
-                </small>
-              </div>
-              {!current.cloud && (
-                <button disabled={busy} onClick={() => addCloud(current.id)}>
-                  加入同步
-                </button>
-              )}
-            </div>
-          )}
-          <p>在文档库选中一篇或多篇文档，右键选择「加入坚果云同步」。新下载的文档放在 Home。</p>
           {!!trash.length && (
             <details>
               <summary>云端回收站（{trash.length}）</summary>
@@ -202,6 +251,9 @@ export function CloudSettings() {
                   <button disabled={busy} onClick={() => sync({ action: 'restore', id: r.id })}>
                     恢复为新副本
                   </button>
+                  <button disabled={busy} className="cloudErase" onClick={() => void eraseCloud(r)}>
+                    删除云端副本
+                  </button>
                 </div>
               ))}
             </details>
@@ -209,7 +261,7 @@ export function CloudSettings() {
         </>
       ) : (
         <>
-          <p>在每台电脑上填写同一账号和目录。连接后会下载已有的 JunMD 云端文档，本机文档由你逐篇加入。</p>
+          <p>在其他电脑上使用相同账号和目录即可同步。</p>
           <fieldset
             disabled={busy}
             onChange={() => {
@@ -247,17 +299,13 @@ export function CloudSettings() {
             </label>
           </fieldset>
           {choices}
-          <small>
-            在坚果云「账户信息 → 安全选项」中为 JunMD 生成应用密码。请使用专用的一级目录，首次连接时自动创建。
-          </small>
+          <small>请使用独立目录，首次连接时自动创建。</small>
           <div role="status" className={error ? 'error' : ''}>
             {busy ? '正在连接坚果云…' : error || notice}
           </div>
         </>
       )}
-      <small className="cloudHint">
-        同步 Markdown 和 JunMD 随文图片。外部图片和分类留在本机。云端未做端到端加密。
-      </small>
+      {!user && <small className="cloudHint">云端内容未做端到端加密，请使用个人账号。</small>}
       {!user && (
         <footer>
           {error.includes('本机授权') && <button onClick={disconnect}>清除授权</button>}
@@ -268,7 +316,7 @@ export function CloudSettings() {
             className="primary"
             disabled={invalid}
             onClick={() => {
-              void configure('cloudConnect', options, prefs)
+              void configure('cloudConnect', options, prefs, reuse)
               setPassword('')
             }}
           >

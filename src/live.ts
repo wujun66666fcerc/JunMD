@@ -10,17 +10,76 @@ import {
   showImageEdge,
   selected,
   runOffset,
+  revealCaret,
 } from './cursor'
 import { cellText, type Command } from './table'
 import { enter, erase, listErase, quoteErase, type Edit } from './writing'
-import { toast } from './store'
+import { emit, projectionPending, toast } from './store'
+import { flushSync } from 'react-dom'
+
+// An ordinary insertion changes neither the start of this paragraph nor
+// any Markdown delimiters. A later action can use other sections, so refresh
+// their offsets before the browser moves focus, selection or starts an IME.
+const simple = /^[\p{L}\p{N}\p{M}\u3000-\u303f，。；：！？、 ]+$/u
+export function projectTyping(
+  root: HTMLElement,
+  source: string,
+  from: number,
+  text: string,
+  composed: boolean,
+  projected: WeakSet<Element>,
+) {
+  if (!simple.test(text)) return false
+  const r = selected(root)
+  const node = r?.startContainer
+  if (!r?.collapsed || !(node instanceof Text)) return false
+  const run = node.parentElement
+  if (!run?.matches('p > [data-run="0"]:only-child') || run.childNodes.length !== 1) return false
+  const start = Number(run.closest('section')?.dataset.from)
+  const offset = from - start
+  const length = node.length - (composed ? text.length : 0)
+  if (
+    !Number.isInteger(start) ||
+    offset < 0 ||
+    offset > length ||
+    r.startOffset !== offset + (composed ? text.length : 0)
+  )
+    return false
+  const line = source.slice(start, start + length)
+  // A single literal paragraph only. Never infer source from rendered text.
+  if (
+    (source[start + length] && source[start + length] !== '\n') ||
+    !line.trim() ||
+    (!offset && text.startsWith(' ')) ||
+    /^(?:\s|[.#*>+_~-]|\d+[.)])/.test(line)
+  )
+    return false
+  if (composed) {
+    // Native IME has already inserted the final conversion. Only reuse the
+    // existing node if the entire run matches the expected source edit.
+    if (node.data !== line.slice(0, offset) + text + line.slice(offset)) return false
+    projected.add(run.parentElement!)
+    return true
+  }
+  if (node.data !== line) return false
+  projected.add(run.parentElement!)
+  node.insertData(offset, text)
+  const sel = getSelection()!
+  sel.collapse(node, offset + text.length)
+  revealCaret(root, sel.getRangeAt(0))
+  return true
+}
+export function flushProjection() {
+  if (projectionPending()) flushSync(emit)
+}
 
 type Context = {
   root: HTMLElement | null
-  value: string
+  doc: { text: string }
   block: (node: Node) => Block | undefined
   offsets: () => number[]
   pairComposition: (from: number, to: number, data: string) => boolean
+  commitComposition: (from: number, text: string) => boolean
   commit: (op: Edit, merge?: boolean) => void
   begin: (at: number, end?: number) => void
   setCell: (cell: HTMLTableCellElement | null) => void
@@ -82,7 +141,7 @@ function nav(c: Context, e: KeyboardEvent, cell: HTMLTableCellElement) {
     else if (!backwards) {
       const after = table.closest('section')!.querySelector('.afterBlock [data-run]')?.firstChild
       if (after) getSelection()?.collapse(after, 0)
-      else c.begin(c.value[b.to] === '\n' ? b.to + 1 : b.to)
+      else c.begin(c.doc.text[b.to] === '\n' ? b.to + 1 : b.to)
     }
   }
   return true
@@ -114,6 +173,12 @@ function leaveStop(left: boolean, extend: boolean) {
 }
 function key(c: Context, e: KeyboardEvent) {
   if (e.defaultPrevented || c.composing.current || e.isComposing) return
+  // End must be able to reach the closing delimiter before Enter splits
+  // a list item. Reveal markers on explicit navigation, after landing.
+  if (/^(Home|End|ArrowLeft|ArrowRight|ArrowUp|ArrowDown)$/.test(e.key)) {
+    for (let el = elementOf(getSelection()?.focusNode ?? null); el && el !== c.root; el = el.parentElement)
+      el.classList.remove('landed')
+  }
   // Text insertion is handled by beforeinput. Do not resolve DOM ranges
   // and Markdown coordinates a second time on every printable keydown.
   if (
@@ -131,7 +196,7 @@ function key(c: Context, e: KeyboardEvent) {
   const block = c.block(r.startContainer)
   const code = !!el?.closest(literalSelector)
   if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.shiftKey && code && r.collapsed) {
-    const clear = eraseEmptyFence(c.value, block, from, to)
+    const clear = eraseEmptyFence(c.doc.text, block, from, to)
     if (clear) {
       e.preventDefault()
       return c.commit(clear)
@@ -167,16 +232,16 @@ function key(c: Context, e: KeyboardEvent) {
   } else if (e.key === 'Enter') {
     e.preventDefault()
     if (el?.closest('.afterBlock')) {
-      c.commit({ from, to, text: c.value.endsWith('\n') ? '\n' : '\n\n' })
+      c.commit({ from, to, text: c.doc.text.endsWith('\n') ? '\n' : '\n\n' })
       return
     }
     const fence = el?.closest('.mdFence')
     if (fence && fence.previousElementSibling) {
-      const pos = block!.to - (c.value[block!.to - 1] === '\n' ? 1 : 0)
+      const pos = block!.to - (c.doc.text[block!.to - 1] === '\n' ? 1 : 0)
       c.commit({ from: pos, to: pos, text: '\n\n' })
     } else if (fence?.nextElementSibling?.nextElementSibling?.matches('.mdFence')) {
-      c.begin(c.value.indexOf('\n', from) + 1)
-    } else c.commit(enter(c.value, from, to, e.shiftKey, code, block))
+      c.begin(c.doc.text.indexOf('\n', from) + 1)
+    } else c.commit(enter(c.doc.text, from, to, e.shiftKey, code, block))
   }
 }
 
@@ -198,7 +263,7 @@ function before(c: Context, e: InputEvent) {
     if (from !== to) return update(c, from, to, '', false)
     const back = kind.endsWith('Backward')
     if (kind === 'deleteContentBackward' && elementOf(r.startContainer)?.closest(literalSelector)) {
-      const clear = eraseEmptyFence(c.value, c.block(r.startContainer), from, to)
+      const clear = eraseEmptyFence(c.doc.text, c.block(r.startContainer), from, to)
       if (clear) return c.commit(clear)
     }
     if (cell && (back ? from <= Number(cell.dataset.start) : from >= Number(cell.dataset.end))) return
@@ -223,19 +288,19 @@ function before(c: Context, e: InputEvent) {
     const literal = !!elementOf(r.startContainer)?.closest(literalSelector)
     if ((kind === 'deleteContentBackward' || kind === 'deleteContentForward') && !cell && !literal) {
       const block = c.block(r.startContainer)
-      const join = block?.items && listErase(c.value, from, block, back)
+      const join = block?.items && listErase(c.doc.text, from, block, back)
       if (join) return c.commit(join)
       if (elementOf(r.startContainer)?.closest('blockquote')) {
-        const edit = quoteErase(c.value, from, back, block)
+        const edit = quoteErase(c.doc.text, from, back, block)
         if (edit) return c.commit(edit)
       }
     }
-    const cut = erase(c.value, from, back, literal)
+    const cut = erase(c.doc.text, from, back, literal)
     // In the projected editor the physical line breaks around the body
     // delimit the language and closing marker. Only an explicit selection
     // or a source edit may remove them, including for word/line deletion.
     const block = c.block(r.startContainer)
-    const body = block?.type === 'fence' && fenceBody(c.value, block.from, block.to)
+    const body = block?.type === 'fence' && fenceBody(c.doc.text, block.from, block.to)
     const crossesFence = (a: number, b: number) =>
       body &&
       ((a < body.h.body && b >= body.h.body) ||
@@ -255,7 +320,7 @@ function before(c: Context, e: InputEvent) {
       }
     }
     if (crossesFence(cut.from, cut.to)) return
-    const line = c.value.slice(from ? c.value.lastIndexOf('\n', from - 1) + 1 : 0, from)
+    const line = c.doc.text.slice(from ? c.doc.text.lastIndexOf('\n', from - 1) + 1 : 0, from)
     if (
       back &&
       !cell &&
@@ -263,14 +328,14 @@ function before(c: Context, e: InputEvent) {
       /^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|>\s+|#{1,6}\s+)$/.test(line)
     )
       cut.from = from - line.length
-    if (back && cell && c.value.slice(from - 2, from) === '\\|') cut.from--
+    if (back && cell && c.doc.text.slice(from - 2, from) === '\\|') cut.from--
     const photo = adjacentImage(r.startContainer, from, back)
     if (photo) return c.commit({ from: Number(photo.dataset.start), to: Number(photo.dataset.end), text: '' })
     c.commit({ ...cut, undoCaret: from }, true)
   } else if (kind === 'insertParagraph' || kind === 'insertLineBreak')
     c.commit(
       enter(
-        c.value,
+        c.doc.text,
         from,
         to,
         kind === 'insertLineBreak',
@@ -298,7 +363,15 @@ export function useLive(
     const down = (e: KeyboardEvent) => {
       if (!(e.target as Element).closest('button,.zoomGrip')) key(now.current, e)
     }
-    const input = (e: Event) => before(now.current, e as InputEvent)
+    const boundaries = ['pointerdown', 'paste', 'cut', 'drop', 'contextmenu', 'wheel', 'blur']
+    const prepare = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.key.length !== 1 || !simple.test(e.key)) flushProjection()
+    }
+    const input = (event: Event) => {
+      const e = event as InputEvent
+      if (e.inputType !== 'insertText' || !simple.test(e.data ?? '')) flushProjection()
+      before(now.current, e)
+    }
     const watch = () => {
       if (now.current.composing.current) return
       const range = selected(root)
@@ -309,13 +382,14 @@ export function useLive(
       now.current.setCell(range.collapsed ? (cellAt(node) ?? null) : null)
     }
     const start = () => {
+      flushProjection()
       const c = now.current
       const [from, to] = c.offsets()
       // Keep native IME preedit inside a single text run, including replacement
       // of a selection that crosses multiple React-managed sections.
       const range = selected(root)
       const index = Number(elementOf(range?.startContainer ?? null)?.closest('section')?.dataset.block ?? -1)
-      composing = { from, to, index, value: c.value }
+      composing = { from, to, index, value: c.doc.text }
       if (range && !range.collapsed && range.startContainer !== range.endContainer) c.begin(from)
       c.composing.current = true
     }
@@ -326,16 +400,19 @@ export function useLive(
       const { from, to, value, index } = composing
       composing = undefined
       // Let the platform own the preedit range. Only commit the final conversion.
-      // Chromium mutates the preedit DOM even when the final text moves
-      // into a new section. Invalidate the original projection on commit,
-      // replacement and cancellation, including identical old/new HTML.
+      // Reuse an exact plain conversion. Chromium may have changed other
+      // nodes on replacement or cancellation, even with identical HTML.
+      // Repair the original section in every other case.
+      if (value === c.doc.text && from === to && e.data && c.commitComposition(from, e.data)) return
       c.refresh(from, to, index)
-      if (value !== c.value) {
+      if (value !== c.doc.text) {
         return toast('输入期间文档发生变化，请重新输入')
       }
       if (e.data && value.slice(from, to) !== e.data && !c.pairComposition(from, to, e.data))
         update(c, from, to, e.data, false)
     }
+    window.addEventListener('keydown', prepare, true)
+    for (const type of boundaries) window.addEventListener(type, flushProjection, true)
     root.addEventListener('keydown', down)
     root.addEventListener('beforeinput', input)
     root.addEventListener('compositionstart', start)
@@ -343,6 +420,8 @@ export function useLive(
     document.addEventListener('selectionchange', watch)
     return () => {
       now.current.composing.current = false
+      window.removeEventListener('keydown', prepare, true)
+      for (const type of boundaries) window.removeEventListener(type, flushProjection, true)
       root.removeEventListener('keydown', down)
       root.removeEventListener('beforeinput', input)
       root.removeEventListener('compositionstart', start)

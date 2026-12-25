@@ -105,3 +105,66 @@ try {
   await quit()
 }
 assert.equal(fs.readFileSync(file, 'utf8'), '\ufeff' + body)
+
+// Vary the prefix so some inline formatting sits right at a soft wrap.
+// Measure glyphs on screen, since code blocks above them can change height.
+const mixed = [
+  '开头',
+  ...Array.from(
+    { length: 54 },
+    (_, i) => '~~~js\nconst answer = 42\n~~~\n\n' + '山'.repeat(15 + i) + '**加粗内容** 继续走过山坡。',
+  ),
+  '结尾\n\n'.repeat(24),
+].join('\r\n\r\n')
+const mixedPath = path.join(profile, '换行位置.md')
+fs.writeFileSync(mixedPath, mixed)
+const app = await launch([mixedPath], path.relative(root, profile) + '/mixed')
+try {
+  const { page, delay } = app
+  await page.setViewportSize({ width: 1180, height: 820 })
+  await page.waitForSelector('.paper.read strong')
+  await delay(230)
+  const index = await page.locator('.paper strong').evaluateAll((items) => {
+    const widths = items.map((n) => n.getBoundingClientRect().left)
+    return widths.indexOf(Math.max(...widths))
+  })
+  const bold = page.locator('.paper strong').nth(index)
+  const glyph = () =>
+    bold.evaluate((el) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      let n
+      while ((n = walk.nextNode())) {
+        if (!n.data.includes('加粗')) continue
+        const range = new Range()
+        range.setStart(n, 1)
+        range.setEnd(n, 2)
+        const r = range.getBoundingClientRect()
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+      }
+    })
+  await bold.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await delay(160)
+  const before = await glyph()
+  await page.mouse.dblclick(before.x, before.y)
+  await page.waitForSelector('.paper.live')
+  await delay(170)
+  const edit = await glyph()
+  await page.mouse.dblclick(edit.x, edit.y)
+  await page.waitForSelector('.paper.read')
+  await delay(170)
+  const after = await glyph()
+  console.log('soft wrap', before, edit, after)
+  for (const point of [edit, after])
+    for (const key of ['x', 'y']) assert(Math.abs(point[key] - before[key]) <= 1.1, key + ' moved near wrap')
+  await page.mouse.dblclick(after.x, after.y)
+  await page.waitForSelector('.paper.live')
+  await delay(150)
+  await page.keyboard.press('Control+e')
+  await page.waitForSelector('.paper.read')
+  await delay(150)
+  assert(Math.abs((await glyph()).y - before.y) <= 1.1, 'Ctrl+E moved the visible line')
+  assert.deepEqual(app.errors, [])
+} finally {
+  await app.quit()
+}
+assert.equal(fs.readFileSync(mixedPath, 'utf8'), mixed)

@@ -4,20 +4,38 @@ import type { Spot } from './model'
 
 // A whole list, table or long paragraph can be one section. Remember a
 // character on the reading line without putting any document text in history.
-export function readingLine(view: HTMLElement, section: HTMLElement): Spot['line'] {
+export function readingLine(
+  view: HTMLElement,
+  section: HTMLElement,
+  hit?: Range | null,
+  y?: number,
+): Spot['line'] {
   const box = view.getBoundingClientRect()
-  const line = box.top + 58
-  const point = document.caretRangeFromPoint(box.left + box.width / 2, line)
+  const line = y ?? box.top + 58
+  const point = hit ? hit.cloneRange() : document.caretRangeFromPoint(box.left + box.width / 2, line)
   const node = point?.startContainer
   if (!point || !(node instanceof Text) || !node.length || !section.contains(node)) return
   const parent = node.parentElement!
-  if (parent.closest('[data-ui],.photo,.diagram,.inlineFormula,svg,pre')) return
-  const container = parent.closest<HTMLElement>('p,li,td,th,h1,h2,h3,h4,h5,h6')
+  if (parent.closest('[data-ui],.photo,.diagram,.inlineFormula,svg') || (!hit && parent.closest('pre')))
+    return
+  const container = parent.closest<HTMLElement>('p,li,td,th,h1,h2,h3,h4,h5,h6,pre')
   if (!container) return
-  const offset = Math.min(node.length - 1, point.startOffset)
-  point.setStart(node, offset)
-  point.setEnd(node, offset + 1)
-  const rect = point.getBoundingClientRect()
+  let offset = Math.min(node.length - 1, point.startOffset)
+  function glyph(at: number) {
+    const r = new Range()
+    r.setStart(node!, at)
+    r.setEnd(node!, at + 1)
+    return r.getBoundingClientRect()
+  }
+  let rect = glyph(offset)
+  // At a soft wrap the same caret offset can denote either line.
+  if (offset && (line < rect.top || line > rect.bottom)) {
+    const prev = glyph(offset - 1)
+    if (Math.abs(prev.top + prev.height / 2 - line) < Math.abs(rect.top + rect.height / 2 - line)) {
+      rect = prev
+      offset--
+    }
+  }
   if (!rect.height || Math.abs(rect.top + rect.height / 2 - line) > 36) return
   const tag = container.tagName
   let at = offset

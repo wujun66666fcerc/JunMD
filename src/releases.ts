@@ -5,6 +5,13 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.9.4',
+    {
+      优化: ['长文中连续打字或用中文输入法组词时，减少其他段落和笔记的重复刷新。'],
+      修复: ['双击切换编辑时保持所点文字的位置，减少行尾换行和页面跳动。'],
+    },
+  ],
+  [
     '1.9.3',
     {
       新增: [

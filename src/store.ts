@@ -111,7 +111,7 @@ export type Actions = {
   closeNote: () => boolean
   jump: (j: Jump) => void
   find: (replace?: boolean) => void
-  finish: () => void
+  finish: (switchingToRead?: boolean) => void
   insert: (s: string, target: Insertion) => void
 }
 const first = pane()
@@ -208,7 +208,18 @@ export const subscribe = (fn: () => void) => {
   }
 }
 export const snapshot = () => version
+let projectionTimer = 0
+export const projectionPending = () => !!projectionTimer
+// Background progress has no effect on the editor. A pending render will
+// include these labels after the burst without interrupting the next key.
+export function emitStatus() {
+  if (!projectionPending()) emit()
+}
 export function emit() {
+  if (projectionTimer) {
+    clearTimeout(projectionTimer)
+    projectionTimer = 0
+  }
   version++
   listeners.forEach((fn) => fn())
 }
@@ -595,6 +606,7 @@ function shiftAnchors<T>(
   return Object.keys(next).length ? next : undefined
 }
 type Change = {
+  projected?: boolean
   disk?: ReturnType<typeof normalize>
   paragraphBreak?: number
   from: number
@@ -688,7 +700,14 @@ export function edit(d: Doc, text: string, op: Change) {
     d.changed ||= now
     scheduleAutosave(d, now)
   }
-  change()
+  // Text, history, recovery and autosave are current on every keystroke.
+  // Only the full view update can wait when the active run already shows it.
+  if (op.projected) {
+    changes++
+    schedule()
+    clearTimeout(projectionTimer)
+    projectionTimer = window.setTimeout(emit, 100)
+  } else change()
 }
 export function history(p: Pane, redo: boolean, [caret, end]: number[], backward: boolean) {
   const d = docs[p.doc]
@@ -1191,7 +1210,7 @@ export function mode(p: Pane, m: Mode) {
     leaving = m === 'read' && (dirty(docs[id]) || docs[id]?.busy)
   const a = actions[p.id]
   a?.capture()
-  a?.finish()
+  a?.finish(m === 'read')
   p.mode = m
   change()
   if (leaving)
@@ -1323,7 +1342,7 @@ export async function checkUpdates(automatic = false) {
   lastCheck = Date.now()
   const id = ++checkId
   ui.checkStatus = '正在检查…'
-  emit()
+  emitStatus()
   try {
     const result = await host<NonNullable<typeof ui.update>>('updates', {
       feed: s.feed || '',
@@ -1344,7 +1363,7 @@ export async function checkUpdates(automatic = false) {
       ui.checkStatus = '检查失败 · ' + (e as Error).message
     }
   }
-  emit()
+  emitStatus()
 }
 export function deferUpdate(skip: boolean) {
   const version = ui.update?.version

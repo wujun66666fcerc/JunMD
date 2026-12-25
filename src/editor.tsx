@@ -99,7 +99,7 @@ import {
 import { Insert, blockTemplates, type BlockKind } from './insert'
 import { TableTools } from './tableTools'
 import { runOffset, pointAt, setLiveRange, selected, cellAt, cellIndex, elementOf, expose } from './cursor'
-import { useLive, cellInput } from './live'
+import { useLive, cellInput, projectTyping, flushProjection } from './live'
 import {
   format,
   insertFence,
@@ -116,8 +116,27 @@ import {
 import { indentLines, styleLines } from './lineCommands'
 import { hint, resolveKey, bindings, type Action } from './shortcuts'
 type Items = Parameters<typeof menu>[2]
+const projectedParagraphs = new WeakSet<Element>()
 const Output = memo(function Output({ html }: { html: string }) {
-  return <div className="rendered" dangerouslySetInnerHTML={{ __html: html }} />
+  function render(root: HTMLDivElement | null) {
+    if (!root) return
+    const paragraph = root.firstElementChild
+    if (paragraph && projectedParagraphs.delete(paragraph)) {
+      // A click can flush pending offsets during pointerdown. Replacing its
+      // target would leave the caret at the previous typing position.
+      const next = document.createElement('template')
+      next.innerHTML = html
+      const first = next.content.firstChild
+      if (first && paragraph.isEqualNode(first)) {
+        first.remove()
+        while (paragraph.nextSibling) paragraph.nextSibling.remove()
+        root.append(next.content)
+        return
+      }
+    }
+    root.innerHTML = html
+  }
+  return <div className="rendered" ref={render} />
 })
 // Selecting a pane or opening its menu should not reconcile thousands of
 // unchanged Markdown sections. Only content and rendering inputs matter.
@@ -473,6 +492,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     | {
         at: number
         y: number
+        line?: ReturnType<typeof readingLine>
         lineY?: number
         row?: number
         anchor?: ReturnType<typeof readAnchor>
@@ -563,6 +583,8 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (e.defaultPrevented || !e.cancelable || composing.current || e.isComposing || e.target !== el) return
       const back = e.inputType === 'deleteContentBackward'
       if (!back && (e.inputType !== 'insertText' || !pairKey(e.data))) return
+      // Pair skipping may move the selection without changing any text.
+      flushProjection()
       const [from, to] = range()
       if (from === to && tryPair(from, back ? null : e.data)) e.preventDefault()
     }
@@ -574,11 +596,30 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     () => restoreZoom(section, m.codeZoom, m.formulaZoom, m.codeSize),
     [blocks, p.mode, live, revision, s.prefs.theme, m.codeZoom, m.formulaZoom, m.codeSize],
   )
+  function project(from: number, text: string, composed = false) {
+    return !!(
+      live &&
+      !find &&
+      !flash &&
+      !d.exit &&
+      !photo &&
+      !cell &&
+      !composing.current &&
+      paper.current &&
+      panes(s.layout).length === 1 &&
+      projectTyping(paper.current, d.text, from, text, composed, projectedParagraphs)
+    )
+  }
   useLive(live, paper, {
-    value: d.text,
+    doc: d,
     block: (node) => blocks[Number(elementOf(node)?.closest('section')?.dataset.block)],
     offsets: range,
     pairComposition,
+    commitComposition: (from, text) => {
+      if (pairKey(text) || !project(from, text, true)) return false
+      commit({ from, to: from, text }, false, undefined, true)
+      return true
+    },
     commit,
     begin,
     setCell,
@@ -677,7 +718,14 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       return
     }
     if (targetSpot.current && !raw) {
-      const { at, y, row, lineY } = targetSpot.current
+      const { at, y, row, lineY, line } = targetSpot.current
+      const block = section(at)
+      const glyph = block && line ? lineScroll(sc, block, line) : undefined
+      if (glyph !== undefined) {
+        sc.scrollTop = glyph
+        sync.current.set(sc, sc.scrollTop)
+        return
+      }
       // A list is one section. Its preceding items can rewrap on entering
       // edit mode, so restoring its top can put the actual caret off screen.
       if (live && lineY !== undefined && paper.current) {
@@ -688,7 +736,6 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
           return
         }
       }
-      const block = section(at)
       const item = (row !== undefined ? block?.querySelectorAll('tr')[row] : block) ?? block
       if (item) {
         sc.scrollTop += item.getBoundingClientRect().top - sc.getBoundingClientRect().top - y
@@ -718,7 +765,26 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       !isEdit && !code && spot.y > 0 && spot.rawProgress === undefined ? { spot, y: sc.scrollTop } : null
     setOffset(spot.offset)
   }
-  function finish() {
+  function finish(switchingToRead = false) {
+    // Ctrl+E has no click. Prefer the caret only while it is in view.
+    if (switchingToRead && live && !targetSpot.current && scroll.current && paper.current) {
+      const sc = scroll.current
+      const box = sc.getBoundingClientRect()
+      const hit = selected(paper.current)
+      const rect = hit?.collapsed && hit.getBoundingClientRect()
+      const visible = rect && rect.height && rect.bottom > box.top && rect.top < box.bottom
+      const item = visible
+        ? elementOf(hit!.startContainer)?.closest('section')
+        : nearest(sc.scrollTop + 58, true)
+      const line =
+        item && (visible ? readingLine(sc, item, hit, rect.top + rect.height / 2) : readingLine(sc, item))
+      if (item && line)
+        targetSpot.current = {
+          at: Number(item.dataset.from),
+          y: item.getBoundingClientRect().top - box.top,
+          line,
+        }
+    }
     notes.cancelAttach()
     window.getSelection()?.removeAllRanges()
     caret.current = null
@@ -798,7 +864,13 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       horizontal.current = null
       // Either endpoint of a restored selection can touch a hidden diagram or formula.
       const right = at === end ? left : pointAt(b, end, { outside })
-      setLiveRange(paper.current, backward ? right : left, backward ? left : right, reveal && !spot)
+      setLiveRange(
+        paper.current,
+        backward ? right : left,
+        backward ? left : right,
+        reveal && !spot,
+        !!spot?.line,
+      )
       setCell(cellAt(right.node) ?? null)
       return
     }
@@ -814,7 +886,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     window.getSelection()?.removeAllRanges()
     applyCaret()
   }
-  function commit(op: Edit, merge = false, insertion?: Insertion) {
+  function commit(op: Edit, merge = false, insertion?: Insertion, composed = false) {
     const original = op
     op = listEdit(d.text, blocks, op, d.exit, live)
     if (
@@ -875,9 +947,12 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       merge && op === original && !text.includes('\n')
         ? { owner: paper, kind: text ? 'insert' : start > from ? 'backspace' : 'delete', start, end: at }
         : undefined
+    const projected =
+      op === original && (composed || !!(typing && from === to && !insertion && project(from, text)))
     edit(d, next, {
       from,
       to,
+      projected,
       typing,
       undoCaret: keep?.[0] ?? start,
       undoEnd: keep?.[1] ?? (prior?.[0] === start && prior[1] === original.to ? prior[1] : undefined),
@@ -2184,7 +2259,15 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       !el.closest('a,button,.photo,.diagram,[data-ui],input')
     ) {
       if (isEdit) {
-        targetSpot.current = null
+        const hit = document.caretRangeFromPoint(e.clientX, e.clientY)
+        targetSpot.current =
+          live && section && sc
+            ? {
+                at: Number(section.dataset.from),
+                y: section.getBoundingClientRect().top - sc.getBoundingClientRect().top,
+                line: (hit && readingLine(sc, section, hit, e.clientY)) || undefined,
+              }
+            : null
         mode(p, 'read')
         return
       }
@@ -2214,6 +2297,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
             at,
             y: item.getBoundingClientRect().top - scroll.current!.getBoundingClientRect().top,
             row: row?.rowIndex,
+            line: hit && section && sc ? readingLine(sc, section, hit, e.clientY) : undefined,
             lineY: line?.height ? line.top + line.height / 2 : undefined,
             anchor: edge || formula || mapped !== undefined ? undefined : readAnchor(el, hit),
           }

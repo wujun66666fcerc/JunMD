@@ -38,7 +38,7 @@
 .live .expression.expose > .result {
   display: none;
 }
-.live .expose > .notation,
+.live .expose:not(.landed) > .notation,
 .live .expose > .headingPrefix {
   display: inline;
   color: var(--muted);

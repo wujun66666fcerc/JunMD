@@ -42,6 +42,7 @@ import {
   dirty,
   docs,
   emit,
+  emitStatus,
   enrollRecords,
   meta,
   persist,
@@ -116,7 +117,7 @@ export function cloudChanged(m: Meta) {
   if (!isSynced(m)) return
   if (!cloud.pending) {
     cloud.pending = true
-    emit()
+    emitStatus()
   }
   queueChanges()
 }
@@ -173,7 +174,7 @@ export async function startCloud(allowResume: boolean) {
   const guard = startupGuard()
   try {
     cloud.user = await host('cloudStatus')
-    if (cloud.user) emit()
+    if (cloud.user) emitStatus()
     if (cloud.user && !s.cloudPaused) {
       await sync(undefined, { safe: allowResume ? guard.safe : undefined, automatic: true })
     }
@@ -924,7 +925,7 @@ export async function sync(choice?: Choice, run: Run = {}) {
   cloud.busy = true
   cloud.pending = false
   cloud.error = cloud.notice = ''
-  emit()
+  emitStatus()
   try {
     if (!run.automatic && !choice && !run.safe) {
       for (const m of members()) {
@@ -959,7 +960,7 @@ export async function sync(choice?: Choice, run: Run = {}) {
     } catch (e) {
       cloud.error = (e as Error).message
     }
-    emit()
+    emitStatus()
     if (
       cloud.nameIssue &&
       !run.exiting &&

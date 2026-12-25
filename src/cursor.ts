@@ -13,6 +13,13 @@ export function runOffset(node: Node, offset: number) {
   const base = Number(section.dataset.from)
   const run = el.closest<HTMLElement>('[data-run]')
   if (run) {
+    if (
+      node instanceof Text &&
+      run.firstChild === node &&
+      !run.classList.contains('stop') &&
+      run.dataset.codeLength === undefined
+    )
+      return base + Number(run.dataset.run) + offset
     const r = document.createRange()
     r.selectNodeContents(run)
     r.setEnd(node, offset)
@@ -148,12 +155,17 @@ export function expose(root: HTMLElement, node: Node | null) {
     if (el.matches(match)) active.push(el)
     el = el.parentElement
   }
-  for (const old of exposed.get(root) ?? []) if (!active.includes(old)) old.classList.remove('expose')
+  for (const old of exposed.get(root) ?? [])
+    if (!active.includes(old)) old.classList.remove('expose', 'landed')
   active.forEach((el) => el.classList.add('expose'))
   exposed.set(root, active)
 }
-export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll = true) {
+export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll = true, landing = false) {
   expose(root, to.node)
+  // Revealing inline delimiters on entry can push the clicked word onto
+  // the next line. Keep its reading width until the user edits or leaves it.
+  if (landing)
+    for (const el of exposed.get(root) ?? []) if (el.matches('strong,em,s,a,code')) el.classList.add('landed')
   root.focus({ preventScroll: true })
   const sel = getSelection()!
   sel.setBaseAndExtent(from.node, from.offset, to.node, to.offset)
@@ -161,12 +173,15 @@ export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll =
   if (!scroll) return
   const end = sel.getRangeAt(0).cloneRange()
   end.collapse(end.startContainer === to.node && end.startOffset === to.offset)
+  revealCaret(root, end)
+}
+export function revealCaret(root: HTMLElement, end: Range) {
   const rect = end.getBoundingClientRect()
   const box = root.parentElement!.getBoundingClientRect()
   if (rect.height) {
     if (rect.top < box.top + 12 || rect.bottom > box.bottom - 15)
       root.parentElement!.scrollTop += rect.top - box.top - box.height * 0.36
-    const wide = elementOf(to.node)?.closest('.wide')
+    const wide = elementOf(end.startContainer)?.closest('.wide')
     if (wide) {
       const bounds = wide.getBoundingClientRect()
       if (rect.left < bounds.left || rect.right > bounds.right)

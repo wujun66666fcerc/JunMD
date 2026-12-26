@@ -209,7 +209,7 @@ export function revealCaret(root: HTMLElement, end: Range) {
   if (rect.height) {
     if (rect.top < box.top + 12 || rect.bottom > box.bottom - 15)
       root.parentElement!.scrollTop += rect.top - box.top - box.height * 0.36
-    const wide = elementOf(end.startContainer)?.closest('.wide')
+    const wide = elementOf(end.startContainer)?.closest('.wide,.mdFence > [data-run]')
     if (wide) {
       const bounds = wide.getBoundingClientRect()
       if (rect.left < bounds.left || rect.right > bounds.right)

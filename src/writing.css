@@ -96,24 +96,29 @@
 .live .liveCode > .mdFence {
   user-select: text;
   font:
-    0.83em/1.6 Consolas,
+    0.83em/var(--code-foot) Consolas,
     monospace;
   color: var(--muted);
-  padding: 4px min(17px, 5%);
 }
-.live .liveCode .codeBar {
-  padding-right: min(8px, 3%);
+.live .liveCode > .mdFence:not(.codeBar) {
+  padding: 0 23px 0 min(17px, 5%);
+}
+.live .liveCode > .codeBar {
   column-gap: 5px;
 }
-.live .codeBar > [data-run] {
+.live .liveCode > .mdFence > [data-run] {
+  display: block;
+  white-space: pre;
+  overflow-x: auto;
+  scrollbar-width: none;
   cursor: text;
   color: var(--soft);
 }
-.live .liveCode pre {
-  padding-block: 4px 16px;
+.live .liveCode .languageToggle {
+  min-width: 25px;
 }
 .live .liveCode pre:has(+ .mdFence) {
-  padding-bottom: 4px;
+  padding-bottom: 0;
 }
 .live a {
   cursor: text;

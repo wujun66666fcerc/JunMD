@@ -5,6 +5,16 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.10.2',
+    {
+      修复: [
+        '双击进入和退出编辑时，代码块、图片和图表周围的文字保持在原位。',
+        '双击引用或列表中的多行代码和表格时，光标跟住所点的文字。',
+        '双击跨屏的多行对齐公式时，光标可落在对应的源码行。',
+      ],
+    },
+  ],
+  [
     '1.10.1',
     {
       新增: ['可从行内加号或右键插入菜单直接选择图片。'],

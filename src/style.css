@@ -1185,7 +1185,7 @@ hr {
 .rendered pre,
 .live .indentedCode .mdLiteral {
   margin: 0;
-  padding: 10px min(17px, 5%) 17px;
+  padding: 10px min(17px, 5%) var(--code-foot, 17px);
   background: var(--code);
   border-radius: 9px;
   font-size: max(11px, calc(0.9em * var(--code-zoom, 1)));
@@ -1207,6 +1207,8 @@ hr {
   white-space: inherit;
 }
 .codebox {
+  /* The live closing fence occupies this same space below the code. */
+  --code-foot: max(17px, var(--size));
   position: relative;
   width: clamp(min(100%, 188px), calc(100% * var(--code-zoom, 1)), 100%);
   min-width: 0;
@@ -1240,15 +1242,12 @@ hr {
   user-select: none;
 }
 .codeBar {
-  flex-wrap: wrap;
+  min-height: max(33px, calc(var(--code-foot) + 5px));
   padding: 5px min(8px, 3%) 0 min(16px, 5%);
 }
 .codeBar > :first-child {
   min-width: 0;
   max-width: 100%;
-}
-.codeBar > [data-run] {
-  overflow-wrap: anywhere;
 }
 .codeBar > .languageToggle {
   max-width: 100%;
@@ -1351,7 +1350,8 @@ hr {
 }
 .codeActions {
   margin-left: auto;
-  max-width: 100%;
+  flex-shrink: 0;
+  max-width: calc(100% - 66px);
   flex-wrap: wrap;
   justify-content: flex-end;
   cursor: default;

@@ -95,6 +95,7 @@ import {
   livePoint,
   readingOffset,
   readingLine,
+  tallFormulaPoint,
   lineScroll,
 } from './landing'
 import { Insert, blockTemplates, type BlockKind } from './insert'
@@ -130,6 +131,45 @@ import { indentLines, styleLines } from './lineCommands'
 import { hint, resolveKey, bindings, type Action } from './shortcuts'
 type Items = Parameters<typeof menu>[2]
 const projectedParagraphs = new WeakSet<Element>()
+// Rebuilding a decoded image or a complete diagram even for one frame
+// shortens the page. At the top/bottom no scroll correction can make up
+// that difference. Reuse the visual only, never its editing coordinates.
+function updateMedia(root: HTMLElement, html: string) {
+  if (!root.firstChild || (!html.includes('class="photo"') && !html.includes('class="diagram"'))) return false
+  const selector = '.photo img, .diagram'
+  const old = root.querySelectorAll<HTMLElement>(selector)
+  if (!old.length) return false
+  const next = document.createElement('template')
+  next.innerHTML = html
+  const items = next.content.querySelectorAll<HTMLElement>(selector)
+  const reuse = new Map<HTMLElement, HTMLElement>()
+  items.forEach((el, index) => {
+    const previous = old[index]
+    if (previous instanceof HTMLImageElement && el instanceof HTMLImageElement) {
+      if (
+        (!previous.complete || previous.naturalWidth) &&
+        previous.getAttribute('src') === el.getAttribute('src') &&
+        previous.alt === el.alt
+      ) {
+        // Activating a template with src still set starts another download.
+        el.removeAttribute('src')
+        reuse.set(el, previous)
+      }
+    } else if (
+      previous?.matches('.diagram') &&
+      el.matches('.diagram') &&
+      previous.dataset.source === el.textContent &&
+      previous.querySelector('svg')
+    ) {
+      reuse.set(el, previous)
+    }
+  })
+  // Moving a loaded image into the inert document would discard its decoder.
+  const fragment = document.adoptNode(next.content)
+  for (const [placeholder, visual] of reuse) placeholder.replaceWith(visual)
+  root.replaceChildren(fragment)
+  return true
+}
 const Output = memo(function Output({ html }: { html: string }) {
   function render(root: HTMLDivElement | null) {
     if (!root) return
@@ -147,7 +187,7 @@ const Output = memo(function Output({ html }: { html: string }) {
         return
       }
     }
-    root.innerHTML = html
+    if (!updateMedia(root, html)) root.innerHTML = html
   }
   return <div className="rendered" ref={render} />
 })
@@ -873,7 +913,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         ? { node: append, offset: 0 }
         : (livePoint(a, spot?.anchor) ?? pointAt(a, at, { moved, outside }))
       if (spot) spot.anchor = undefined
-      const wide = elementOf(left.node)?.closest('.wide')
+      const wide = elementOf(left.node)?.closest('.wide,.mdFence > [data-run]')
       if (wide && horizontal.current !== null) wide.scrollLeft = horizontal.current
       horizontal.current = null
       // Either endpoint of a restored selection can touch a hidden diagram or formula.
@@ -956,7 +996,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       end = map(keep[1])
     }
     if (live && paper.current) {
-      horizontal.current = focus?.closest('.wide')?.scrollLeft ?? null
+      horizontal.current = focus?.closest('.wide,.mdFence > [data-run]')?.scrollLeft ?? null
     }
     const next = d.text.slice(0, from) + text + d.text.slice(to)
     if (next === d.text) {
@@ -1502,7 +1542,15 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     // with the first visible block from an intermediate layout.
     const hit = !input.current && targetSpot.current !== 'end' ? targetSpot.current : null
     const line = hit?.line
-    const block = line ? section(hit.at) : null
+    const block = hit ? section(hit.at) : null
+    // A blank line or an object edge has no glyph. Keep its row at the
+    // requested height, including when a short intermediate layout clamps
+    // scrollTop at the bottom. Preserve any caret correction made above.
+    const item = (hit?.row !== undefined && block?.querySelectorAll('tr')[hit.row]) || block
+    const top =
+      item && hit && hit.lineY === undefined && !line
+        ? hit.y
+        : item && item.getBoundingClientRect().top - el.getBoundingClientRect().top
     const original = d.text
     let expected = el.scrollTop
     let settling = true
@@ -1512,19 +1560,20 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       releaseLine.current = null
     }
     const realign = () => {
-      if (!line || !block || events.signal.aborted) return false
+      if (!block || !item || top == null || events.signal.aborted) return false
       // A shorter layout can clamp the scroll offset to the new bottom.
       // Other movement after focus has settled belongs to the reader.
       const moved =
         !settling &&
         Math.abs(el.scrollTop - expected) > 1 &&
         el.scrollTop + el.clientHeight < el.scrollHeight - 1
-      if (d.text !== original || !block.isConnected || moved) {
+      if (d.text !== original || !item.isConnected || moved) {
         release()
         return false
       }
-      const y = lineScroll(el, block, line)
-      if (y === undefined) return false
+      const y =
+        (line && lineScroll(el, block, line)) ??
+        el.scrollTop + item.getBoundingClientRect().top - el.getBoundingClientRect().top - top
       if (Math.abs(el.scrollTop - y) > 0.5) el.scrollTop = y
       expected = el.scrollTop
       return true
@@ -1542,9 +1591,54 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         window.addEventListener(name, release, { capture: true, passive: true, signal: events.signal })
       }
     }
+    // Typing releases the original click. During the first image download,
+    // follow the new insertion point through successive changes above it.
+    const pending =
+      live && sheet
+        ? [...sheet.querySelectorAll<HTMLImageElement>('.photo img')].filter((img) => !img.complete)
+        : []
+    let insertion: { node: Node; at: number; y: number; scroll: number } | undefined
+    const loading = new AbortController()
+    if (sheet && pending.length) {
+      const options = { signal: loading.signal, capture: true, passive: true }
+      const clear = () => {
+        insertion = undefined
+      }
+      for (const name of ['pointerdown', 'wheel', 'touchstart', 'compositionstart'])
+        window.addEventListener(name, clear, options)
+      document.addEventListener(
+        'selectionchange',
+        () => {
+          clear()
+          if (document.activeElement !== sheet || d.text === original || composing.current) return
+          const r = selected(sheet)
+          if (!r?.collapsed) return
+          const rect = r.getBoundingClientRect(),
+            view = el.getBoundingClientRect()
+          if (rect.height && rect.top >= view.top && rect.bottom <= view.bottom)
+            insertion = { node: r.startContainer, at: r.startOffset, y: rect.top, scroll: el.scrollTop }
+        },
+        options,
+      )
+    }
     const observer = new ResizeObserver(() => {
       trimResizeEnd(el, sheet)
+      const caret = insertion
+      if (pending.length && !pending.some((img) => img.isConnected && !img.complete)) {
+        loading.abort()
+        pending.length = 0
+        insertion = undefined
+      }
       if (el.dataset.resizing || realign()) return
+      if (caret && sheet && document.activeElement === sheet && el.scrollTop === caret.scroll) {
+        const r = selected(sheet)
+        if (r?.collapsed && r.startContainer === caret.node && r.startOffset === caret.at) {
+          const rect = r.getBoundingClientRect()
+          if (rect.height) el.scrollTop += rect.top - caret.y
+          caret.scroll = el.scrollTop
+          return
+        }
+      }
       // Late images and diagrams can resize the preview without either pane
       // emitting scroll. Focus may still be in the textarea after a wheel scroll.
       const source = sourceView.current
@@ -1575,6 +1669,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     })
     return () => {
       release()
+      loading.abort()
       cancelAnimationFrame(settled)
       observer.disconnect()
       if (sheet) sheet.style.marginBottom = ''
@@ -2424,7 +2519,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       !d.missing &&
       !raw &&
       !composing.current &&
-      !el.closest('a,button,.photo,.diagram,[data-ui],input')
+      !el.closest('a,button,.photo,.diagram,[data-ui]:not(.expression:has(.formula) > .notation),input')
     ) {
       if (isEdit) {
         const hit = document.caretRangeFromPoint(e.clientX, e.clientY)
@@ -2447,7 +2542,11 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         edge?.el.closest('section') ||
         (el === section || el.classList.contains('rendered') ? null : section)
       const formula = el.closest<HTMLElement>('[data-math-at]')
-      const mathAt = formula && section ? formulaRange(formula, d.text).from : undefined
+      const math = formula && section ? formulaRange(formula, d.text) : undefined
+      const mathRow =
+        formula && math?.from !== undefined && math.to !== undefined
+          ? tallFormulaPoint(formula, d.text, math.from, math.to, e.clientY)
+          : undefined
       const hit = item && !edge && !formula ? document.caretRangeFromPoint(e.clientX, e.clientY) : null
       const mapped =
         hit && section?.contains(hit.startContainer) && !el.closest('[data-blank]')
@@ -2458,7 +2557,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
               blocks[Number(section.dataset.block)]?.origin,
             )
           : undefined
-      const at = mathAt ?? edge?.at ?? mapped ?? (item ? atPoint(el, hit) : d.text.length)
+      const at = mathRow ?? math?.from ?? edge?.at ?? mapped ?? (item ? atPoint(el, hit) : d.text.length)
       const line = hit && mapped !== undefined ? hit.getBoundingClientRect() : null
       targetSpot.current = item
         ? {
@@ -2466,7 +2565,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
             y: item.getBoundingClientRect().top - scroll.current!.getBoundingClientRect().top,
             row: row?.rowIndex,
             line: hit && section && sc ? readingLine(sc, section, hit, e.clientY) : undefined,
-            lineY: line?.height ? line.top + line.height / 2 : undefined,
+            lineY: mathRow !== undefined ? e.clientY : line?.height ? line.top + line.height / 2 : undefined,
             anchor: edge || formula || mapped !== undefined ? undefined : readAnchor(el, hit),
           }
         : 'end'
@@ -3070,7 +3169,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
               >
                 {!d.missing && (
                   <RenderedBlocks
-                    key={p.mode}
+                    key={live ? 'read' : p.mode}
                     paper={paper}
                     blocks={blocks}
                     theme={s.prefs.theme}

@@ -92,9 +92,9 @@ export function flow(
   highlight: (language: string, code: string) => string,
 ) {
   const render = (token: Token) => md.renderer.render([token], md.options, env)
-  const plain = (a: number, b: number) => {
+  const plain = (a: number, b: number, cls = '') => {
     const raw = src.slice(a, b).replace(/\n$/, '')
-    return '<div class="mdLiteral">' + codeRun(a - base, raw, escape(raw)) + '</div>'
+    return '<div class="mdLiteral' + cls + '">' + codeRun(a - base, raw, escape(raw)) + '</div>'
   }
   const content = (t: Token, prev?: Token) => {
     const cell = t.meta?.cell
@@ -277,7 +277,7 @@ export function flow(
     } else if (t.type === 'table_open' && t.level > 0) {
       // Only the nested table needs literal pipe editing. Its siblings
       // still own their normal controls and the surrounding quotation.
-      pieces.push(plain(a, b))
+      pieces.push(plain(a, b, ' nestedTable'))
       while (i + 1 < tokens.length && tokens[i].type !== 'table_close') i++
     } else if (md.renderer.rules[t.type])
       pieces.push(md.renderer.rules[t.type]!(tokens, i, md.options, env, md.renderer))

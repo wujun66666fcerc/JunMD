@@ -51,8 +51,8 @@ export function textExtent(
   return pos - start
 }
 
-// Keep top-level positions on the parsed block. Only nested paragraphs and
-// list items need their own source-relative [start, visible length] pairs.
+// Keep top-level positions on the parsed block. Nested text owners use
+// their own source-relative [start, visible length] pairs.
 export function bindReading(
   tokens: Token[],
   src: string,
@@ -62,7 +62,17 @@ export function bindReading(
 ) {
   for (let i = 1; i < tokens.length; i++) {
     const t = tokens[i]
-    if (t.type !== 'inline' || !t.map || !t.children || t.meta?.cell) continue
+    if (t.type !== 'inline' || !t.children) continue
+    if (t.meta?.cell) {
+      if (tokens[0].type === 'table_open') continue
+      // Nested tables edit as pipe text. Map their rendered glyphs across
+      // inline delimiters and escaped pipes as we do for paragraphs.
+      const { start, end } = t.meta.cell
+      const ranges = inlineRanges(t.children, src.slice(start, end), 0, src, [start, end], base, decode)
+      if (ranges?.length) tokens[i - 1].attrSet('data-origin', ranges.join(','))
+      continue
+    }
+    if (!t.map) continue
     // Tight lists have a hidden paragraph token. Its actual text owner is li.
     const owner = tokens[i - 1].hidden ? tokens[i - 2] : tokens[i - 1]
     if (!owner || !['paragraph_open', 'list_item_open', 'heading_open'].includes(owner.type)) continue
@@ -132,11 +142,18 @@ function inlineRanges(
       const pad = line[pos] === ' ' && !line.startsWith(child.content, pos) ? 1 : 0
       if (child.markup.length + pad > 1) child.attrSet('data-delimiter', String(child.markup.length + pad))
       pos += pad
-      if (!line.startsWith(child.content, pos)) return
-      add(pos, child.content.length)
-      pos += child.content.length + pad + child.markup.length
+      if (line.startsWith(child.content, pos)) {
+        add(pos, child.content.length)
+        pos += child.content.length
+      } else {
+        // GFM unescapes table pipes even inside inline code.
+        if (!line.startsWith(child.content.replaceAll('|', '\\|'), pos)) return
+        pos += textExtent(line, pos, child.content, (s) => (s === '\\|' ? '|' : s), add)
+      }
+      pos += pad + child.markup.length
     } else if (kind === 'direct' || kind === 'image' || kind === 'photo' || kind === 'mathInline') {
-      const token: string = child.meta.token
+      const raw: string = child.meta.token
+      const token = line.startsWith(raw, pos) ? raw : raw.replaceAll('|', '\\|')
       if (kind === 'direct') {
         const label = child.meta.wiki ? Math.max(2, token.indexOf('|') + 1) : 1
         add(pos + label, child.content.length)
@@ -161,7 +178,11 @@ export function bindSource(tokens: Token[], src: string, starts: number[]) {
   for (const t of tokens) {
     if (t.type === 'tr_open' && t.map) {
       const start = starts[t.map[0]]
-      row = fields(src.slice(start, starts[t.map[1]] ?? src.length).trimEnd(), start)
+      const line = src.slice(start, starts[t.map[1]] ?? src.length).trimEnd()
+      // A quote or list marker before the first pipe is not a cell.
+      const prefix =
+        t.level > 2 ? (line.match(/^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])))+/)?.[0].length ?? 0) : 0
+      row = fields(line.slice(prefix), start + prefix)
       col = 0
     }
     if (t.type === 'td_open' || t.type === 'th_open') {

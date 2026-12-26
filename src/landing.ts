@@ -1,7 +1,50 @@
 import { textIndex, textNodes } from './content'
-import { pointAt, type Point } from './cursor'
+import { pointAt, runOffset, type Point } from './cursor'
 import type { Block } from './markdown'
 import type { Spot } from './model'
+
+// KaTeX rows can have different heights and several may share one source
+// line. Only use the mapping when the visual and TeX row counts agree.
+function formulaRows(formula: Element, source: string) {
+  const rows = formula.querySelector('.mtable .vlist')?.children
+  if (!rows || rows.length < 2) return
+  const starts = [0]
+  // A click beyond the last character lands immediately before the LF.
+  // Count that position as part of the row ending in the separator.
+  for (const match of source.matchAll(/\\\\(?:\[[^\]\n]*\])?(?:[ \t]*\n)?/g))
+    starts.push(match.index + match[0].length)
+  if (starts.length === rows.length) return { rows, starts }
+}
+export function tallFormulaPoint(formula: HTMLElement, text: string, from: number, to: number, y: number) {
+  if (
+    !formula.matches('.formula') ||
+    formula.offsetHeight <= (formula.closest('.scroll')?.clientHeight ?? Infinity)
+  )
+    return
+  const source = text.slice(from, to)
+  const map = formulaRows(formula, source)
+  if (!map) return
+  let distance = Infinity,
+    at = from
+  for (const [i, row] of Array.from(map.rows).entries()) {
+    const rect = row.lastElementChild?.getBoundingClientRect()
+    if (!rect?.height) continue
+    const delta = Math.abs(rect.top + rect.height / 2 - y)
+    if (delta < distance) {
+      distance = delta
+      at = from + map.starts[i]
+    }
+  }
+  // Skip indentation and a surrounding quote's prefix, leaving TeX intact.
+  if (at === from) at += source.match(/^\\begin\{[a-zA-Z*]+\}/)?.[0].length ?? 0
+  at += text.slice(at, to).match(/^[ \t]*\n?/)![0].length
+  let quote = text[at - 1] === '\n' ? formula.closest('blockquote') : null
+  while (at < to && (text[at] === ' ' || text[at] === '\t' || (quote && text[at] === '>'))) {
+    if (text[at] === '>') quote = quote?.parentElement?.closest('blockquote') ?? null
+    at++
+  }
+  return at
+}
 
 // A whole list, table or long paragraph can be one section. Remember a
 // character on the reading line without putting any document text in history.
@@ -17,9 +60,20 @@ export function readingLine(
   const node = point?.startContainer
   if (!point || !(node instanceof Text) || !node.length || !section.contains(node)) return
   const parent = node.parentElement!
+  if (parent.matches('.mdBlock .notation')) {
+    const formula = parent.parentElement?.querySelector<HTMLElement>('.formula[data-math-at]')
+    const map = formula && formulaRows(formula, node.data)
+    if (formula && map)
+      return {
+        tag: 'FORMULA',
+        index: Number(formula.dataset.mathAt),
+        offset: map.starts.findLastIndex((start) => start <= point.startOffset),
+        y: line - box.top,
+      }
+  }
   if (parent.closest('[data-ui],.photo,.diagram,.inlineFormula,svg') || (!hit && parent.closest('pre')))
     return
-  const container = parent.closest<HTMLElement>('p,li,td,th,h1,h2,h3,h4,h5,h6,pre')
+  const container = parent.closest<HTMLElement>('p,li,td,th,h1,h2,h3,h4,h5,h6,pre,.nestedTable')
   if (!container) return
   let offset = Math.min(node.length - 1, point.startOffset)
   function glyph(at: number) {
@@ -38,6 +92,19 @@ export function readingLine(
     }
   }
   if (!rect.height || Math.abs(rect.top + rect.height / 2 - line) > 36) return
+  // A nested table has cells in reading mode and a single pipe-text run
+  // in edit mode. Its table index and source offset survive both layouts.
+  if (container.matches('.nestedTable,td[data-origin],th[data-origin]')) {
+    const table = container.closest('table,.nestedTable')
+    const at = table === container ? runOffset(node, offset) : readingOffset(node, offset, section)
+    if (at !== undefined)
+      return {
+        tag: 'TABLE',
+        index: Array.prototype.indexOf.call(section.querySelectorAll('table,.nestedTable'), table),
+        offset: at - Number(section.dataset.from),
+        y: rect.top + rect.height / 2 - box.top,
+      }
+  }
   const tag = container.tagName
   let at = offset
   for (const text of textNodes(container)) {
@@ -53,16 +120,45 @@ export function readingLine(
 }
 
 export function lineScroll(view: HTMLElement, section: HTMLElement, line: NonNullable<Spot['line']>) {
-  const container = section.getElementsByTagName(line.tag)[line.index]
-  if (!(container instanceof HTMLElement) || !Number.isFinite(line.y)) return
+  if (line.tag === 'FORMULA' && Number.isInteger(line.index)) {
+    const formula = section.querySelector<HTMLElement>('.formula[data-math-at="' + line.index + '"]')
+    if (!formula || formula.offsetHeight <= view.clientHeight) return
+    const row = formula.querySelector('.mtable .vlist')?.children[line.offset]
+    const rect = row?.lastElementChild?.getBoundingClientRect()
+    if (rect?.height)
+      return view.scrollTop + rect.top + rect.height / 2 - view.getBoundingClientRect().top - line.y
+    return
+  }
+  let container = section.getElementsByTagName(line.tag)[line.index]
   let at = line.offset
+  if (line.tag === 'TABLE') {
+    const literal = section.querySelectorAll<HTMLElement>('.nestedTable [data-run]')[line.index]
+    if (literal) {
+      container = literal
+      at -= Number(literal.dataset.run)
+    } else if (container) {
+      const source = Number(section.dataset.from) + at
+      const cells = container.querySelectorAll<HTMLElement>('th[data-origin],td[data-origin]')
+      const cell = [...cells].findLast((c) => Number(c.dataset.start) <= source) ?? cells[0]
+      if (!cell) return
+      container = cell
+      const runs = cell.dataset.origin!.split(',').map(Number)
+      let count = 0
+      for (let i = 0; i < runs.length; i += 2) count += Math.max(0, Math.min(runs[i + 1], at - runs[i]))
+      at = Math.min(count, cell.textContent!.length - 1)
+    }
+  }
+  if (!(container instanceof HTMLElement) || !Number.isFinite(line.y)) return
   for (const text of textNodes(container)) {
     if (at >= 0 && at < text.length) {
       const range = new Range()
       range.setStart(text, at)
       range.setEnd(text, at + 1)
       const rect = range.getBoundingClientRect()
-      if (rect.height) return view.scrollTop + rect.top - view.getBoundingClientRect().top - line.y
+      if (rect.height) {
+        const y = line.tag === 'TABLE' ? rect.top + rect.height / 2 : rect.top
+        return view.scrollTop + y - view.getBoundingClientRect().top - line.y
+      }
       return
     }
     at -= text.length
@@ -124,6 +220,13 @@ export function livePoint(section: HTMLElement, anchor: ReturnType<typeof readAn
   if (!nodes.length && container.matches('td,th,pre'))
     return { node: container.querySelector('.stop')?.firstChild ?? container, offset: 0 }
   if (nodes.map((n) => n.data).join('') !== anchor.text) return
+  if (container.matches('pre.nestedCode')) {
+    // Each visible row skips its own quote and list prefix.
+    const rows = anchor.text.slice(0, anchor.offset).split('\n')
+    const row = container.querySelectorAll<HTMLElement>('code > [data-run]')[rows.length - 1]
+    if (row)
+      return pointAt(section, Number(section.dataset.from) + Number(row.dataset.run) + rows.at(-1)!.length)
+  }
   const code = container.matches('pre') && container.querySelector<HTMLElement>('code > [data-run]')
   if (code) return pointAt(section, Number(section.dataset.from) + Number(code.dataset.run) + anchor.offset)
   let offset = anchor.offset

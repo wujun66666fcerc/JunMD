@@ -1,5 +1,6 @@
 import { textIndex, textNodes } from './content'
 import { pointAt, type Point } from './cursor'
+import type { Block } from './markdown'
 import type { Spot } from './model'
 
 // A whole list, table or long paragraph can be one section. Remember a
@@ -134,7 +135,13 @@ export function livePoint(section: HTMLElement, anchor: ReturnType<typeof readAn
 
 // A picture occupies a source interval but contributes no text to readAnchor.
 // Use the nearest visible edge on this line, giving real inline text precedence.
-export function imageEdge(scope: Element, x: number, y: number) {
+export function objectEdge(scope: Element, x: number, y: number, block?: Block) {
+  if (block?.objectLength) {
+    const el = scope.querySelector<HTMLElement>('.codebox,.formula,.diagramBlock')
+    const box = el?.getBoundingClientRect()
+    if (!el || !box?.width || y < box.top || y > box.bottom || (x > box.left && x < box.right)) return
+    return { el, at: block.from + (x >= box.right ? block.objectLength : 0) }
+  }
   let best: { at: number; distance: number; el: HTMLElement } | undefined
   for (const el of scope.querySelectorAll<HTMLElement>('.photo[data-start][data-end]')) {
     const b = el.getBoundingClientRect()

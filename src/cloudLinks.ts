@@ -92,27 +92,11 @@ export function status(library: Library, id: string) {
 export function objects(row: Content) {
   return [row.hash + '.md', ...row.images.map((p) => p.hash + p.name.slice(p.name.lastIndexOf('.')))]
 }
-// Library paths, not physical paths or byte hashes, identify name conflicts.
+// The full library path identifies a document across devices.
 // Multiple devices holding the same cloud ID represent one document.
 export function nameKey(path: string[], name: string) {
   return JSON.stringify([...path, name].map((v) => v.normalize('NFC').toLowerCase()))
 }
-export function nameConflicts(entries: { id: string; path: string[]; name: string }[]) {
-  const taken = new Map<string, string>()
-  const conflicts = new Map<string, string>()
-  for (const { id, path, name } of entries) {
-    const parts = [...path, name]
-    const key = nameKey(path, name)
-    const other = taken.get(key)
-    if (other && other !== id) {
-      const label = parts.join(' / ')
-      conflicts.set(id, label)
-      conflicts.set(other, label)
-    } else taken.set(key, id)
-  }
-  return conflicts
-}
-
 export function candidates(pages: Record<string, Index>, library: Library, id: string) {
   const keys = new Set<string>()
   for (const [device, items] of Object.entries(pages)) {

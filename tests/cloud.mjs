@@ -264,16 +264,19 @@ try {
   const item = () => Object.values(read('b').records).find((x) => x.cloud)
   const copy = item().path
   assert.equal(fs.readFileSync(copy, 'utf8'), raw)
+  const modified = (f) => Number(fs.statSync(f, { bigint: true }).mtimeNs / 1000000n)
+  assert.equal(JSON.parse(index).docs[0].modified, modified(file))
+  assert.equal(modified(copy), modified(file), 'server upload and download times must never date the file')
   assert.deepEqual(fs.readFileSync(item().assets[0].path), fs.readFileSync(img))
   await close(q)
   await q.locator('.treeRow.leaf').filter({ hasText: '测试稿.md' }).click()
   await button(q, '源码').click()
   const writer = q.locator('textarea.writer')
-  // Advance the app's one-minute debounce without slowing the whole suite.
+  // Advance the app's four-second delay without slowing the whole suite.
   await q.evaluate(() => {
     const original = window.setTimeout
     window.setTimeout = (fn, ms, ...args) => {
-      if (ms === 60000) {
+      if (ms === 4000) {
         window.cloudDelay = ms
         return original(fn, 1100, ...args)
       }
@@ -291,8 +294,8 @@ try {
   while (!files.has(base + 'objects/' + digest(updated) + '.md') && Date.now() - autoStart < 15000)
     await delay(100)
   assert(files.has(base + 'objects/' + digest(updated) + '.md'), 'auto-upload after save')
-  assert.equal(await q.evaluate(() => window.cloudDelay), 60000)
-  console.log('PASS automatic upload after one-minute debounce (accelerated)')
+  assert.equal(await q.evaluate(() => window.cloudDelay), 4000)
+  console.log('PASS automatic upload after four-second delay (accelerated)')
   await open(q)
   await wait(q)
   corrupt = true
@@ -309,36 +312,82 @@ try {
   outage = false
   fs.writeFileSync(copy, '乙的离线稿')
   await sync(q)
+  await sync(p)
+  assert.equal(fs.readFileSync(file, 'utf8'), '乙的离线稿')
+  assert.equal(modified(file), modified(copy))
+  const stable = hits.length
+  await sync(p)
+  await sync(q)
+  assert(!hits.slice(stable).some(([op, k]) => op === 'PUT' || k.includes('objects/')))
+  const timed = (f, text, ms) => {
+    fs.writeFileSync(f, text)
+    fs.utimesSync(f, new Date(ms), new Date(ms))
+  }
+  const now = Date.now()
+  timed(file, '同刻的甲', now)
+  timed(copy, '同刻的乙', now)
+  await sync(q)
   await sync(p, /冲突/)
   await a.shot('cloud-conflict')
-  assert.equal(fs.readFileSync(file, 'utf8'), '甲的离线稿')
+  assert.equal(fs.readFileSync(file, 'utf8'), '同刻的甲')
   await button(p, '保留两份').click()
   await wait(p)
   const savedCopy = Object.values(read('a').records).find((x) => x.name.includes('冲突副本'))
-  assert.equal(fs.readFileSync(savedCopy.path, 'utf8'), '乙的离线稿')
-  await sync(q)
-  assert.equal(fs.readFileSync(copy, 'utf8'), '甲的离线稿')
-  fs.writeFileSync(file, '同时写入的甲')
-  fs.writeFileSync(copy, '同时写入的乙')
+  assert.equal(fs.readFileSync(savedCopy.path, 'utf8'), '同刻的乙')
+  await sync(q, /等待授权/)
+  await button(q, '允许自动写回').click()
+  await wait(q)
+  assert.equal(fs.readFileSync(copy, 'utf8'), '同刻的甲')
+  await q.locator('.cloudListToggle').click()
+  await q.getByLabel('自动写回', { exact: true }).uncheck()
+  timed(file, '同时写入的甲', now + 100)
+  timed(copy, '同时写入的乙', now + 101)
   pausePair = true
   await Promise.all([sync(p), sync(q)])
   assert(!pausePair)
-  await sync(p, /冲突/)
-  await sync(q, /冲突/)
-  assert.equal(fs.readFileSync(file, 'utf8'), '同时写入的甲')
-  assert.equal(fs.readFileSync(copy, 'utf8'), '同时写入的乙')
-  await button(p, '保留两份').click()
-  await wait(p)
+  await sync(p)
   await sync(q)
-  assert.equal(fs.readFileSync(copy, 'utf8'), '同时写入的甲')
+  assert.equal(fs.readFileSync(file, 'utf8'), '同时写入的乙')
+  assert.equal(fs.readFileSync(copy, 'utf8'), '同时写入的乙')
+  assert.equal(modified(file), modified(copy))
+  console.log('PASS offline edits, identical timestamps keep both, 1ms race converges, no ping-pong')
+  fs.writeFileSync(file, '授权后才下载')
+  await sync(p)
+  await sync(q, /等待授权/)
+  await sync(q, /等待授权/)
+  assert.equal(fs.readFileSync(copy, 'utf8'), '同时写入的乙')
+  assert.equal(await q.getByRole('dialog', { name: /同名/ }).count(), 0)
+  await b.shot('cloud-allow')
+  await button(q, '允许自动写回').click()
+  await wait(q)
+  assert.equal(fs.readFileSync(copy, 'utf8'), '授权后才下载')
+  assert.equal(item().cloud.writeBack, true)
+  await q.getByLabel('自动写回', { exact: true }).uncheck()
+  fs.writeFileSync(file, '再授权')
+  await sync(p)
+  await sync(q, /等待授权/)
+  assert.equal(fs.readFileSync(copy, 'utf8'), '授权后才下载')
+  await q.getByLabel('自动写回', { exact: true }).check()
+  await wait(q)
+  assert.equal(fs.readFileSync(copy, 'utf8'), '再授权')
+  console.log('PASS per-file grant, revoke and re-enable')
+  const last = modified(copy)
+  timed(copy, '很旧的本地', last - 10000)
+  const beforeOlder = hits.length
+  await sync(q)
+  assert.equal(fs.readFileSync(copy, 'utf8'), '再授权')
+  assert(!hits.slice(beforeOlder).some(([op]) => op === 'PUT'))
+  timed(copy, '异常时钟', Date.now() + 86400000)
+  await sync(q, /校准设备/)
+  assert.equal(fs.readFileSync(copy, 'utf8'), '异常时钟')
+  timed(copy, '再授权', last)
+  console.log('PASS old edits never overwrite newer remote, future clock paused')
   fs.writeFileSync(file, '等待下载的改稿')
   await sync(p)
   onBody = () => fs.writeFileSync(copy, '下载时刚保存的稿件')
   await sync(q, /外部版本已更改/)
   assert.equal(fs.readFileSync(copy, 'utf8'), '下载时刚保存的稿件')
-  await sync(q, /冲突/)
-  await button(q, '保留两份').click()
-  await wait(q)
+  await sync(q)
   await sync(p)
   assert.equal(fs.readFileSync(file, 'utf8'), '下载时刚保存的稿件')
   // Simulate a keystroke after the network read starts but before the response arrives.
@@ -367,9 +416,7 @@ try {
   await q.locator('.filename[data-save-state="saved"]').waitFor()
   assert.equal(fs.readFileSync(copy, 'utf8'), old + '·本机又输入')
   await open(q)
-  await sync(q, /冲突/)
-  await button(q, '保留两份').click()
-  await wait(q)
+  await sync(q)
   await sync(p)
   assert.equal(fs.readFileSync(file, 'utf8'), old + '·本机又输入')
   failPublish = true
@@ -461,7 +508,25 @@ try {
       deletionError = value
     },
   })
-  await cloudActions({ dir, start, files, button, fill, wait, open, close, hits, read, state, sync })
+  await cloudActions({
+    dir,
+    start,
+    files,
+    button,
+    fill,
+    wait,
+    open,
+    close,
+    hits,
+    read,
+    state,
+    sync,
+    pair: () => {
+      unblock = undefined
+      pausePair = true
+    },
+    paired: () => !pausePair,
+  })
   for (const app of apps) assert.deepEqual(app.errors, [])
   console.log('PASS Nutstore WebDAV · isolated Windows profiles,', hits.length, 'requests')
 } finally {

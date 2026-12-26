@@ -81,7 +81,7 @@ export function rememberReading(p: Pane) {
     style,
   }
   cloud.resume = null
-  cloudChanged(m)
+  cloudChanged(m, true)
   schedule()
 }
 
@@ -94,7 +94,12 @@ export function studyChanged() {
     rememberReading(active())
   if (!o.notes || cloud.pending) return
   for (const m of Object.values(s.records)) {
-    if (!isSynced(m)) continue
+    if (
+      !isSynced(m) ||
+      cloud.approvals.some((a) => a.doc === m.id) ||
+      cloud.conflicts.some((c) => c.id === m.cloud!.id)
+    )
+      continue
     const prior = m.cloud!.study || []
     if (!m.notes.length && !m.tags.length && !prior.length) continue
     const values = annotationValues(m)

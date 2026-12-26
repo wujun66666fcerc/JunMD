@@ -21,6 +21,10 @@ function bytes(n: number) {
   if (n < 1000) return n + ' B'
   return n < 1000000 ? (n / 1000).toFixed(1) + ' KB' : (n / 1000000).toFixed(2) + ' MB'
 }
+const stamp = (value?: number) =>
+  value === undefined
+    ? '旧版未记录'
+    : new Date(value).toLocaleString('zh-CN', { hour12: false }) + '.' + String(value % 1000).padStart(3, '0')
 export function CloudSettings() {
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
@@ -71,7 +75,8 @@ export function CloudSettings() {
   )
   const count = locals.size
   const missing = new Set(cloud.missing.map((m) => m.id))
-  const remote = cloud.library.filter((f) => !f.local || missing.has(f.id))
+  const waiting = new Set(cloud.approvals.map((a) => a.id))
+  const remote = cloud.library.filter((f) => (!f.local || missing.has(f.id)) && !waiting.has(f.id))
   const visible = [...remote, ...cloud.library.filter((f) => f.local && !missing.has(f.id))].filter((f) =>
     (f.folder + '/' + f.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
@@ -114,7 +119,7 @@ export function CloudSettings() {
           <div className="cloudState">
             <div>
               <strong>{count ? '本机同步 ' + count + ' 篇' : '未添加文档'}</strong>
-              <small role="status" className={error || cloud.nameIssue ? 'error' : ''}>
+              <small role="status" className={error ? 'error' : ''}>
                 {cloudLabel()}
               </small>
             </div>
@@ -130,6 +135,27 @@ export function CloudSettings() {
               立即同步
             </button>
           </div>
+          {cloud.approvals.map((a) => (
+            <div className="cloudRow" key={a.id}>
+              <div>
+                <strong>
+                  {a.label} · {a.match ? '同名文档' : '云端较新'}
+                </strong>
+                <small>
+                  本机 {stamp(a.local)}　云端 {stamp(a.remote)}
+                </small>
+                <small>
+                  {a.match
+                    ? '关联后按修改时间同步，较新的一方覆盖较旧的一方。'
+                    : '允许较新的云端版本更新本机原件。'}
+                  可在云端文档中关闭自动写回。
+                </small>
+              </div>
+              <button disabled={busy} onClick={() => sync({ action: 'allow', id: a.id, doc: a.doc })}>
+                {a.match ? '按时间同步' : '允许自动写回'}
+              </button>
+            </div>
+          ))}
           {resume && (
             <div className="cloudRow">
               <strong>{resume.name}</strong>
@@ -180,7 +206,26 @@ export function CloudSettings() {
                             : (f.local ? '本机已同步' : '本机未保留') + ' · ' + f.count + ' 台设备'}
                       </small>
                     </div>
-                    {f.local && !missing.has(f.id) ? (
+                    {f.local && !missing.has(f.id) && locals.has(f.id) && (
+                      <label className="cloudWrite">
+                        <input
+                          type="checkbox"
+                          disabled={busy}
+                          checked={locals.get(f.id)!.cloud!.writeBack === true}
+                          onChange={(e) => {
+                            const m = locals.get(f.id)!
+                            if (!isSynced(m) || m.cloud!.id !== f.id) return
+                            m.cloud!.writeBack = e.target.checked
+                            change()
+                            if (e.target.checked && !s.cloudPaused) void sync()
+                          }}
+                        />
+                        自动写回
+                      </label>
+                    )}
+                    {waiting.has(f.id) && !f.local ? (
+                      <small>等待授权</small>
+                    ) : f.local && !missing.has(f.id) ? (
                       <button
                         className="cloudLocal"
                         disabled={busy || !locals.has(f.id)}
@@ -229,7 +274,7 @@ export function CloudSettings() {
             <div className="cloudRow" key={c.id}>
               <div>
                 <strong>{c.name} · 改稿冲突</strong>
-                <small>保留当前版本，其他改稿另存为副本。</small>
+                <small>修改时间相同、缺失或删除与编辑并发。保留本机原件，其他改稿另存为副本。</small>
               </div>
               <button
                 disabled={busy}
@@ -297,7 +342,7 @@ export function CloudSettings() {
           </fieldset>
           {choices}
           <small>请使用独立目录，首次连接时自动创建。</small>
-          <div role="status" className={error || cloud.nameIssue ? 'error' : ''}>
+          <div role="status" className={error ? 'error' : ''}>
             {busy ? '正在连接坚果云…' : error || notice}
           </div>
         </>

@@ -286,7 +286,7 @@ static class Nutstore
         Safe(path);
         if (new FileInfo(path).Length > 32 * 1024 * 1024)
             throw new IOException("单个同步文件请控制在 32 MB 以内");
-        return File.ReadAllBytes(path);
+        return FileLocks.Retry(path, () => File.ReadAllBytes(path));
     }
     static string Picture(string path, string name)
     {
@@ -302,10 +302,14 @@ static class Nutstore
         CheckName(Path.GetFileName(path));
         if (String.IsNullOrEmpty(Path.GetFileNameWithoutExtension(path))) throw new IOException("请为文档设置文件名");
         byte[] bytes;
+        long modified;
         try
         {
             Folder(Path.GetDirectoryName(path));
+            modified = Disk.Modified(path);
             bytes = Bytes(path);
+            if (modified < 0) throw new IOException("文件时间早于 1970 年，请核对原件时间后再同步");
+            if (modified != Disk.Modified(path)) throw new IOException("本机文件已变化，将重新同步");
         }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
@@ -320,7 +324,7 @@ static class Nutstore
             Safe(Path.GetDirectoryName(img));
             images.Add(new { name, hash = Disk.Hash(Bytes(img)) });
         }
-        return new { hash = Disk.Hash(bytes), images };
+        return new { hash = Disk.Hash(bytes), images, modified };
     }
     static void Upload(Account a, Map m)
     {
@@ -331,7 +335,8 @@ static class Nutstore
         Folder(Path.GetDirectoryName(path));
         var bytes = Bytes(path);
         var hash = Disk.Hash(bytes);
-        if (hash != m.S("hash")) throw new IOException("本机文件已变化，将重新同步");
+        if (hash != m.S("hash") || (name == "" && m.ContainsKey("modified") && Disk.Modified(path) != Convert.ToInt64(m["modified"])))
+            throw new IOException("本机文件已变化，将重新同步");
         Request(a, "PUT", a.Root() + ObjectName(hash, name == "" ? ".md" : Path.GetExtension(name)), bytes);
     }
     static byte[] Download(Account a, string hash, string ext)
@@ -371,7 +376,20 @@ static class Nutstore
         var directory = Path.GetDirectoryName(path);
         Folder(directory);
         if (expected != "") Safe(path);
-        var bytes = Download(a, hash, ".md");
+        // A conflict copy can originate on this computer. Keep unsent bytes
+        // local, and check the same hashes that the conflict UI presented.
+        string source = m.S("copyFrom");
+        if (source != "" && (!Disk.Markdown(source) || expected != ""))
+            throw new IOException("请核对冲突副本的原件");
+        Func<string, string, byte[]> load = (digest, image) => {
+            if (source == "") return Download(a, digest, image == "" ? ".md" : Path.GetExtension(image));
+            var item = image == "" ? source : Picture(source, image);
+            Folder(Path.GetDirectoryName(item));
+            var content = Bytes(item);
+            if (Disk.Hash(content) != digest) throw new IOException("本机原件已变化，请重新核对");
+            return content;
+        };
+        var bytes = load(hash, "");
         Disk.Decode(bytes).GetCharCount(bytes);
         var assets = new List<object>();
         foreach (var image in ((System.Collections.IEnumerable)m["images"]).Cast<Map>())
@@ -387,16 +405,19 @@ static class Nutstore
             }
             else
             {
-                var data = Download(a, imageHash, Path.GetExtension(img));
+                var data = load(imageHash, image.S("name"));
                 Safe(imgDir);
                 Disk.WriteChecked(img, "", stream => stream.Write(data, 0, data.Length));
             }
             assets.Add(new { path = img, hash = imageHash });
         }
+        long? modified = m.ContainsKey("modified") ? Convert.ToInt64(m["modified"]) : (long?)null;
+        long? expectedTime = m.ContainsKey("expectedTime") ? Convert.ToInt64(m["expectedTime"]) : (long?)null;
         Action write = () => {
             Folder(directory);
             if (expected != "") Safe(path);
-            Disk.WriteChecked(path, expected, stream => stream.Write(bytes, 0, bytes.Length));
+            Disk.WriteChecked(path, expected, stream => stream.Write(bytes, 0, bytes.Length),
+                              modified: modified, expectedTime: expectedTime);
         };
         if (expected == "")
         {

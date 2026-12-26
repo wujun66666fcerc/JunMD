@@ -89,7 +89,12 @@ export function pointAt(
   let best: HTMLElement | undefined,
     dist = Infinity,
     index = 0
+  if (outside) {
+    const edge = section.querySelector('.blockEdge[data-run="' + off + '"]')
+    if (edge?.firstChild) return { node: edge.firstChild, offset: 0 }
+  }
   for (const span of spans) {
+    if (span.classList.contains('blockEdge')) continue
     // The start of a nested item includes an invisible indent and marker.
     // The previous formula's closing delimiter can be closer than the
     // first editable character. A drop must not open that formula.
@@ -128,23 +133,42 @@ export function adjacentImage(node: Node, at: number, back: boolean) {
   const scope = elementOf(node)?.closest('p,li,td,th,section')
   return scope?.querySelector<HTMLElement>('.photo[data-' + (back ? 'end' : 'start') + '="' + at + '"]')
 }
+export function selectedBlockEdge(range?: Range) {
+  if (!range?.collapsed) return
+  const edge = elementOf(range.startContainer)?.closest('.blockEdge')
+  if (edge) return edge.classList.contains('before') ? 'before' : 'after'
+}
 const edges = new WeakMap<HTMLElement, HTMLElement>()
-export function showImageEdge(root: HTMLElement, range?: Range) {
+export function showObjectEdge(root: HTMLElement, range?: Range) {
   const old = edges.get(root)
-  const at = range?.collapsed ? runOffset(range.startContainer, range.startOffset) : undefined
-  const photo =
-    at === undefined
-      ? null
-      : (adjacentImage(range!.startContainer, at, true) ?? adjacentImage(range!.startContainer, at, false))
-  if (old !== photo) old?.classList.remove('edgeBefore', 'edgeAfter')
-  if (photo) {
-    edges.set(root, photo)
-    const after = Number(photo.dataset.end) === at
-    photo.classList.toggle('edgeAfter', after)
-    photo.classList.toggle('edgeBefore', !after)
+  const side = selectedBlockEdge(range)
+  const at = range?.collapsed && !side ? runOffset(range.startContainer, range.startOffset) : undefined
+  const object = side
+    ? elementOf(range!.startContainer)
+        ?.closest('section')
+        ?.querySelector<HTMLElement>('.codebox,.formula,.diagramBlock')
+    : at !== undefined &&
+      (adjacentImage(range!.startContainer, at, true) ?? adjacentImage(range!.startContainer, at, false))
+  if (old && old !== object) {
+    old.classList.remove('edgeBefore', 'edgeAfter')
+    old.style.removeProperty('--edge-top')
   }
-  if (!photo) edges.delete(root)
-  root.classList.toggle('atImage', !!photo)
+  if (object) {
+    edges.set(root, object)
+    const after = side ? side === 'after' : Number(object.dataset.end) === at
+    object.classList.toggle('edgeAfter', after)
+    object.classList.toggle('edgeBefore', !after)
+    if (side) {
+      // The middle of a long listing may be several screens away. Keep
+      // the glyph on the visible part and leave the clicked row in view.
+      const box = object.getBoundingClientRect(),
+        view = root.parentElement!.getBoundingClientRect()
+      const top = Math.max(box.top, view.top),
+        bottom = Math.min(box.bottom, view.bottom)
+      if (top < bottom) object.style.setProperty('--edge-top', (top + bottom) / 2 - box.top + 'px')
+    }
+  } else edges.delete(root)
+  root.classList.toggle('atObject', !!object)
 }
 const exposed = new WeakMap<HTMLElement, Element[]>()
 export function expose(root: HTMLElement, node: Node | null) {
@@ -169,7 +193,7 @@ export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll =
   root.focus({ preventScroll: true })
   const sel = getSelection()!
   sel.setBaseAndExtent(from.node, from.offset, to.node, to.offset)
-  showImageEdge(root, sel.getRangeAt(0))
+  showObjectEdge(root, sel.getRangeAt(0))
   if (!scroll) return
   const end = sel.getRangeAt(0).cloneRange()
   end.collapse(end.startContainer === to.node && end.startOffset === to.offset)
@@ -178,6 +202,10 @@ export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll =
 export function revealCaret(root: HTMLElement, end: Range) {
   const rect = end.getBoundingClientRect()
   const box = root.parentElement!.getBoundingClientRect()
+  if (selectedBlockEdge(end)) {
+    const frame = edges.get(root)?.getBoundingClientRect()
+    if (frame && frame.top < box.bottom && frame.bottom > box.top) return
+  }
   if (rect.height) {
     if (rect.top < box.top + 12 || rect.bottom > box.bottom - 15)
       root.parentElement!.scrollTop += rect.top - box.top - box.height * 0.36

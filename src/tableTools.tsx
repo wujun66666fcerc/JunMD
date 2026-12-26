@@ -15,9 +15,12 @@ import type { Command } from './table'
 
 export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (action: Command) => void }) {
   const bar = useRef<HTMLDivElement>(null)
-  const table = cell.closest('table')!
   useLayoutEffect(() => {
-    const view = cell.closest('.scroll')!
+    // Cutting an image can reveal the toolbar and replace the table in
+    // the same React commit. The cell was connected during render only.
+    const view = cell.closest('.scroll')
+    const table = cell.closest('table')
+    if (!cell.isConnected || !view || !table) return
     const el = bar.current!
     const place = () => {
       const frame = view.getBoundingClientRect(),
@@ -49,7 +52,7 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
       observer.disconnect()
       window.removeEventListener('scroll', place, true)
     }
-  }, [cell, table])
+  }, [cell])
   return (
     <div
       ref={bar}

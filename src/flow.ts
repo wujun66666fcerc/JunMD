@@ -20,7 +20,8 @@ function run(at: number, text: string, cls = '', html?: string, anchored = false
     '</span>'
   )
 }
-export const stop = (at: number) => run(at, '', 'stop', '&#8203;')
+export const stop = (at: number, side?: 'before' | 'after') =>
+  run(at, '', side ? 'stop blockEdge ' + side : 'stop', '&#8203;')
 // Keep a single run for syntax tokens spanning several lines. Chromium
 // supplies no caret rect on a blank line in pre, and collapses the final
 // one entirely. Only empty rows need a non-source caret target.
@@ -33,6 +34,22 @@ function codeRun(at: number, code: string, syntax: string, cls = '') {
     return next === code.length || code[next] === '\n' ? '\n' + anchor : '\n'
   })
   return run(at, code, cls, (code.startsWith('\n') ? anchor : '') + html, true)
+}
+// A quoted or list fence has non-code characters between its visible rows.
+// Map each payload to its original start. Tabs expanded by the parser may
+// have no exact source slice, in which case retain the literal projection.
+function nestedRows(at: number, source: string, body: string) {
+  const rows = source.split('\n')
+  const lines = body.split('\n')
+  if (lines.length !== rows.length) return
+  for (const [i, row] of rows.entries()) {
+    const text = lines[i]
+    if (!row.endsWith(text)) return
+    const start = at + row.length - text.length
+    rows[i] = text ? run(start, text) : stop(start)
+    at += row.length + 1
+  }
+  return rows.join('\n')
 }
 function outdentStyle(depth: number) {
   return ' style="margin-inline-start:calc(-' + depth + ' * var(--list-indent))"'
@@ -212,20 +229,28 @@ export function flow(
         const closed = t.meta?.closed
         const code = raw.slice(first.length + 1, closed ? raw.length - close.length - 1 : undefined)
         const bodyAt = a - base + first.length + 1
-        const adjacent = closed && !t.level && raw.length === first.length + close.length + 1
+        const adjacent = closed && raw.length === first.length + close.length + 1
+        const projected =
+          !t.level || (!adjacent && !code)
+            ? undefined
+            : adjacent
+              ? stop(bodyAt + close.match(/^[ \t>]*/)![0].length)
+              : nestedRows(bodyAt, code, codeBody(t))
+        const cls = [adjacent && 'emptyFence', projected && 'nestedCode'].filter(Boolean).join(' ')
         const lang = t.info.trim().split(/\s/, 1)[0].toLowerCase()
         const marker = (at: number, text: string) => '<div class="mdFence">' + run(at, text) + '</div>'
         pieces.push(
           codeFrame(
             t,
             run(a - base, first),
-            (adjacent ? '<pre class="emptyFence"><code>' : '<pre><code>') +
-              (code
-                ? codeRun(bodyAt, code, code === codeBody(t) ? highlight(lang, code) : escape(code))
-                : adjacent ||
-                    (raw.includes('\n') && (!closed || raw.length > first.length + close.length + 1))
-                  ? stop(bodyAt)
-                  : '') +
+            (cls ? '<pre class="' + cls + '"><code>' : '<pre><code>') +
+              (projected ??
+                (code
+                  ? codeRun(bodyAt, code, code === codeBody(t) ? highlight(lang, code) : escape(code))
+                  : adjacent ||
+                      (raw.includes('\n') && (!closed || raw.length > first.length + close.length + 1))
+                    ? stop(bodyAt)
+                    : '')) +
               '</code></pre>' +
               (closed ? marker(a - base + raw.length - close.length, close) : ''),
             true,

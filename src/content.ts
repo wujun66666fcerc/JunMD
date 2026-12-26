@@ -2,7 +2,9 @@ import DOMPurify from 'dompurify'
 import Turndown from 'turndown'
 import { isSynced } from './cloud'
 import { choose, copyText, host } from './bridge'
-import { parse } from './markdown'
+import { detectLanguage, suggestions } from './codeLanguage'
+import { labelPastedFences, parse } from './markdown'
+import { cellText } from './table'
 import { Asset, base, decode, image, key, markdown, Pane, relative, resolve, web, panes } from './model'
 import {
   actions,
@@ -154,6 +156,33 @@ const readFile = (file: Blob) =>
     r.onerror = bad
     r.readAsDataURL(file)
   })
+// Web exports can wrap the highlighted code in a toolbar. Use only the
+// literal payload and never put an unchecked HTML attribute into a fence.
+function webFence(pre: HTMLElement) {
+  const code = pre.querySelector<HTMLElement>('code,.cm-content') ?? pre
+  const lines = code.querySelectorAll(':scope > .cm-line')
+  if (!lines.length) for (const br of code.querySelectorAll('br')) br.replaceWith('\n')
+  const value = lines.length
+    ? Array.from(lines, (line) => line.textContent).join('\n')
+    : (code.textContent ?? '').replace(/\n$/, '')
+  const hint = (el: HTMLElement) =>
+    [el.dataset.language, el.dataset.lang, el.className.match(/(?:^|\s)(?:language|lang)-(\S+)/i)?.[1]].find(
+      (v) => v && /^[a-z0-9_][a-z0-9_+#.-]{0,47}$/i.test(v),
+    )
+  let lang = hint(code) || hint(pre)
+  const bar = pre.firstElementChild
+  if (!lang && bar && !bar.contains(code) && bar.querySelector('button')) {
+    bar.querySelectorAll('button').forEach((el) => el.remove())
+    const label = bar.textContent?.trim().toLowerCase()
+    if (label) lang = suggestions('').find((item) => item.keys.includes(label))?.id
+  }
+  lang ||= detectLanguage(value)
+  let width = 3
+  for (const match of value.matchAll(/^ {0,3}(\x60{3,})/gm)) width = Math.max(width, match[1].length + 1)
+  const marker = '`'.repeat(width)
+  return '\n\n' + marker + lang + '\n' + value + '\n' + marker + '\n\n'
+}
+
 export async function paste(
   dt: DataTransfer,
   id: string,
@@ -206,8 +235,7 @@ export async function paste(
   const semantic =
     rich &&
     !inCell &&
-    !/\t/.test(plain) &&
-    !/<table\b/i.test(html) &&
+    (/<pre\b/i.test(html) || (!/\t/.test(plain) && !/<table\b/i.test(html))) &&
     /<(?:strong|b|em|i|h[1-6]|ul|ol|blockquote|pre|code|a)\b/i.test(html)
   if (html && (semantic || /<img\b/i.test(html))) {
     const root = document.createElement('template')
@@ -234,6 +262,29 @@ export async function paste(
       i++
     }
     const td = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced', emDelimiter: '*' })
+    // An answer can mix snippets and comparison tables. Keep ordinary
+    // spreadsheet/TSV paste on its original path.
+    if (semantic && /<table\b/i.test(html))
+      td.addRule('webTable', {
+        filter: 'table',
+        replacement: (_, node) => {
+          const rows = Array.from((node as HTMLTableElement).rows, (row) =>
+            Array.from(row.cells, (cell) =>
+              cellText(cell.querySelector('table') ? (cell.textContent ?? '') : td.turndown(cell)),
+            ),
+          )
+          const width = rows.reduce((max, row) => Math.max(row.length, max), 0)
+          if (!width) return ''
+          rows[0].length = width
+          rows.splice(1, 0, Array(width).fill('---'))
+          return '\n\n' + rows.map((row) => '| ' + row.join(' | ') + ' |').join('\n') + '\n\n'
+        },
+      })
+    if (semantic)
+      td.addRule('webFence', {
+        filter: 'pre',
+        replacement: (_, node) => webFence(node as HTMLElement),
+      })
     td.addRule('image', {
       filter: 'img',
       replacement: (_, node) =>
@@ -253,7 +304,8 @@ export async function paste(
         out.push('![截图](<' + (await importImage(await readFile(f), id, true)) + '>)')
     if (out.length) return out.join('\n\n')
   }
-  return plain.replace(/\r\n?/g, '\n')
+  const text = plain.replace(/\r\n?/g, '\n')
+  return rich && !inCell ? labelPastedFences(text) : text
 }
 
 export function cleanText(root: HTMLElement) {

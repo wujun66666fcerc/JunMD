@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanupPlan, nameConflicts, readLibrary, status, week } from '../src/cloudLinks.ts'
+import { cleanupPlan, nameKey, readLibrary, status, week } from '../src/cloudLinks.ts'
 import { same, contentKey } from '../src/cloudVersions.ts'
 import { locations, paths, relocate, validPath } from '../src/cloudFolders.ts'
 const a = 'a'.repeat(32),
@@ -32,13 +32,11 @@ test('shared photo, current body and recoverable history survive cleanup', () =>
   assert.throws(() => cleanupPlan(make(['../' + key])))
   assert.equal(cleanupPlan(make([])).ids.size, 0)
 })
-test('only distinct documents claiming the same library path collide, regardless of case or Unicode form', () => {
-  const first = { id: a, name: 'É.md', path: ['库', '章节'] }
-  const second = { id: b, name: 'e\u0301.MD', path: ['库', '章节'] }
-  assert.equal(nameConflicts([first, second]).size, 2)
-  assert.equal(nameConflicts([first, { ...second, id: a }]).size, 0)
-  assert.equal(nameConflicts([first, { ...second, path: ['另一个库', '章节'] }]).size, 0)
-  assert.equal(nameConflicts([first, { ...second, name: 'B.md' }]).size, 0)
+test('name matching normalizes case and Unicode across the entire hierarchy', () => {
+  const first = nameKey(['库', '章节'], 'É.md')
+  assert.equal(first, nameKey(['库', '章节'], 'e\u0301.MD'))
+  assert.notEqual(first, nameKey(['其他库', '章节'], 'É.md'))
+  assert.notEqual(first, nameKey(['库', '章节'], 'B.md'))
 })
 test('equal text with different images is distinct, identical images may be listed in any order', () => {
   const other = { name: 'jun-' + b + '.png', hash: 'F'.repeat(64) }

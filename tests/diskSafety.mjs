@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { launch, root } from './driver.mjs'
 
 const dir = fs.mkdtempSync(path.join(root, 'disk-safety-'))
@@ -45,6 +47,58 @@ try {
   assert.equal(fs.readFileSync(file, 'utf8'), base)
   await delay(650)
   assert.equal(draft(), undefined)
+  // A scanner can hold the document briefly, or keep it locked across saves.
+  const locked = async (run, target = file) => {
+    const holder = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        '$f=[IO.File]::Open($env:JUNMD_LOCK_SAMPLE,"Open","Read","None"); try { [Console]::WriteLine("ready"); [Console]::ReadLine() } finally { $f.Dispose() }',
+      ],
+      { windowsHide: true, env: { ...process.env, JUNMD_LOCK_SAMPLE: target } },
+    )
+    const done = once(holder, 'exit')
+    try {
+      await Promise.race([
+        once(holder.stdout, 'data'),
+        done.then(() => {
+          throw Error('lock failed')
+        }),
+      ])
+      await run(() => holder.stdin.end('\n'))
+    } finally {
+      if (!holder.stdin.writableEnded) holder.stdin.end('\n')
+      await done
+    }
+  }
+  const prior = await rpc('read', { path: file })
+  await locked(async (release) => {
+    const saving = rpc('save', { ...prior, path: file, text: base }).catch((e) => e.message)
+    await delay(110)
+    release()
+    check('short sharing violation retries the original checked write', (await saving) === prior.hash)
+  })
+  await locked(async () => {
+    const msg = await rpc('save', { ...prior, path: file, text: '未保存' }).then(
+      () => '',
+      (e) => e.message,
+    )
+    console.log('persistent lock', msg)
+    check('persistent lock identifies the file and explains retry', /撤销.md/.test(msg) && /重试/.test(msg))
+  })
+  assert.equal(fs.readFileSync(file, 'utf8'), base)
+  const snapshot = JSON.parse(fs.readFileSync(workspace, 'utf8'))
+  await locked(async (release) => {
+    const writes = Promise.all(
+      [1, 2, 3].map((seq) => rpc('state', { json: JSON.stringify({ ...snapshot, seq }) })),
+    )
+    await delay(110)
+    release()
+    await writes
+    assert.equal(JSON.parse(fs.readFileSync(workspace, 'utf8')).seq, 3)
+    console.log('PASS workspace lock preserves write order')
+  }, workspace)
   for (const [encoding, hex, add] of [
     ['utf-8', '41', '42'],
     ['bom', 'efbbbfefbbbf41', '42'],

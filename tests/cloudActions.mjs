@@ -15,13 +15,16 @@ export async function cloudActions({
   read,
   state,
   sync,
+  pair,
+  paired,
 }) {
   files.clear()
-  const create = async (profile, text, archived = false) => {
+  const create = async (profile, text, archived = false, modified) => {
     const home = path.join(dir, profile)
     fs.mkdirSync(home)
     const file = path.join(home, '笔记.md')
     fs.writeFileSync(file, text)
+    if (modified) fs.utimesSync(file, new Date(modified), new Date(modified))
     const tree = [
       {
         id: 'junmd-home',
@@ -59,20 +62,23 @@ export async function cloudActions({
   await wait(p)
   const members = (profile) => Object.values(read(profile).records).filter((m) => m.cloud)
   const conflict = async (page) => {
-    const dialog = page.getByRole('dialog', { name: '同名文档无法同步' })
+    const dialog = page.getByRole('dialog', { name: '同步同名文档？' })
     await dialog.waitFor({ timeout: 3500 })
-    assert.match(await dialog.innerText(), /Home.*笔记.md.*改名.*移/)
-    await button(page, '知道了').click()
+    assert.match(await dialog.innerText(), /Home.*笔记.md.*修改时间/)
+    await dialog.getByRole('button', { name: '取消' }).click()
   }
   const before = hits.length
   await add(q)
-  await q.getByRole('dialog', { name: '同名文档无法同步' }).waitFor()
+  await q.getByRole('dialog', { name: '同步同名文档？' }).waitFor()
   await b.shot('cloud-name')
   await conflict(q)
+  await open(q)
+  await wait(q, /等待授权/)
+  await close(q)
   assert.equal(members('act-b').length, 0)
   assert(!hits.slice(before).some(([op, k]) => op === 'PUT' || k.includes('objects/')))
   assert.equal(fs.readFileSync(read('act-b').records.mine.path, 'utf8'), '另一份')
-  console.log('PASS stale scan rejected same-folder names before transfer')
+  console.log('PASS stale scan requested permission for same-folder names before transfer')
   const mark = hits.length
   const c = await create('act-c', '原稿'),
     r = c.page
@@ -190,4 +196,90 @@ export async function cloudActions({
   assert.equal(await q.locator('.cloudFile').count(), 0)
   for (const [path, data] of originals) assert.deepEqual(fs.readFileSync(path), data)
   console.log('PASS settings shortcut, batch cloud deletion confirmation and local originals')
+  await a.quit()
+  await b.quit()
+  files.clear()
+  const now = Date.now() - 60000
+  const x = await create('race-a', '第一次甲', false, now)
+  const y = await create('race-b', '第一次乙', false, now + 1000)
+  const pp = x.page,
+    qq = y.page
+  await Promise.all([wait(pp), wait(qq)])
+  await Promise.all([close(pp), close(qq)])
+  pair()
+  await Promise.all([add(pp), add(qq)])
+  await Promise.all([open(pp), open(qq)])
+  await Promise.all([wait(pp), wait(qq)])
+  assert(paired())
+  await sync(pp)
+  await sync(qq)
+  const id = members('race-a')[0].cloud.id
+  assert.equal(members('race-b')[0].cloud.id, id)
+  const original = (n) => fs.readFileSync(read(n).records.mine.path, 'utf8')
+  assert.equal(original('race-a'), '第一次乙')
+  assert.equal(original('race-b'), '第一次乙')
+  const newer = await create('join-newer', '后来的本机', false, now + 2000)
+  await wait(newer.page, /等待授权/)
+  assert.equal(members('join-newer').length, 0)
+  assert.equal(original('race-a'), '第一次乙')
+  await button(newer.page, '按时间同步').click()
+  await wait(newer.page)
+  await sync(pp)
+  assert.equal(original('race-a'), '后来的本机')
+  const older = await create('join-older', '很早的本机', false, now - 5000)
+  await wait(older.page, /等待授权/)
+  assert.equal(original('join-older'), '很早的本机')
+  await button(older.page, '按时间同步').click()
+  await wait(older.page)
+  assert.equal(original('join-older'), '后来的本机')
+  await sync(qq)
+  for (const profile of ['race-a', 'race-b', 'join-newer', 'join-older']) {
+    assert.equal(members(profile).length, 1)
+    assert.equal(members(profile)[0].cloud.id, id)
+    assert.equal(original(profile), '后来的本机')
+  }
+  const quiet = hits.length
+  for (const app of [x, y, newer, older]) await sync(app.page)
+  assert(!hits.slice(quiet).some(([op, k]) => op === 'PUT' || k.includes('objects/')))
+  console.log(
+    'PASS simultaneous first joins, automatic same-folder matching, both directions and four-device convergence',
+  )
+  const tie = Date.now() - 1000
+  for (const [profile, text] of [
+    ['race-a', '同时甲'],
+    ['race-b', '同时乙'],
+    ['join-older', '未上传的丙'],
+  ]) {
+    const time = new Date(profile === 'join-older' ? tie - 500 : tie)
+    const path = read(profile).records.mine.path
+    fs.writeFileSync(path, text)
+    fs.utimesSync(path, time, time)
+  }
+  pair()
+  await Promise.all([sync(pp), sync(qq)])
+  assert(paired())
+  await sync(older.page, /冲突/)
+  await button(older.page, '保留两份').click()
+  await wait(older.page, /待同步|已同步/)
+  await sync(older.page)
+  const copies = Object.values(read('join-older').records).map((m) => fs.readFileSync(m.path, 'utf8'))
+  assert.deepEqual(copies.sort(), ['同时甲', '同时乙', '未上传的丙'].sort())
+  const winner = original('join-older')
+  const stale = read('join-older').records.mine.path
+  fs.utimesSync(stale, new Date(tie - 5000), new Date(tie - 5000))
+  await close(older.page)
+  await older.page.locator('#draft').press('F2')
+  const rename = older.page.getByLabel('重命名文件')
+  await rename.fill('保留时间')
+  await rename.press('Enter')
+  await older.page.locator('#draft').filter({ hasText: '保留时间.md' }).waitFor()
+  await open(older.page)
+  await sync(older.page)
+  assert.equal(members('join-older')[0].cloud.base.modified, tie)
+  const olderPath = read('join-newer').records.mine.path
+  fs.writeFileSync(olderPath, '早于赢家的改稿')
+  fs.utimesSync(olderPath, new Date(tie - 100), new Date(tie - 100))
+  await sync(newer.page)
+  assert.equal(original('join-newer'), winner)
+  console.log('PASS three-way tie preserves unsent original and rename never backdates the winner')
 }

@@ -316,14 +316,22 @@ dialog:has(.linkResults) {
   white-space: pre-wrap;
 }
 
-.live.atImage:focus {
+.live .blockEdge {
+  position: absolute;
+  pointer-events: none;
+  line-height: 1;
+}
+.live .diagramBlock {
+  position: relative;
+}
+.live.atObject:focus {
   caret-color: transparent;
 }
-.live:focus .photo.edgeBefore:not(.selected)::before,
-.live:focus .photo.edgeAfter:not(.selected)::after {
+.live:focus .edgeBefore:not(.selected)::before,
+.live:focus .edgeAfter:not(.selected)::after {
   content: '';
   position: absolute;
-  top: 50%;
+  top: var(--edge-top, 50%);
   transform: translateY(-50%);
   height: clamp(1.4em, 80%, 3em);
   width: 3px;

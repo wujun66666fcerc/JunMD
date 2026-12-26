@@ -16,6 +16,17 @@ export function fields(line: string, base = 0) {
   return values
 }
 
+// A body row need not contain a pipe. Ordinary prose can become a new
+// cell if the first blank after the table is filled or removed.
+export function tableGap(text: string, block: { type: string; to: number } | undefined, at: number) {
+  return (
+    block?.type === 'table_open' &&
+    block.to <= at &&
+    text[block.to - 1] === '\n' &&
+    /^[ \t]*$/.test(text.slice(block.to, at))
+  )
+}
+
 export const tableCommands = [
   '上方插入行',
   '下方插入行',

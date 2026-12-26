@@ -309,6 +309,7 @@ class Window : Form
         catch (InvalidOperationException) {}
         catch (COMException) {}
     }
+    Task workspaceWrite = Task.FromResult(true);
     async void Message(object s, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (s != core || e.Source != EntryUrl)
@@ -480,7 +481,9 @@ class Window : Form
                 await Clip.Copy(m);
                 break;
             case "state":
-                Disk.WriteState(m.S("json"));
+                // Preserve snapshot order while a scanner temporarily pins workspace.json.
+                workspaceWrite = workspaceWrite.ContinueWith(_ => Disk.SaveWorkspace(m.S("json")), TaskScheduler.Default);
+                await workspaceWrite;
                 break;
             default:
                 result = await Task.Run(() => Disk.Execute(op, m));

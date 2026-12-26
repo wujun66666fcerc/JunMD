@@ -37,6 +37,7 @@ export type Snapshot = {
   caret: number
   end?: number
   backward?: boolean
+  afterBlock?: boolean
   exit?: ListExit
   move?: Move
   endings?: string[]
@@ -545,7 +546,15 @@ const renames = new Map<string, Promise<void>>()
 export async function waitForPath(id: string) {
   while (renames.has(id)) await renames.get(id)
 }
-export type Insertion = { from: number; to: number; invalid?: boolean; cell?: boolean }
+export type Insertion = {
+  from: number
+  to: number
+  invalid?: boolean
+  cell?: boolean
+  container?: boolean
+  afterBlock?: boolean
+  edge?: 'before' | 'after'
+}
 const insertions = new WeakMap<Doc, Set<Insertion>>()
 // Pending paste, drop or image download belongs to its document. Pairing anchors are tracked
 // for offset updates too, but should never block a close or navigation.
@@ -616,6 +625,7 @@ type Change = {
   undoCaret?: number
   undoEnd?: number
   undoBackward?: boolean
+  undoAfterBlock?: boolean
   insertion?: Insertion
   endings?: string[]
   exit?: ListExit
@@ -642,6 +652,7 @@ export function edit(d: Doc, text: string, op: Change) {
         caret: undoCaret,
         end: undoEnd,
         backward: op.undoBackward,
+        afterBlock: op.undoAfterBlock,
         exit: d.exit,
         move: move && reverseMove(move),
         endings: d.endings,
@@ -709,7 +720,13 @@ export function edit(d: Doc, text: string, op: Change) {
     projectionTimer = window.setTimeout(emit, 100)
   } else change()
 }
-export function history(p: Pane, redo: boolean, [caret, end]: number[], backward: boolean) {
+export function history(
+  p: Pane,
+  redo: boolean,
+  [caret, end]: number[],
+  backward: boolean,
+  afterBlock: boolean,
+) {
   const d = docs[p.doc]
   if (!d) return
   const v = (redo ? d.redo : d.undo).pop()
@@ -720,6 +737,7 @@ export function history(p: Pane, redo: boolean, [caret, end]: number[], backward
     caret,
     end,
     backward,
+    afterBlock,
     exit: d.exit,
     move: v.move && reverseMove(v.move),
     endings: d.endings,
@@ -732,7 +750,13 @@ export function history(p: Pane, redo: boolean, [caret, end]: number[], backward
     endings: v.endings,
     paragraphBreak: v.paragraphBreak,
   })
-  return { at: v.caret, end: v.end ?? v.caret, backward: v.backward, moved: !!v.move }
+  return {
+    at: v.caret,
+    end: v.end ?? v.caret,
+    backward: v.backward,
+    moved: !!v.move,
+    afterBlock: v.afterBlock,
+  }
 }
 async function commit(id: string, as: boolean) {
   const m = meta(id),

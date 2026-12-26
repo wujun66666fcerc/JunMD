@@ -111,7 +111,7 @@ static class Disk
             }
         return null;
     }
-    public static void WriteState(string json)
+    static bool WriteState(string json)
     {
         string tmp = Session + ".tmp";
         File.WriteAllText(tmp, json);
@@ -119,6 +119,11 @@ static class Disk
             File.Replace(tmp, Session, Session + ".bak", true);
         else
             File.Move(tmp, Session);
+        return true;
+    }
+    public static bool SaveWorkspace(string json)
+    {
+        return FileLocks.Retry(Session, () => WriteState(json));
     }
     // Independent of workspace backup/restore. First line is the last version
     // actually opened. Older entries prevent announcements repeating on rollback.
@@ -278,8 +283,13 @@ static class Disk
         WriteChecked(path, m.S("hash"), stream => stream.Write(bytes, 0, bytes.Length));
         return Hash(bytes);
     }
+    public static long Modified(string path)
+    {
+        return new DateTimeOffset(File.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds();
+    }
     public static void WriteChecked(string path, string expected, Action<Stream> write,
-                                    CancellationToken token = default(CancellationToken))
+                                    CancellationToken token = default(CancellationToken),
+                                    long? modified = null, long? expectedTime = null)
     {
         var tmp = Path.Combine(Path.GetDirectoryName(path), "." + Guid.NewGuid() + ".tmp");
         try
@@ -290,35 +300,44 @@ static class Disk
                 write(t);
                 t.Flush(true);
             }
-            lock (Gate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (!File.Exists(path))
+            if (modified.HasValue)
+                File.SetLastWriteTimeUtc(tmp, DateTimeOffset.FromUnixTimeMilliseconds(modified.Value).UtcDateTime);
+            string previous = tmp + ".bak";
+            bool replaced = FileLocks.Retry(path, () => {
+                lock (Gate)
                 {
-                    if (expected != "")
-                        throw new IOException("原文件已移动或删除，请另存或重新定位");
-                    File.Move(tmp, path);
-                }
-                else
-                {
-                    // A handle pins the object but cannot pin its name across Replace.
-                    // Keep the version actually displaced until we know it was the one we read.
-                    string previous = tmp + ".bak";
-                    using (var original = new FileStream(path, FileMode.Open, FileAccess.Read,
-                                                         FileShare.Read | FileShare.Delete))
+                    token.ThrowIfCancellationRequested();
+                    if (!File.Exists(path))
                     {
-                        if (StreamHash(original) != expected)
-                            throw new IOException("外部版本已更改，未覆盖磁盘内容");
-                        token.ThrowIfCancellationRequested();
-                        if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
-                            throw new IOException("文件为只读，请另存或解除只读后重试");
-                        File.Replace(tmp, path, previous, true);
-                        using (var displaced = File.OpenRead(previous))
-                            if (StreamHash(displaced) != expected)
-                                throw new IOException("保存时其他程序替换了原件。当前编辑已写入，外部版本保留在 " + previous);
+                        if (expected != "")
+                            throw new IOException("原文件已移动或删除，请另存或重新定位");
+                        File.Move(tmp, path);
                     }
-                    File.Delete(previous);
+                    else
+                    {
+                        // A handle pins the object but cannot pin its name across Replace.
+                        // Keep the version actually displaced until we know it was the one we read.
+                        using (var original = new FileStream(path, FileMode.Open, FileAccess.Read,
+                                                             FileShare.Read | FileShare.Delete))
+                        {
+                            if (StreamHash(original) != expected || (expectedTime.HasValue && Modified(path) != expectedTime))
+                                throw new IOException("外部版本已更改，未覆盖磁盘内容");
+                            token.ThrowIfCancellationRequested();
+                            if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+                                throw new IOException("文件为只读，请另存或解除只读后重试");
+                            File.Replace(tmp, path, previous, true);
+                        }
+                        return true;
+                    }
+                    return false;
                 }
+            });
+            if (replaced)
+            {
+                using (var displaced = File.OpenRead(previous))
+                    if (StreamHash(displaced) != expected)
+                        throw new IOException("保存时其他程序替换了原件。当前编辑已写入，外部版本保留在 " + previous);
+                File.Delete(previous);
             }
         }
         finally
@@ -424,7 +443,7 @@ static class Disk
             Updates.Prepare(m.S("version"));
             return true;
         case "read":
-            return Read(path);
+            return FileLocks.Retry(path, () => Read(path));
         case "refresh":
             return Refresh(path, m);
         case "save":

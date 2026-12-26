@@ -85,11 +85,11 @@ import { align, Rail, showLine, showSourceMatch } from './scroll'
 import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
 import { dragMedia, mediaItem } from './mediaDrag'
-import { tableEdit, tableCommands, type Command } from './table'
+import { tableEdit, tableCommands, tableGap, type Command } from './table'
 import { ObjectCopy, objectText, copyFeedback } from './objectCopy'
 import {
   blankOffset,
-  imageEdge,
+  objectEdge,
   readAnchor,
   livePoint,
   readingOffset,
@@ -98,14 +98,25 @@ import {
 } from './landing'
 import { Insert, blockTemplates, type BlockKind } from './insert'
 import { TableTools } from './tableTools'
-import { runOffset, pointAt, setLiveRange, selected, cellAt, cellIndex, elementOf, expose } from './cursor'
-import { useLive, cellInput, projectTyping, flushProjection } from './live'
+import {
+  runOffset,
+  pointAt,
+  setLiveRange,
+  selected,
+  selectedBlockEdge,
+  cellAt,
+  cellIndex,
+  elementOf,
+  expose,
+} from './cursor'
+import { useLive, cellInput, projectTyping, flushProjection, insertAtEdge, nestedCodeInput } from './live'
 import {
   format,
   insertFence,
   listCut,
   listEnter,
   quoteEnter,
+  containerPaste,
   listErase,
   listDraft,
   listPictures,
@@ -500,10 +511,9 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       }
     | null
   >(null)
-  type EditorRange = { at: number; end: number; backward?: boolean }
+  type EditorRange = { at: number; end: number; backward?: boolean; afterBlock?: boolean; outside?: boolean }
   const caret = useRef<
-    | (EditorRange & { moved?: boolean; outside?: boolean; background?: boolean; previewDiagram?: boolean })
-    | null
+    (EditorRange & { moved?: boolean; background?: boolean; previewDiagram?: boolean }) | null
   >(null)
   const [revision, refresh] = useState<Repair>({ index: -1, generation: 0 })
   const [linkTarget, setLinkTarget] = useState<{ from: number; to: number; text: string } | null>(null)
@@ -560,9 +570,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   const notes = useNotes(p, paper, () => setPhoto(null), live ? toggleStyle : undefined)
   const [pairs] = useState(() => new AutoPairs())
   function tryPair(at: number, key: string | null, composed = false) {
-    const block = blocks.findLast((b) => b.from <= at)
-    const literal =
-      !!block && block.to >= at && ['fence', 'code_block', 'math', 'table_open'].includes(block.type)
+    const block = !live && blocks.findLast((b) => b.from <= at)
+    const literal = live
+      ? !!elementOf(getSelection()?.focusNode ?? null)?.closest('.codebox,.mdLiteral,.mdBlock,td,th')
+      : !!block && block.to >= at && ['fence', 'code_block', 'math', 'table_open'].includes(block.type)
     return pairs.input(d, at, key, literal, commit, (next) => {
       // A committed IME closer is already in the native buffer. The live
       // projection is about to remount, so restore its caret after refresh.
@@ -832,7 +843,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (ui.settings || composing.current || !caret.current) return
     const { backward, background } = caret.current
     if (live && paper.current) {
-      const { moved, outside, previewDiagram } = caret.current
+      const { moved, outside, previewDiagram, afterBlock } = caret.current
       let { at, end } = caret.current
       // Dropping or restoring an object is not a request to edit a
       // neighbouring equation. Use the first typing position after the
@@ -847,14 +858,14 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         b = section(end)
       if (!a || !b) return
       caret.current = null
-      lastSelection.current = { at, end, backward }
+      lastSelection.current = { at, end, backward, afterBlock, outside }
       // Restoring a DOM selection would also focus the contenteditable.
       if (background) return
       const diagram = previewDiagram && a.querySelector('.diagramBlock')
       if (diagram) return showDiagram(diagram)
       const spot = targetSpot.current === 'end' ? null : targetSpot.current
       const append =
-        (targetSpot.current === 'end' || (moved && at === d.text.length)) &&
+        (targetSpot.current === 'end' || ((afterBlock || moved) && at === d.text.length)) &&
         a.querySelector('.afterBlock [data-run]')?.firstChild
       const left = append
         ? { node: append, offset: 0 }
@@ -882,34 +893,49 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     el.setSelectionRange(at, end, backward ? 'backward' : 'forward')
     if (!background) showLine(el, backward ? at : end, reveal)
   }
-  function begin(at: number, end = at) {
-    caret.current = { at, end }
+  function begin(at: number, end = at, outside = false, afterBlock = false) {
+    caret.current = { at, end, outside, afterBlock }
     window.getSelection()?.removeAllRanges()
     applyCaret()
   }
   function commit(op: Edit, merge = false, insertion?: Insertion, composed = false) {
     const original = op
     op = listEdit(d.text, blocks, op, d.exit, live)
-    if (
-      live &&
-      op.from === op.to &&
-      op.from === d.text.length &&
-      !op.separated &&
-      paper.current &&
-      elementOf(selected(paper.current)?.startContainer ?? null)?.closest('.afterBlock') &&
-      !op.text.startsWith('\n')
-    ) {
-      const gap = d.text.endsWith('\n') ? '\n' : '\n\n'
-      op = {
-        ...op,
-        text: gap + op.text,
-        caret: op.caret === undefined ? undefined : op.caret + gap.length,
-        end: op.end === undefined ? undefined : op.end + gap.length,
+    const current = live && paper.current ? selected(paper.current) : undefined
+    const focus = elementOf(current?.startContainer ?? null)
+    if (live && op.from === op.to && op.text && !op.separated) {
+      const side = insertion ? insertion.edge : selectedBlockEdge(current)
+      if (side && (insertion || range()[0] === op.from)) {
+        const block = blocks.findLast((b) => b.from <= op.from)
+        if (block?.objectLength && op.from === block.from + (side === 'after' ? block.objectLength : 0))
+          op = insertAtEdge(op, side, block.type === 'code_block')
       }
     }
-    const focus = live && paper.current ? elementOf(selected(paper.current)?.startContainer ?? null) : null
+    const atTail = !!focus?.closest('.afterBlock')
+    const tail =
+      live &&
+      op.from === d.text.length &&
+      (insertion ? insertion.afterBlock && section(op.from)?.querySelector('.afterBlock') : atTail)
+    if (live && op.text && !op.separated) {
+      const at = op.from
+      const underTable =
+        /[\n \t]/.test(d.text[at - 1]) && tableGap(d.text, blocks[Number(section(at)?.dataset.block)], at)
+      const needed = tail && !d.text.endsWith('\n') ? '\n\n' : '\n'
+      if ((underTable || tail) && !op.text.startsWith(needed)) {
+        const gap = op.text.startsWith('\n') ? '\n' : needed
+        op = {
+          ...op,
+          text: gap + op.text,
+          caret: op.caret === undefined ? undefined : op.caret + gap.length,
+          end: op.end === undefined ? undefined : op.end + gap.length,
+        }
+      }
+    }
     if (op.from === op.to && op.text && focus?.closest('.emptyFence') && op.from === range()[0]) {
-      op = { ...op, caret: op.caret ?? op.from + op.text.length, text: op.text + '\n' }
+      const prefix = focus.closest('.nestedCode')
+        ? d.text.slice(d.text.lastIndexOf('\n', op.from - 1) + 1, op.from)
+        : ''
+      op = { ...op, caret: op.caret ?? op.from + op.text.length, text: op.text + '\n' + prefix }
     }
     const { from, to, text } = op
     let at = op.caret ?? from + text.length,
@@ -919,8 +945,11 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const owner = document.activeElement
     const background =
       !!insertion && owner !== document.body && owner !== input.current && !paper.current?.contains(owner)
-    if (keep && (keep[0] !== insertion.from || keep[1] !== insertion.to)) {
-      const map = (x: number) => (x < from ? x : Math.max(from, x + text.length - (to - from)))
+    if (keep && (keep[0] !== insertion.from || keep[1] !== insertion.to || (tail && !atTail))) {
+      // The user can move back into the last cell during an image import
+      // without changing the numeric offset. Keep that caret before the gap.
+      const map = (x: number) =>
+        x < from || (tail && x === from) ? x : Math.max(from, x + text.length - (to - from))
       at = map(keep[0])
       end = map(keep[1])
     }
@@ -940,7 +969,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       backward: !!keep && backward,
       background,
       previewDiagram: op.previewDiagram,
-      outside: from < to && !text && !focus?.closest('.expression.expose'),
+      outside: (!!insertion || (from < to && !text)) && !focus?.closest('.expression.expose'),
     }
     const start = op.undoCaret ?? from
     const prior = keep ?? (original.from !== original.to && !merge ? range() : undefined)
@@ -958,6 +987,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       undoCaret: keep?.[0] ?? start,
       undoEnd: keep?.[1] ?? (prior?.[0] === start && prior[1] === original.to ? prior[1] : undefined),
       undoBackward: backward,
+      undoAfterBlock: atTail,
       exit: op.exit,
       paragraphBreak: op.paragraphBreak,
       insertion,
@@ -983,11 +1013,12 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     notes.dismiss()
     setLinkTarget({ from, to, text: d.text })
   }
-  function addBlock(kind: BlockKind, at: number | 'start') {
+  function addBlock(kind: BlockKind, at: number | 'start', edge = false) {
     const [, , before, label, after] = blockTemplates[kind]
     const body = before + label + after
     const block = at === 'start' ? undefined : blocks.findLast((b) => b.from <= at)
-    const below = at !== 'start' && block && block.type !== 'empty' && at < block.to
+    const outside = edge || (live && paper.current && selectedBlockEdge(selected(paper.current)))
+    const below = at !== 'start' && !outside && block && block.type !== 'empty' && at < block.to
     const i = at === 'start' ? 0 : below ? block.to : at
     if (block?.type === 'fence' && !fenceBody(d.text, block.from, block.to)?.closed)
       return toast('请先补全代码块的结束标记，再插入新内容')
@@ -1006,7 +1037,14 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const head = separate(d.text[i - 1], d.text[i - 2])
     const tail = body.endsWith('\n\n') ? '' : separate(d.text[i], d.text[i + 1])
     const start = i + head.length
-    commit({ from: i, to: i, text: head + body + tail, caret: start + caret, end: start + end })
+    commit({
+      from: i,
+      to: i,
+      text: head + body + tail,
+      caret: start + caret,
+      end: start + end,
+      separated: true,
+    })
   }
   function runCommand(id: Action) {
     const [from, to] = range()
@@ -1165,7 +1203,11 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (cell.rows) return void operate(cell.cell, cell.rows)
       return apply(cell.value)
     }
-    if (str.startsWith('![')) {
+    if (target.edge) return apply(str)
+    if (target.container && (str.includes('\n') || str.includes('!['))) {
+      const nested = containerPaste(d.text, blocks, a, b, str)
+      if (nested) return apply(nested)
+    } else if (str.startsWith('![')) {
       const pictures = listPictures(d.text, blocks, a, b, str)
       if (pictures) return apply(pictures)
     }
@@ -1291,6 +1333,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
           at: map(at),
           end: map(end),
           backward: backwardSelection(),
+          outside: !!selectedBlockEdge(live && paper.current ? selected(paper.current) : undefined),
           background: active() !== p || document.activeElement !== owner,
         }
       },
@@ -1385,7 +1428,13 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         }
       } else if (live && paper.current && selected(paper.current)) {
         const [at, end] = range()
-        lastSelection.current = { at, end, backward: backwardSelection() }
+        lastSelection.current = {
+          at,
+          end,
+          backward: backwardSelection(),
+          outside: !!selectedBlockEdge(selected(paper.current)),
+          afterBlock: !!elementOf(getSelection()?.focusNode ?? null)?.closest('.afterBlock'),
+        }
       }
     }
     document.addEventListener('selectionchange', remember)
@@ -1590,7 +1639,8 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (e.ctrlKey && ['z', 'y'].includes(k) && isEdit) {
         e.preventDefault()
         pairs.clear()
-        const restored = history(p, k === 'y' || e.shiftKey, range(), backwardSelection())
+        const tail = !!(live && elementOf(getSelection()?.focusNode ?? null)?.closest('.afterBlock'))
+        const restored = history(p, k === 'y' || e.shiftKey, range(), backwardSelection(), tail)
         if (restored) {
           // History stores source offsets. At a block boundary restore the
           // outside caret too, or undo opens its notation and shifts the
@@ -1616,12 +1666,11 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (composing.current) return toast('请先完成输入法选字再粘贴')
       const doc = p.doc
       const [from, to] = range()
-      const selectedText = live && paper.current && selected(paper.current)
-      const rich =
-        !!selectedText &&
-        !elementOf(selectedText.startContainer)?.closest(
-          'pre,code,.codebox,.mdLiteral,.expression,.mdBlock,a',
-        )
+      const selectedText = live && paper.current ? selected(paper.current) : undefined
+      if (selectedText && cellAt(selectedText.startContainer) !== cellAt(selectedText.endContainer))
+        return toast('跨单元格修改请使用表格工具')
+      const origin = elementOf(selectedText?.startContainer ?? null)
+      const rich = !!selectedText && !origin?.closest('pre,code,.codebox,.mdLiteral,.expression,.mdBlock,a')
       const label =
         rich &&
         selectedText &&
@@ -1635,6 +1684,8 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (isEdit && plain && !wholePaper()) {
         const block = blocks.findLast((v) => v.from <= from)
         const literal = plain.replace(/\r\n?/g, '\n')
+        const nested = selectedText && nestedCodeInput(selectedText, d.text, from, to, literal)
+        if (nested) return commit(nested)
         if (block?.type === 'fence') {
           const op = pasteInFence(d.text, block.from, block.to, from, to, literal)
           if (op) return commit({ ...op, undoCaret: from })
@@ -1645,8 +1696,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
           live &&
           from === to &&
           !e.clipboardData.files.length &&
-          selectedText &&
-          elementOf(selectedText.startContainer)?.closest('.mdLine') &&
+          origin?.closest('.mdLine') &&
           (!from || d.text[from - 1] === '\n') &&
           (from === d.text.length || d.text[from] === '\n')
         ) {
@@ -1654,13 +1704,21 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
           if (op) return commit(op)
         }
       }
+      const afterBlock = from === d.text.length && (!isEdit || !!origin?.closest('.afterBlock'))
       if (!isEdit) {
         mode(p, 'edit')
-        begin(from, to)
+        begin(from, to, false, afterBlock)
       }
       // Read clipboard formats during this event. Commit asynchronous image pastes in input order.
-      const inCell = !!(live && cellAt(getSelection()?.focusNode ?? null))
-      const anchor = { from, to, cell: inCell }
+      const inCell = !!(selectedText && cellAt(selectedText.startContainer))
+      const anchor: Insertion = {
+        from,
+        to,
+        cell: inCell,
+        container: !!(rich && origin?.closest('blockquote,li')),
+        afterBlock,
+        edge: selectedBlockEdge(selectedText),
+      }
       const release = trackInsertion(d, anchor)
       const pending = paste(e.clipboardData, doc, e.isTrusted, inCell, rich, label).catch((error) => {
         warn(error)
@@ -1799,12 +1857,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (cutting.current) return
     const [a, b] = range()
     if (a === b) return
-    if (
-      !wholePaper(r) &&
-      cellAt(r.startContainer) !== cellAt(r.endContainer) &&
-      (cellAt(r.startContainer) || cellAt(r.endContainer))
-    )
-      return toast('跨单元格修改请使用表格工具')
+    if (cellAt(r.startContainer) !== cellAt(r.endContainer)) return toast('跨单元格修改请使用表格工具')
     const text = d.text
     cutting.current = true
     try {
@@ -1911,7 +1964,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (r === '复制路径') await copyText(path)
     if (r === '打开位置') await host(web(path) ? 'launch' : 'reveal', { path })
   }
-  function insertItems(at: number | 'start', valid: () => boolean): Items {
+  function insertItems(at: number | 'start', valid: () => boolean, edge = false): Items {
     function entry(kind: BlockKind): NonNullable<Items[number]> {
       const [label, Icon] = blockTemplates[kind]
       const keys =
@@ -1920,7 +1973,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       return [
         '插入' + name,
         () => {
-          if (valid()) addBlock(kind, at)
+          if (valid()) addBlock(kind, at, edge)
         },
         keys,
         undefined,
@@ -1937,6 +1990,16 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       entry('rule'),
     ]
   }
+  function edgeAt(el: HTMLElement, x: number, y: number) {
+    if (el.closest('.photo,a,button,[data-ui]')) return
+    const sc = scroll.current
+    const scope =
+      el.closest<HTMLElement>('td,th,p,li,section') ??
+      (sc && (el === sc || el === paper.current)
+        ? nearest(y - sc.getBoundingClientRect().top + sc.scrollTop, true)
+        : null)
+    if (scope) return objectEdge(scope, x, y, blocks[Number(scope.dataset.block)])
+  }
   function context(e: React.MouseEvent) {
     e.preventDefault()
     const target = e.target as HTMLElement,
@@ -1950,6 +2013,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const writer = target.closest('textarea')
     const x = e.clientX,
       y = e.clientY
+    const edge = !r && !writer && edgeAt(target, x, y)
     const text = d.text,
       originalMode = p.mode
     // Capture the clicked position before the popup covers it. The preview
@@ -1972,11 +2036,14 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (!d.missing && !composing.current) {
         function place() {
           if (!valid()) return false
-          if (isEdit) begin(from, to)
+          // Without a closing pipe the last cell and the trailing
+          // paragraph share an offset. Keep the clicked side of it.
+          const tail = from === text.length && !edge && (!b || !!target.closest('.afterBlock'))
+          if (isEdit) begin(from, to, !!edge, tail)
           else
             flushSync(() => {
               mode(p, 'edit')
-              if (p.mode === 'edit') begin(from, to)
+              if (p.mode === 'edit') begin(from, to, !!edge, tail)
             })
           return p.mode !== 'read'
         }
@@ -2059,6 +2126,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       const match = pictureMatch(img)
       return show(imageItems(img), match ? match.index + match[0].length : atPoint(img, null))
     }
+    if (edge && !edge.el.matches('.photo')) return show(insertItems(edge.at, valid, true), edge.at)
     if (a?.dataset.href && !web(a.dataset.href) && !a.dataset.href.startsWith('#')) {
       const src = a.dataset.href.split('#')[0]
       items.push([
@@ -2299,15 +2367,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (a) e.preventDefault()
     const sc = scroll.current
     const section = el.closest('section')
-    const gutter = el === sc || el === paper.current
-    const scope =
-      el.closest('td,th,p,li') ||
-      section ||
-      (gutter && sc ? nearest(e.clientY - sc.getBoundingClientRect().top + sc.scrollTop, true) : null)
-    const edge =
-      scope && !img && !a && !el.closest('button,[data-ui]')
-        ? imageEdge(scope, e.clientX, e.clientY)
-        : undefined
+    const edge = edgeAt(el, e.clientX, e.clientY)
     if (
       e.detail === 2 &&
       !d.missing &&
@@ -2360,7 +2420,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
           }
         : 'end'
       mode(p, 'edit')
-      begin(at)
+      begin(at, at, !!edge)
       return
     }
     if (
@@ -2368,9 +2428,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       ((selection() && (!img || window.getSelection()?.toString().trim())) || el.closest('textarea'))
     )
       return
-    if (isEdit && edge) return begin(edge.at)
+    if (isEdit && edge) return begin(edge.at, edge.at, true)
     const blank = blankOffset(el)
-    if (live && blank !== undefined && el.matches('[data-blank]')) return begin(blank)
+    if (live && blank !== undefined && el.matches('[data-blank]'))
+      return begin(blank, blank, false, el.classList.contains('afterBlock'))
     if (img) {
       if (act === 'retry') {
         const i = img.querySelector('img')!
@@ -2897,6 +2958,16 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
               }}
               onDrop={(e) => onDrop(e).catch(warn)}
               onMouseDown={(e) => {
+                // The gutter prevents native selection changes. Release any old
+                // selection here, before a new drag can establish its own range.
+                if (
+                  live &&
+                  e.button === 0 &&
+                  !e.shiftKey &&
+                  selection() &&
+                  edgeAt(e.target as HTMLElement, e.clientX, e.clientY)
+                )
+                  window.getSelection()?.removeAllRanges()
                 if (
                   e.target === paper.current ||
                   e.target === scroll.current ||

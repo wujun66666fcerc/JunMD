@@ -7,13 +7,14 @@ import {
   elementOf,
   expose,
   adjacentImage,
-  showImageEdge,
+  selectedBlockEdge,
+  showObjectEdge,
   selected,
   runOffset,
   revealCaret,
 } from './cursor'
-import { cellText, type Command } from './table'
-import { enter, erase, listErase, quoteErase, type Edit } from './writing'
+import { cellText, tableGap, type Command } from './table'
+import { enter, erase, imageList, listErase, quoteErase, type Edit } from './writing'
 import { emit, projectionPending, toast } from './store'
 import { flushSync } from 'react-dom'
 
@@ -81,7 +82,7 @@ type Context = {
   pairComposition: (from: number, to: number, data: string) => boolean
   commitComposition: (from: number, text: string) => boolean
   commit: (op: Edit, merge?: boolean) => void
-  begin: (at: number, end?: number) => void
+  begin: (at: number, end?: number, outside?: boolean, afterBlock?: boolean) => void
   setCell: (cell: HTMLTableCellElement | null) => void
   table: (cell: HTMLTableCellElement, action: Command | string[][]) => void
   composing: React.MutableRefObject<boolean>
@@ -111,6 +112,91 @@ function update(c: Context, from: number, to: number, text: string, merge: boole
   const target = cellInput(el, from, to, text)
   if (target?.rows) return c.table(target.cell, target.rows)
   c.commit({ from, to, text: target?.value ?? text }, merge)
+}
+
+const rowStart = (row: Element) =>
+  Number(row.closest<HTMLElement>('section')!.dataset.from) + Number(row.getAttribute('data-run'))
+
+export function nestedCodeInput(
+  range: Range,
+  source: string,
+  from: number,
+  to: number,
+  paste?: string,
+): Edit | undefined {
+  const row = elementOf(range.startContainer)?.closest('.nestedCode [data-run]')
+  if (!row || !row.closest('pre')?.contains(range.endContainer)) return
+  const start = rowStart(row)
+  const prefix = source.slice(source.lastIndexOf('\n', start - 1) + 1, start)
+  const next = '\n' + prefix + (prefix.endsWith('>') ? ' ' : '')
+  const text =
+    paste === undefined ? next + source.slice(start, from).match(/^[ \t]*/)![0] : paste.replaceAll('\n', next)
+  return { from, to, text }
+}
+
+// The visible edges share source offsets with the delimiters. Materialize
+// a separate line only on input. A return by itself needs exactly one LF.
+export function insertAtEdge(op: Edit, side: 'before' | 'after', indented: boolean): Edit {
+  const after = side === 'after'
+  if (op.text === '\n')
+    return { ...op, text: !after && indented ? '\n\n' : '\n', caret: op.from + Number(after) }
+  const lead = after ? '\n' : ''
+  // An indented block cannot interrupt a paragraph.
+  const tail = after ? '' : indented ? '\n\n' : '\n'
+  return {
+    ...op,
+    text: lead + op.text + tail,
+    caret: (op.caret ?? op.from + op.text.length) + lead.length,
+    end: op.end === undefined ? undefined : op.end + lead.length,
+  }
+}
+
+function edgeKey(c: Context, r: Range, block: Block, at: number, key: string) {
+  const side = selectedBlockEdge(r)
+  const back = key === 'ArrowLeft' || key === 'Backspace'
+  const arrow = key.startsWith('Arrow')
+  const dest = at + (back ? -1 : 1)
+  if (side && block.objectLength) {
+    const from = block.from,
+      to = from + block.objectLength
+    if (key === 'Enter') c.commit({ from: at, to: at, text: '\n' })
+    else if (back === (side === 'after')) {
+      if (arrow) c.begin(back ? from : to, undefined, true)
+      else c.commit({ from, to, text: '', undoCaret: at })
+    } else if (back ? at > 0 : at < c.doc.text.length) {
+      const next = dest + (back ? -1 : 0)
+      if (!arrow && (!c.doc.text[next] || c.doc.text[next] === '\n'))
+        c.commit({ from: Math.min(at, dest), to: Math.max(at, dest), text: '', undoCaret: at })
+      else c.begin(dest, undefined, true)
+    } else if (arrow && !back) c.begin(at, at, false, true)
+    return true
+  }
+  if (key === 'Enter') return false
+  if (back && block.objectLength && elementOf(r.startContainer)?.closest('.afterBlock')) {
+    c.begin(at, undefined, true)
+    return true
+  }
+  // Crossing a physical newline stops on the outside of a neighbouring
+  // block. Keep normal motion within the editable code and formula runs.
+  if (back ? c.doc.text[dest] !== '\n' : c.doc.text[at] !== '\n') return false
+  const section = elementOf(r.startContainer)?.closest('section')
+  if (!section) return false
+  const neighbour = back ? section.previousElementSibling : section.nextElementSibling
+  const near = back && dest >= block.from ? block : neighbour && c.block(neighbour)
+  if (near?.objectLength && dest === near.from + (back ? near.objectLength : 0)) {
+    const adjacent = c.doc.text[back ? at : at - 1]
+    if (!arrow && (!adjacent || adjacent === '\n'))
+      c.commit({ from: Math.min(at, dest), to: Math.max(at, dest), text: '', undoCaret: at })
+    else c.begin(dest, undefined, true)
+    return true
+  }
+  return false
+}
+function lastCell(c: Context, section: Element) {
+  const cells = section.querySelectorAll<HTMLElement>('td[data-end],th[data-end]')
+  if (!cells.length) return false
+  c.begin(Number(cells[cells.length - 1].dataset.end))
+  return true
 }
 function nav(c: Context, e: KeyboardEvent, cell: HTMLTableCellElement) {
   const { row, col } = cellIndex(cell)
@@ -195,6 +281,19 @@ function key(c: Context, e: KeyboardEvent) {
   const [from, to] = c.offsets()
   const block = c.block(r.startContainer)
   const code = !!el?.closest(literalSelector)
+  if (
+    block &&
+    r.collapsed &&
+    !cell &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.shiftKey &&
+    ['ArrowLeft', 'ArrowRight', 'Backspace', 'Delete', 'Enter'].includes(e.key) &&
+    edgeKey(c, r, block, from, e.key)
+  ) {
+    e.preventDefault()
+    return
+  }
   if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.shiftKey && code && r.collapsed) {
     const clear = eraseEmptyFence(c.doc.text, block, from, to)
     if (clear) {
@@ -231,11 +330,21 @@ function key(c: Context, e: KeyboardEvent) {
     leaveStop(e.key === 'ArrowLeft', e.shiftKey)
   } else if (e.key === 'Enter') {
     e.preventDefault()
+    const nested = nestedCodeInput(r, c.doc.text, from, to)
+    if (nested) return c.commit(nested)
     if (el?.closest('.afterBlock')) {
       c.commit({ from, to, text: c.doc.text.endsWith('\n') ? '\n' : '\n\n' })
       return
     }
     const fence = el?.closest('.mdFence')
+    const first = fence?.closest('.codebox')?.querySelector('.nestedCode [data-run]')
+    if (first) {
+      if (!fence?.previousElementSibling) return c.begin(rowStart(first))
+      const close = fence.querySelector('[data-run]')!
+      const pos = rowStart(close) + close.textContent!.length
+      const prefix = close.textContent!.match(/^[ \t>]+/)?.[0] ?? ''
+      return c.commit({ from: pos, to: pos, text: '\n' + prefix })
+    }
     if (fence && fence.previousElementSibling) {
       const pos = block!.to - (c.doc.text[block!.to - 1] === '\n' ? 1 : 0)
       c.commit({ from: pos, to: pos, text: '\n\n' })
@@ -255,13 +364,29 @@ function before(c: Context, e: InputEvent) {
   const [from, to] = c.offsets()
   const kind = e.inputType
   const cell = cellAt(r.startContainer)
-  if (cell && cell !== cellAt(r.endContainer) && from !== 0) {
+  if (!cell && kind === 'insertText' && from === to && e.data?.endsWith(' ')) {
+    const block = c.block(r.startContainer)
+    const list = block && imageList(c.doc.text, from, e.data, block)
+    if (list) return c.commit(list)
+  }
+  if (cell !== cellAt(r.endContainer)) {
     toast('跨单元格修改请使用表格工具')
     return
   }
   if (kind.startsWith('delete')) {
     if (from !== to) return update(c, from, to, '', false)
     const back = kind.endsWith('Backward')
+    // Only the visible newline may join adjacent code rows. Never erase
+    // one character of a hidden quote or indent, or touch a fence line.
+    const row = elementOf(r.startContainer)?.closest('.nestedCode [data-run]')
+    if (row && (back ? from === rowStart(row) : c.doc.text[from] === '\n')) {
+      const next = back ? row.previousElementSibling : row.nextElementSibling
+      if (!next) return
+      const a = back ? c.doc.text.lastIndexOf('\n', from - 1) : from
+      return c.commit({ from: a, to: back ? from : rowStart(next), text: '', undoCaret: from })
+    }
+    const object = selectedBlockEdge(r) && c.block(r.startContainer)
+    if (object && edgeKey(c, r, object, from, back ? 'Backspace' : 'Delete')) return
     if (kind === 'deleteContentBackward' && elementOf(r.startContainer)?.closest(literalSelector)) {
       const clear = eraseEmptyFence(c.doc.text, c.block(r.startContainer), from, to)
       if (clear) return c.commit(clear)
@@ -276,8 +401,8 @@ function before(c: Context, e: InputEvent) {
       // Move back into the last editable cell or onto the closing delimiter.
       // There is no real blank line here to delete.
       const block = tail.closest('section')!
-      const cells = block.querySelectorAll<HTMLElement>('td[data-end],th[data-end]')
-      if (cells.length) c.begin(Number(cells[cells.length - 1].dataset.end))
+      if (lastCell(c, block)) return
+      if (tail.previousElementSibling?.matches('.blockEdge')) c.begin(from, undefined, true)
       else {
         const runs = tail.previousElementSibling?.querySelectorAll<HTMLElement>('[data-run]')
         const last = runs?.[runs.length - 1]
@@ -296,10 +421,31 @@ function before(c: Context, e: InputEvent) {
       }
     }
     const cut = erase(c.doc.text, from, back, literal)
+    // Cross the required table separator without appending the following
+    // paragraph to its last row. Extra blank rows are still removable.
+    const block = c.block(r.startContainer)
+    const text = c.doc.text
+    if (!cell && text[cut.from] === '\n' && cut.to < text.length) {
+      const section = elementOf(r.startContainer)?.closest('section')
+      const owner = block?.type === 'table_open' ? section : section?.previousElementSibling
+      const table = owner && c.block(owner)
+      const rowEnd = table?.to === cut.from + 1
+      const next = cut.to + Number(rowEnd && text[cut.to] === '\n')
+      if (
+        owner &&
+        table?.type === 'table_open' &&
+        (rowEnd || tableGap(text, table, cut.from)) &&
+        next < text.length &&
+        text[next] !== '\n'
+      ) {
+        if (back) lastCell(c, owner)
+        else c.begin(cut.to)
+        return
+      }
+    }
     // In the projected editor the physical line breaks around the body
     // delimit the language and closing marker. Only an explicit selection
     // or a source edit may remove them, including for word/line deletion.
-    const block = c.block(r.startContainer)
     const body = block?.type === 'fence' && fenceBody(c.doc.text, block.from, block.to)
     const crossesFence = (a: number, b: number) =>
       body &&
@@ -334,14 +480,15 @@ function before(c: Context, e: InputEvent) {
     c.commit({ ...cut, undoCaret: from }, true)
   } else if (kind === 'insertParagraph' || kind === 'insertLineBreak')
     c.commit(
-      enter(
-        c.doc.text,
-        from,
-        to,
-        kind === 'insertLineBreak',
-        !!elementOf(r.startContainer)?.closest(literalSelector),
-        c.block(r.startContainer),
-      ),
+      nestedCodeInput(r, c.doc.text, from, to) ??
+        enter(
+          c.doc.text,
+          from,
+          to,
+          kind === 'insertLineBreak',
+          !!elementOf(r.startContainer)?.closest(literalSelector),
+          c.block(r.startContainer),
+        ),
     )
   else if (kind === 'insertText' || kind === 'insertReplacementText')
     update(c, from, to, e.data ?? e.dataTransfer?.getData('text/plain') ?? '', !cell && from === to)
@@ -375,7 +522,7 @@ export function useLive(
     const watch = () => {
       if (now.current.composing.current) return
       const range = selected(root)
-      showImageEdge(root, range)
+      showObjectEdge(root, range)
       if (!range) return
       const node = range.endContainer
       if (range.collapsed) expose(root, node)

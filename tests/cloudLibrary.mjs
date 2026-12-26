@@ -166,7 +166,9 @@ export async function cloudLibrary({
   await open(q)
   await sync(q)
   await sync(p)
-  await sync(q)
+  await sync(q, /等待授权/)
+  await button(q, '允许自动写回').click()
+  await wait(q)
   assert.deepEqual(location('lib', three), ['学习', '专题'])
   let finalPath = synced('lib', three).path
   assert.equal(finalPath, path.join(dir, 'lib', 'UserData', '学习', '专题', '丙.md'))

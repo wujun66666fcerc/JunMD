@@ -100,18 +100,21 @@ export class AutoPairs {
       }
     }
     if (!key || literal) return false
+    const tail = brackets.get(key)
     const next = text[at]
-    if (next && !beforeEmphasis && !closers.has(next) && !/[\s，。！？、；：…,.!?;:]/.test(next)) return false
+    // Brackets also enclose a new aside in the middle of a sentence.
+    // Markdown delimiters still need a suitable right boundary.
+    if (!tail && next && !beforeEmphasis && !closers.has(next) && !/[\s，。！？、；：…,.!?;:]/.test(next))
+      return false
     let start = at
     while (text[start - 1] === '\\') start--
     if ((at - start) % 2) return false
-    const tail = brackets.get(key)
     // Leave an unfinished list marker and opening code fence alone.
     if (
       !tail &&
       ((key !== '*' && key !== '`') ||
         text[at - 1] === key ||
-        !text.slice(text.lastIndexOf('\n', at - 1) + 1, at).trim())
+        /^[ \t]*(?:>[ \t]*)*$/.test(text.slice(text.lastIndexOf('\n', at - 1) + 1, at)))
     )
       return false
     for (const pair of this.active) {

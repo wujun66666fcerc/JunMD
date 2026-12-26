@@ -38,6 +38,25 @@ function lineEnd(text: string, at: number) {
   const end = text.indexOf('\n', at)
   return end < 0 ? text.length : end
 }
+// A numbered list starting above one cannot interrupt a Markdown
+// paragraph. An image is inline syntax, even on a row of its own.
+export function imageList(
+  text: string,
+  at: number,
+  input: string,
+  block: { from: number; afterImage?: number[] },
+): Edit | undefined {
+  if (!block.afterImage || (at < text.length && text[at] !== '\n')) return
+  const start = lineStart(text, at)
+  if (!block.afterImage.includes(start - block.from)) return
+  const m = (text.slice(start, at) + input).match(/^([ \t]*(?:>[ \t]*)*)(\d{1,9})([.)]?) $/)
+  if (!m) return
+  const [, prefix, ordinal, punctuation] = m
+  const gap = requiresSeparator('paragraph_open', 'ordered_list_open', Number(ordinal))
+    ? prefix.trimEnd() + '\n'
+    : ''
+  return { from: start, to: at, text: gap + prefix + ordinal + (punctuation || '.') + ' ', undoCaret: at }
+}
 function markerAt(text: string, at: number) {
   return text.slice(at, lineEnd(text, at)).match(marker)
 }
@@ -434,6 +453,11 @@ const quoteDepth = (prefix: string) => prefix.split('>').length - 1
 // Markdown permits a paragraph to continue without repeating '>'.
 // A new blank cannot use this shorthand. Stay inside the parsed quote.
 function quotePrefix(text: string, start: number, line: string, block?: ListBlock) {
+  const list = block?.items && line.match(marker)
+  if (list) {
+    const child = line.slice(list[0].length).match(quoteMarker)
+    if (child) return continuation(list) + child[0]
+  }
   let prefix = line.match(quoteMarker)?.[0]
   if (
     !prefix &&
@@ -448,6 +472,35 @@ function quotePrefix(text: string, start: number, line: string, block?: ListBloc
     }
   }
   return prefix
+}
+
+// Unlike a lazy prose continuation, a blank, image paragraph or fenced
+// block needs its container on every physical line. Resolve it at the
+// tracked insertion offset, even if the user moved while an image loaded.
+export function containerPaste(text: string, blocks: ListBlock[], from: number, to: number, value: string) {
+  const block = blocks.findLast((b) => b.from <= from)
+  if (!block || to > (block.to ?? text.length)) return
+  const start = lineStart(text, from)
+  const left = text.slice(start, from)
+  const quote = quotePrefix(text, start, left, block)
+  const item = listColumns(text, blocks, from, to)
+  const indent = item?.content ?? quote
+  if (!indent) return
+  // A quote can absorb one optional space. A bare '>' followed by
+  // indented code must not consume a character of the pasted payload.
+  const prefix = indent.endsWith('>') ? indent + ' ' : indent
+  const picture = value.startsWith('![')
+  if (picture && item && !/\n(?!\n|!\[)/.test(value)) return listPictures(text, blocks, from, to, value)
+  const split = /^(?:`{3,}|~{3,}|\$\$)/.test(value) || (picture && !item)
+  if (split && left.replace(marker, '').replace(quoteMarker, '').trim()) value = '\n' + value
+  // Keep subsequent typing off the closing delimiter. Use an existing
+  // trailing newline when supplied by the clipboard.
+  if (
+    !value.endsWith('\n') &&
+    ((split && to < text.length && text[to] !== '\n') || /\n[ \t]*(?:`{3,}|~{3,}|\$\$)[ \t]*$/.test(value))
+  )
+    value += '\n'
+  return value.replaceAll('\n', '\n' + prefix)
 }
 
 // At an internal boundary the invisible quote markers belong to their

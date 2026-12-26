@@ -1,4 +1,5 @@
 import { codeBody, codeFrame, diagramFrame, formatRange, zoomHandle } from './codeBlock'
+import { detectLanguage } from './codeLanguage'
 import { contrastColor } from './contrastColor'
 import { diagramError } from './diagramError'
 import hl from 'highlight.js/lib/core'
@@ -27,7 +28,7 @@ import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
 import parseImage from 'markdown-it/lib/rules_inline/image.mjs'
 import footnote from 'markdown-it-footnote'
 import { decode, imgUrl, resolve } from './model'
-import { draftMarker, flow, line } from './flow'
+import { draftMarker, flow, line, stop } from './flow'
 import { itemStops, requiresSeparator, type ListItem } from './writing'
 import { bindReading, bindSource } from './sourceMap'
 import { folder } from './store'
@@ -73,7 +74,7 @@ md.block.ruler.at(
     if (silent && state.parentType === 'paragraph' && state.sCount[start] >= state.blkIndent) {
       const pos = state.bMarks[start] + state.tShift[start]
       // A confirmed but still empty child must interrupt its parent's paragraph.
-      if (/^(?:[-*+]|1[.)])[ \t]+$/.test(state.src.slice(pos, state.eMarks[start]))) return true
+      if (/^(?:[-*+]|0{0,8}1[.)])[ \t]+$/.test(state.src.slice(pos, state.eMarks[start]))) return true
     }
     return parseList(state, start, end, silent)
   },
@@ -388,6 +389,13 @@ function containerLayout(tokens: Token[], src: string, starts: number[], base: n
   const separators = new Set<number>()
   if (tokens[0].type === 'blockquote_open') {
     for (const [i, t] of tokens.entries()) {
+      if (
+        t.type === 'ordered_list_open' &&
+        t.map &&
+        tokens[i - 1]?.type === 'paragraph_close' &&
+        requiresSeparator('paragraph_open', t.type, Number(t.attrGet('start') ?? 1))
+      )
+        separators.add(t.map[0] - 1)
       if (t.type !== 'paragraph_open' || !t.map || !tokens[i - 1]?.type.endsWith('list_close')) continue
       separators.add(t.map[0] - 1)
       if (tokens[i + 3]?.type.endsWith('list_open')) separators.add(t.map[1])
@@ -604,6 +612,7 @@ export type Block = {
   // block can occupy this row.
   separator?: number
   listParagraphs?: number[]
+  afterImage?: number[]
   level: number
   title: string
   type: string
@@ -611,6 +620,33 @@ export type Block = {
   origin?: number[]
   items?: ListItem[]
   code?: Record<number, string>
+  objectLength?: number
+}
+// Markdown-it strips quote/list prefixes from content. Only a closed
+// fence has two physical lines outside its body in the source map.
+function closedFence(token: Token) {
+  if (token.type !== 'fence' || !token.map) return false
+  let lines = token.content && !token.content.endsWith('\n') ? 1 : 0
+  for (let j = token.content.indexOf('\n'); j !== -1; j = token.content.indexOf('\n', j + 1)) lines++
+  return token.map[1] - token.map[0] === lines + 2
+}
+
+export function labelPastedFences(source: string) {
+  if (!source.includes('```') && !source.includes('~~~')) return source
+  // Parse real fences so an inner example cannot relabel a literal line
+  // inside an explicitly tagged outer block. Keep all other bytes intact.
+  const rows = source.split('\n')
+  for (const token of md.parse(source, {})) {
+    if (token.info.trim() || !closedFence(token)) continue
+    const lang = detectLanguage(token.content)
+    if (lang === 'text') continue
+    const row = token.map![0]
+    const i = rows[row].lastIndexOf(token.markup)
+    if (i < 0) continue
+    const end = i + token.markup.length
+    rows[row] = rows[row].slice(0, end) + lang + rows[row].slice(end)
+  }
+  return rows.join('\n')
 }
 // Appending on the same line as a closing delimiter changes the block itself.
 // Use a virtual insertion line after it, without changing the source on entry.
@@ -672,6 +708,7 @@ export function parse(
       to = Math.max(to, layout.consumed)
     }
     let code: Block['code']
+    let afterImage: number[] | undefined
     for (const token of group) {
       if (token.type === 'math' && token.map) {
         const start = starts[token.map[0]],
@@ -681,19 +718,22 @@ export function parse(
       }
       if (token.type === 'inline')
         for (const child of token.children ?? []) {
+          if (live && (child.type === 'photo' || child.type === 'image') && child.meta.end !== undefined) {
+            let end = child.meta.end
+            while (src[end] === ' ' || src[end] === '\t') end++
+            if (src[end] === '\n') {
+              afterImage ??= []
+              afterImage.push(end + 1 - from)
+            }
+          }
           if (child.type === 'mathInline' && child.meta.start !== undefined) {
             child.meta.relative = child.meta.start - from
             child.meta.length = child.meta.end - child.meta.start
           }
         }
       if ((token.type !== 'fence' && token.type !== 'code_block') || !token.map) continue
-      const [first, limit] = token.map
-      const relative = starts[first] - from
-      // Markdown-it strips quote/list prefixes from content. The opening and
-      // closing fence lines are included in the map, never in the body.
-      let lines = token.content && !token.content.endsWith('\n') ? 1 : 0
-      for (let j = token.content.indexOf('\n'); j !== -1; j = token.content.indexOf('\n', j + 1)) lines++
-      const closed = token.type === 'fence' && limit - first === lines + 2
+      const relative = starts[token.map[0]] - from
+      const closed = closedFence(token)
       const openEnd = token.type === 'fence' && !closed && !token.level && terminal && to === src.length
       if (openEnd) openFence = true
       token.meta = { ...token.meta, relative, closed, openEnd }
@@ -733,9 +773,14 @@ export function parse(
     }
     const origin = live ? undefined : bindReading(group, src, starts, from, md.utils.unescapeAll)
     const words = wordCount(group)
-    const html = live
+    let html = live
       ? flow(md, group, src, starts, from, to, env, highlight)
       : md.renderer.render(group, md.options, env)
+    const objectLength =
+      t.type === 'math' || t.type === 'code_block' || (t.type === 'fence' && t.meta?.closed)
+        ? to - from - Number(src[to - 1] === '\n')
+        : undefined
+    if (live && objectLength) html = stop(0, 'before') + html + stop(objectLength, 'after')
     if (live && terminal && to === src.length && !src.endsWith('\n')) trailingDelimiter = endsWithDelimiter(t)
     const heading = t.type === 'heading_open'
     runs.push({
@@ -746,7 +791,9 @@ export function parse(
       hasDiagram: html.includes('<div class="diagram">'),
       listGap,
       listParagraphs,
+      afterImage,
       code,
+      objectLength,
       items,
       origin,
       words,

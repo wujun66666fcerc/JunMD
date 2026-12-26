@@ -21,7 +21,8 @@ test('retention starts at the last release, and stops on any restored device', (
   for (const x of [1, -1, '0', null, {}, 1e17]) assert.throws(() => readLibrary({ [a]: record(a, x) }))
 })
 test('shared photo, current body and recoverable history survive cleanup', () => {
-  const row = { id: b, name: '稿.md', images: [photo], clock: { [b]: 1 }, hash }
+  const relative = { name: 'images/a.png', hash: 'F'.repeat(64) }
+  const row = { id: b, name: '稿.md', images: [photo], attachments: [relative], clock: { [b]: 1 }, hash }
   const old = 'C'.repeat(64) + '.md',
     key = 'D'.repeat(64) + '.md'
   const make = (keys) => ({
@@ -29,6 +30,7 @@ test('shared photo, current body and recoverable history survive cleanup', () =>
     [b]: page(b, { docs: [row], history: { [b]: [old] } }),
   })
   assert.deepEqual(cleanupPlan(make([hash + '.md', photo.hash + '.png', old, key])).keys, [key])
+  assert.deepEqual(cleanupPlan(make([relative.hash + '.png', key])).keys, [key])
   assert.throws(() => cleanupPlan(make(['../' + key])))
   assert.equal(cleanupPlan(make([])).ids.size, 0)
 })

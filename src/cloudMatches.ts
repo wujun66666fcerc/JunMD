@@ -1,7 +1,8 @@
 import { host } from './bridge'
 import { paths } from './cloudFolders'
 import { nameKey } from './cloudLinks'
-import { same, type Content, type Revision } from './cloudVersions'
+import { same, type Revision } from './cloudVersions'
+import { inspect } from './cloudImages'
 import type { Meta } from './model'
 import { ask, change, cloudBlocked, meta, s, ui } from './store'
 
@@ -12,9 +13,6 @@ export type Approval = {
   local?: number
   remote?: number
   match: boolean
-}
-export function inspect(m: Meta, space: string) {
-  return host<Content | null>('cloudInspect', { space, path: m.path, assets: m.assets.map((a) => a.path) })
 }
 
 export async function newIdentity(space: string, key: string, occupied: Set<string>) {

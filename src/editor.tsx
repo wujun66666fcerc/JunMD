@@ -46,8 +46,8 @@ import {
 } from './content'
 import { Library, fileMenu } from './library'
 import { DocumentTitle } from './documentTitle'
-import { Block, diagrams, preview, liveParser } from './markdown'
-import { imgUrl, markdown, Pane, panes, web } from './model'
+import { Block, diagrams, preview, liveParser, retryPhoto } from './markdown'
+import { image, imgUrl, markdown, Pane, panes, web } from './model'
 import { annotate, useNotes } from './notes'
 import { MarginNotes } from './marginNotes'
 import {
@@ -61,6 +61,7 @@ import {
   edit,
   emit,
   files,
+  folder,
   history,
   type Insertion,
   trackInsertion,
@@ -116,6 +117,7 @@ import {
   listCut,
   listEnter,
   quoteEnter,
+  containerBlock,
   containerPaste,
   listErase,
   listDraft,
@@ -1013,8 +1015,37 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     notes.dismiss()
     setLinkTarget({ from, to, text: d.text })
   }
-  function addBlock(kind: BlockKind, at: number | 'start', edge = false) {
-    const [, , before, label, after] = blockTemplates[kind]
+  async function addBlock(kind: BlockKind, at: number | 'start', edge = false) {
+    const [, , template, label, after] = blockTemplates[kind]
+    let before: string = template
+    if (kind === 'image') {
+      const { id, text } = d
+      const original = p.mode
+      const valid = () =>
+        active() === p &&
+        p.doc === id &&
+        docs[id] === d &&
+        d.text === text &&
+        !d.missing &&
+        p.mode === original &&
+        !composing.current
+      try {
+        const paths = await host<string[]>('choose', { many: true, images: true, path: folder(id) })
+        if (!paths.length) return
+        if (!paths.every(image)) return toast('请选择图片文件')
+        if (!valid()) return toast('文档已变化，请重新选择插入位置')
+        const pos = at === 'start' ? 0 : at
+        const release = trackInsertion(d, { from: pos, to: pos })
+        try {
+          before = (await Promise.all(paths.map((path) => fileLink(path, id)))).join('\n')
+        } finally {
+          release()
+        }
+        if (!valid()) return toast('文档已变化，请重新选择插入位置')
+      } catch (error) {
+        return warn(error)
+      }
+    }
     const body = before + label + after
     const block = at === 'start' ? undefined : blocks.findLast((b) => b.from <= at)
     const outside = edge || (live && paper.current && selectedBlockEdge(selected(paper.current)))
@@ -1025,6 +1056,12 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (!isEdit) mode(p, 'edit')
     const caret = before.length,
       end = caret + label.length
+    if (!outside && at !== 'start') {
+      // Three dashes immediately below quoted prose would turn that
+      // prose into a setext heading. Stars have no underline meaning.
+      const nested = containerBlock(d.text, block, at, kind === 'rule' ? '***\n' : body, caret, end)
+      if (nested) return commit(nested)
+    }
     if (kind === 'fence' || kind === 'mermaid') {
       // A fenced block interrupts a paragraph. Keep its original line ending
       // on the far side of the new block, including any authored blank rows.
@@ -1093,6 +1130,18 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       }
       const head = delimiter + (math && !selectedText.includes('\n') ? '' : '\n')
       const body = head + selectedText + (head.endsWith('\n') ? '\n' : '') + delimiter
+      if (!selectedText.includes('\n')) {
+        const nested = containerBlock(
+          d.text,
+          block,
+          from,
+          body,
+          head.length,
+          head.length + selectedText.length,
+          to,
+        )
+        if (nested) return commit(nested)
+      }
       if (!math)
         return commit(insertFence(d.text, from, to, body, head.length, head.length + selectedText.length))
       const left = from && d.text[from - 1] !== '\n' ? '\n\n' : ''
@@ -1985,6 +2034,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       entry('table'),
       entry('mermaid'),
       entry('math'),
+      entry('image'),
       null,
       entry('task'),
       entry('rule'),
@@ -2185,6 +2235,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       )
         return show([], position, position, true)
     }
+    if (b && target.closest('blockquote,li')) return insertMenu(position)
     if (b && target.matches('section,.rendered,.rendered > :is(p,h1,h2,h3,h4,h5,h6)'))
       return insertMenu(b.from, position)
     if (paper.current && (target === paper.current || target === scroll.current)) {
@@ -2433,12 +2484,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     if (live && blank !== undefined && el.matches('[data-blank]'))
       return begin(blank, blank, false, el.classList.contains('afterBlock'))
     if (img) {
-      if (act === 'retry') {
-        const i = img.querySelector('img')!
-        img.classList.remove('failed')
-        i.src = imgUrl(img.dataset.path!)
-        return
-      }
+      if (act === 'retry') return retryPhoto(img)
       if (act === 'origin') return source(img.dataset.path!)
       if (el.dataset.corner) return
       window.getSelection()?.removeAllRanges()

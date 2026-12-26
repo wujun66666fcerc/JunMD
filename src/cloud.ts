@@ -1,4 +1,5 @@
-import { inspect, matchOriginals, newIdentity, type Approval } from './cloudMatches'
+import { matchOriginals, newIdentity, type Approval } from './cloudMatches'
+import { checkIncoming, inspect, missingPictures, protectedPictures, showPictures } from './cloudImages'
 import { locations, paths, validPath, destination, equalPath, relocate } from './cloudFolders'
 import { host } from './bridge'
 import {
@@ -22,12 +23,14 @@ import {
   studyChanged,
 } from './cloudSession'
 import type { Options, Point } from './cloudReading'
-import { base, panes, type Asset, type Meta } from './model'
+import { base, key, panes, type Asset, type Meta } from './model'
 import {
   advance,
+  combined,
   decide,
   heads,
-  joined,
+  remoteHead,
+  photos,
   same,
   parseIndex,
   type Content,
@@ -416,6 +419,7 @@ function bind(m: Meta, space: string, row: Revision, observed?: number) {
     id: row.id,
     base: row,
     observed: observed !== row.modified ? observed : undefined,
+    unverified: protectedPictures(m),
     writeBack: m.cloud?.writeBack,
     folders: m.cloud?.folders,
     study: m.cloud?.study,
@@ -430,6 +434,12 @@ type PullOptions = {
   folders?: string[]
   copyFrom?: string
 }
+type Download = { path: string; assets: Asset[]; available: string[]; unverified?: string[]; ticket?: string }
+function addPictures(target: Meta, result: Download) {
+  const known = new Set(target.assets.map((p) => key(p.path)))
+  target.assets.push(...result.assets.filter((a) => !known.has(key(a.path))))
+  showPictures(result.available)
+}
 async function pull(
   space: string,
   row: Revision,
@@ -439,12 +449,15 @@ async function pull(
   const dot = row.name.lastIndexOf('.')
   const name = copy ? row.name.slice(0, Math.min(138, dot)) + '（冲突副本）' + row.name.slice(dot) : row.name
   const binding = m?.cloud
-  const result = await host<{ path: string; assets: Asset[]; ticket?: string }>('cloudPull', {
+  const checked = copyFrom ? undefined : await checkIncoming(space, row, m)
+  const result = await host<Download>('cloudPull', {
     space,
     name,
     slot: copy ? '' : row.id,
     hash: row.hash,
-    images: row.images,
+    images: photos(row),
+    separate: checked?.separate || !!row.attachments?.length,
+    check: checked?.unverified,
     path: recover ? '' : path,
     modified: row.modified,
     expected: expected?.hash,
@@ -473,9 +486,11 @@ async function pull(
   }
   if (m) await refreshSynced(m, row.hash)
   const target = m || record(result.path)
-  const added = result.assets.filter((a) => !target.assets.some((p) => p.path === a.path))
-  target.assets.push(...added)
-  if (!copy) bind(target, space, row)
+  addPictures(target, result)
+  if (!copy) {
+    bind(target, space, row)
+    target.cloud!.unverified = result.unverified?.map(key)
+  }
   if (!m) {
     s.started = true
     enrollRecords([target], folders ? destination(s.tree, folders) : s.tree[0])
@@ -667,7 +682,7 @@ async function reconcile(
       (!rows[0].deleted && joining.has(nameKey(folder, rows[0].name)))
     if (!explicit && (rows[0].deleted || device.links[id] || detached[id] || status(library, id).expires))
       continue
-    targets.set(id, { row: rows[0], folder })
+    targets.set(id, { row: remoteHead(rows)!, folder })
   }
   const matches = await matchOriginals(space, local, targets, choice, enrolling)
   const { blocked, approvals } = matches
@@ -700,7 +715,7 @@ async function reconcile(
       rows = latest.get(id) || [],
       prior = m?.cloud?.base
     const intent = choice?.id === id ? choice : undefined
-    const remote = rows.length ? { ...rows[0], clock: joined(rows) } : undefined
+    const remote = remoteHead(rows)
     if (
       !m &&
       (detached[id] || device.links[id] || status(library, id).expires) &&
@@ -714,7 +729,7 @@ async function reconcile(
         continue
       }
       const path = m?.path
-      const data = m ? await inspect(m, space) : undefined
+      let data = m ? await inspect(m, space) : undefined
       if (m && data && path === m.path) await refreshSynced(m, data.hash)
       if (m && (cloudBlocked(m) || path !== m.path || !isSynced(m))) {
         deferred = true
@@ -725,7 +740,7 @@ async function reconcile(
         (serverTime || Date.now()) + 300000
       )
         throw Error('文件时间超前，请校准设备时钟后重试')
-      const action = decide(rows, prior, data ?? undefined, m?.cloud?.observed)
+      let action = decide(rows, prior, data ?? undefined, m?.cloud?.observed)
       if (m && data === null && action !== 'trash') {
         if (action !== 'pull' || !remote) throw Error('本机原件缺失，请先核对版本或恢复文件')
         if (intent?.action === 'recover') await pull(space, remote, { m, recover: true })
@@ -733,6 +748,50 @@ async function reconcile(
         continue
       }
       if (action === 'incomplete') throw Error('云端缺少已同步的版本，请检查目录，未覆盖本机内容')
+      if (action === 'imageConflict')
+        throw Error('已保留同名不同内容的图片，请为其中一张改名并更新文中引用后再同步')
+      // Restore missing files even when the Markdown itself does not need
+      // writing. A newer local draft can also still reference a remote image.
+      if (m && data && remote && !remote.deleted && (action === 'repair' || action === 'upload')) {
+        const images = missingPictures(m, data, remote)
+        if (images.length) {
+          if (exiting) continue
+          const result = await host<Download>('cloudPull', {
+            space,
+            path,
+            name: m.name,
+            hash: data.hash,
+            expected: data.hash,
+            images,
+          })
+          if (m.path !== path || m.cloud?.id !== id) throw Error('本机位置已变化，请重新同步')
+          addPictures(m, result)
+          if (m.cloud.unverified) {
+            const supplied = new Set(images.map((p) => key(p.name)))
+            m.cloud.unverified = m.cloud.unverified.filter((name) => !supplied.has(name))
+          }
+          change()
+          checkpoint = true
+          const checked = await inspect(m, space)
+          if (
+            !checked ||
+            checked.hash !== data.hash ||
+            checked.modified !== data.modified ||
+            m.path !== path ||
+            cloudBlocked(m) ||
+            !isSynced(m)
+          ) {
+            deferred = true
+            continue
+          }
+          data = checked
+          if (action === 'repair' && !combined([data, remote])) {
+            deferred = true
+            continue
+          }
+        }
+        if (action === 'repair' && same(data, remote)) action = 'same'
+      }
       if (action === 'conflict') {
         const versions = JSON.stringify({ data, rows })
         if (intent?.action !== 'merge' || intent.versions !== versions) {
@@ -760,7 +819,11 @@ async function reconcile(
             // A third device may have its own older, never uploaded text.
             // Preserve it locally before resolving two equal-time cloud heads.
             if (!copies.some((r) => same(r, data)))
-              await pull(space, { ...remote!, ...data }, { copy: true, copyFrom: path })
+              await pull(
+                space,
+                { ...remote!, attachments: undefined, ...data },
+                { copy: true, copyFrom: path },
+              )
             awaitingPull.add(id)
             cloud.pending = true
           }
@@ -813,15 +876,16 @@ async function reconcile(
         }
         continue
       }
-      if (action === 'same' && data?.modified !== undefined) renamedAt.set(id, data.modified)
+      const sameBody = action === 'same' || action === 'repair'
+      if (sameBody && data?.modified !== undefined) renamedAt.set(id, data.modified)
       const next: Revision = {
         ...data!,
-        modified: action === 'same' ? remote!.modified : data!.modified,
+        modified: sameBody ? remote!.modified : data!.modified,
         id,
         name: m?.cloud?.renamed || !remote ? base(path!) : remote.name,
         clock: advance(writer, rows, prior),
       }
-      for (const item of [...next.images, { name: '', hash: next.hash }]) {
+      for (const item of [...photos(next), { name: '', hash: next.hash }]) {
         const key = item.hash + (item.name ? item.name.slice(item.name.lastIndexOf('.')) : '.md')
         if (uploaded.has(key)) continue
         await host('cloudUpload', { space, path, hash: item.hash, image: item.name, modified: next.modified })

@@ -324,8 +324,26 @@ md.renderer.rules.direct = (ts, i) =>
   '</a>'
 md.renderer.rules.photo = (ts, i, _, env) =>
   media(ts[i].meta.src, ts[i].content, env.id, ts[i].meta.wiki, ts[i].meta)
+const referenceSource = (token: Token) => decode(token.attrGet('src') || '')
 md.renderer.rules.image = (ts, i, _, env) =>
-  media(decode(ts[i].attrGet('src') || ''), ts[i].content, env.id, false, ts[i].meta)
+  media(referenceSource(ts[i]), ts[i].content, env.id, false, ts[i].meta)
+
+// Follow the same tokens as the renderer, without rendering or searching
+// the library. Literal examples in code, prose links and math are not files.
+export function* imageSources(text: string) {
+  if (!text.includes('!')) return
+  for (const block of md.parse(text, {}))
+    for (const token of block.children || []) {
+      if (token.type === 'photo') yield token.meta.src as string
+      if (token.type === 'image') yield referenceSource(token)
+    }
+}
+export function retryPhoto(photo: HTMLElement) {
+  const img = photo.querySelector('img')
+  if (!img || !photo.dataset.path) return
+  photo.classList.remove('failed')
+  img.src = imgUrl(photo.dataset.path)
+}
 function highlight(lang: string, code: string) {
   return hl.getLanguage(lang) ? hl.highlight(code, { language: lang, ignoreIllegals: true }).value : esc(code)
 }

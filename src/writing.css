@@ -265,11 +265,14 @@
   width: 19px;
   height: 19px;
 }
-.blocks .insertLink {
-  grid-column: 1/-1;
+.blocks .insertLink,
+.blocks .insertImage {
   height: 36px;
   flex-direction: row;
   gap: 8px;
+}
+.blocks .insertLink {
+  grid-column: span 2;
 }
 dialog:has(.linkResults) {
   margin-top: min(21vh, 160px);

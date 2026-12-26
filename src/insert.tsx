@@ -12,8 +12,9 @@ import {
   Sigma,
   Minus,
   Workflow,
+  ImagePlus,
 } from 'lucide-react'
-import { selected, elementOf } from './cursor'
+import { selected, elementOf, runOffset } from './cursor'
 import { blankOffset } from './landing'
 import { binding, hint, resolveKey } from './shortcuts'
 import { s } from './store'
@@ -30,9 +31,21 @@ export const blockTemplates = {
   math: ['公式', Sigma, '$$', 'x^2', '$$'],
   rule: ['分隔线', Minus, '---\n\n', '', ''],
   mermaid: ['Mermaid 图表', Workflow, '~~~mermaid\n', 'flowchart LR\n    A --> B', '\n~~~'],
+  image: ['图片', ImagePlus, '', '', ''],
 } as const
 export type BlockKind = keyof typeof blockTemplates
-const items: BlockKind[] = ['heading', 'quote', 'task', 'bullet', 'ordered', 'table', 'fence', 'math', 'rule']
+const items: BlockKind[] = [
+  'heading',
+  'quote',
+  'task',
+  'bullet',
+  'ordered',
+  'table',
+  'fence',
+  'math',
+  'rule',
+  'image',
+]
 export function Insert({
   paper,
   insert,
@@ -52,30 +65,32 @@ export function Insert({
     const update = () => {
       const r = selected(root)
       const node = r?.collapsed ? elementOf(r.startContainer) : null
-      const line = node?.closest<HTMLElement>(
-        '.mdLine,.rendered>p,.rendered>h1,.rendered>h2,.rendered>h3,.rendered>h4,.rendered>h5,.rendered>h6',
-      )
+      const line = node?.closest<HTMLElement>('.mdLine,p,h1,h2,h3,h4,h5,h6,li')
       if (
         !r ||
         !line ||
         document.activeElement !== root ||
-        node?.closest('.photo') ||
-        line.querySelector('.photo')
+        node?.closest('.photo,.codebox,.mdBlock,.expression,.mdLiteral,td,th') ||
+        (!line.matches('li') && !line.closest('blockquote') && line.querySelector('.photo'))
       ) {
         el.hidden = true
         toggle(false)
         return
       }
       const frame = view.getBoundingClientRect(),
-        box = line.getBoundingClientRect()
+        box = (line.closest('.rendered > :is(blockquote,ul,ol)') ?? line).getBoundingClientRect()
       const caret = r.getBoundingClientRect()
       const top = (caret.height ? caret.top + caret.height * 0.5 : box.top + box.height * 0.5) - 12
       const x = Math.max(frame.left + 2, box.left - (line.matches('h1,h2,h3,h4,h5,h6') ? 55 : 31))
       el.hidden = top < frame.top || top + 24 > frame.bottom
       el.style.left = x + 'px'
       el.style.top = top + 'px'
-      const sec = line.closest('section')!
-      pos.current = blankOffset(line) ?? Number(sec.dataset.from)
+      // A whole quote or list shares one section. Keep the selected row,
+      // not the section start, when the popup covers the original caret.
+      pos.current =
+        blankOffset(line) ??
+        runOffset(r.startContainer, r.startOffset) ??
+        Number(line.closest('section')!.dataset.from)
       const popup = el.lastElementChild as HTMLElement
       if (popup !== el.firstElementChild) {
         popup.style.top =
@@ -131,6 +146,7 @@ export function Insert({
             return (
               <button
                 key={name}
+                className={kind === 'image' ? 'insertImage' : undefined}
                 onClick={() => {
                   toggle(false)
                   insert(kind, pos.current)

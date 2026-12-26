@@ -4,7 +4,9 @@ export type Clock = Record<string, number>
 export type Photo = { name: string; hash: string }
 // Original file mtime in UTC milliseconds. Missing only on older manifests.
 // Neither HTTP Date nor a manifest / object upload time dates a document.
-export type Content = { hash: string; images: Photo[]; modified?: number }
+// Keep the original managed-image field readable by older clients. Paths
+// supplied by the author never become entries in JunMD's local deletion list.
+export type Content = { hash: string; images: Photo[]; attachments?: Photo[]; modified?: number }
 export type Revision = Content & {
   id: string
   name: string
@@ -24,6 +26,8 @@ export type Binding = {
   writeBack?: boolean
   // A confirmed same-name association can outlive a failed first transfer.
   matched?: true
+  // An incoming link alone must not publish an unrelated local file.
+  unverified?: string[]
   study?: import('./cloudReading').Cell[]
 }
 export type Index = Record<string, Revision>
@@ -31,6 +35,71 @@ export type Index = Record<string, Revision>
 const token = /^[0-9a-f]{32}$/
 const digest = /^[0-9A-F]{64}$/
 const image = /^jun-[a-f0-9]{32}\.(?:png|jpe?g|gif|bmp|avif|ico|jfif|webp|svg)$/i
+
+export function pictureName(path: string) {
+  const parts = path.split('/')
+  if (
+    parts.length < 2 ||
+    !/^(img|images)$/i.test(parts[0]) ||
+    !/\.(?:png|jpe?g|gif|bmp|avif|ico|jfif|webp|svg)$/i.test(path) ||
+    parts.some(
+      (s) =>
+        !s ||
+        s.length > 155 ||
+        s.trim() !== s ||
+        s.endsWith('.') ||
+        /[<>:"\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|%[a-f0-9]{2}/i.test(s) ||
+        /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)/i.test(s),
+    )
+  )
+    return
+  return parts.length === 2 && /^img$/i.test(parts[0]) && image.test(parts[1]) ? parts[1] : path
+}
+
+function validPhotos(list: Photo[], paths: boolean) {
+  const names = new Set<string>()
+  if (!Array.isArray(list)) return false
+  for (const p of list) {
+    if (
+      !p ||
+      typeof p.name !== 'string' ||
+      typeof p.hash !== 'string' ||
+      !digest.test(p.hash) ||
+      !(paths ? pictureName(p.name) === p.name : image.test(p.name)) ||
+      names.has(p.name.toLowerCase())
+    )
+      return false
+    names.add(p.name.toLowerCase())
+  }
+  return true
+}
+
+export function photos(data: Content) {
+  return data.attachments?.length ? data.images.concat(data.attachments) : data.images
+}
+
+export function pictureFields(items: Photo[]) {
+  const images: Photo[] = [],
+    attachments: Photo[] = []
+  for (const { name, hash } of items) (name.includes('/') ? attachments : images).push({ name, hash })
+  return attachments.length ? { images, attachments } : { images }
+}
+
+// Separate devices can supply different missing images of one document.
+// Two actual versions of a file at the same path must remain a conflict.
+export function combined(data: Content[], preferFirst = false) {
+  const items = new Map<string, Photo>()
+  for (const d of data) {
+    if (d.hash !== data[0].hash) return
+    for (const photo of photos(d)) {
+      const key = photo.name.toLowerCase()
+      const old = items.get(key)
+      if (old && old.hash !== photo.hash && !preferFirst) return
+      if (!old) items.set(key, photo)
+    }
+  }
+  return pictureFields([...items.values()])
+}
 
 export function parseIndex(writer: string, json: string): Index {
   const page = JSON.parse(json)
@@ -61,15 +130,8 @@ export function parseIndex(writer: string, json: string): Index {
       (r.deleted !== undefined && r.deleted !== true) ||
       (r.trashedAt !== undefined &&
         (!r.deleted || !Number.isSafeInteger(r.trashedAt) || r.trashedAt < 1e12 || r.trashedAt > 8.64e15)) ||
-      !Array.isArray(r.images) ||
-      r.images.some(
-        (p) =>
-          !p ||
-          typeof p.name !== 'string' ||
-          !image.test(p.name) ||
-          typeof p.hash !== 'string' ||
-          !digest.test(p.hash),
-      )
+      !validPhotos(r.images, false) ||
+      (r.attachments !== undefined && !validPhotos(r.attachments, true))
     )
       throw Error('云端文档信息不完整，已停止同步')
     out[r.id] = {
@@ -77,7 +139,7 @@ export function parseIndex(writer: string, json: string): Index {
       name: r.name,
       hash: r.hash,
       ...(r.modified !== undefined ? { modified: r.modified } : {}),
-      images: r.images.map(({ name, hash }) => ({ name, hash })),
+      ...pictureFields(photos(r)),
       clock: r.clock,
       ...(r.deleted ? { deleted: true } : {}),
       ...(r.trashedAt ? { trashedAt: r.trashedAt } : {}),
@@ -104,14 +166,18 @@ export function advance(writer: string, rows: { clock: Clock }[], base?: Revisio
 export function contentKey(data: Content) {
   return JSON.stringify([
     data.hash,
-    data.images.map((p) => [p.name, p.hash]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    photos(data)
+      .map((p) => [p.name, p.hash])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   ])
 }
 export function same(a: Content, b: Content) {
+  const left = photos(a),
+    right = photos(b)
   return (
     a.hash === b.hash &&
-    a.images.length === b.images.length &&
-    (a.images.every((p, i) => p.name === b.images[i].name && p.hash === b.images[i].hash) ||
+    left.length === right.length &&
+    (left.every((p, i) => p.name === right[i].name && p.hash === right[i].hash) ||
       contentKey(a) === contentKey(b))
   )
 }
@@ -145,6 +211,24 @@ function leaders(rows: Revision[]) {
   return rows.filter((r) => r.modified === at)
 }
 
+// Rank the Markdown first. Other live heads with exactly those bytes
+// can still hold the only copy of an image, regardless of their mtime.
+export function remoteHead(rows: Revision[]) {
+  const top = leaders(rows)[0]
+  if (!top) return
+  const matching = rows.filter((r) => !r.deleted && r.hash === top.hash)
+  // Newer heads win a single name, never unrelated paths. Equal-time
+  // disagreements are stopped by decide() before this projection is used.
+  const images =
+    !top.deleted && matching.length > 1
+      ? combined(
+          matching.sort((a, b) => (b.modified ?? -1) - (a.modified ?? -1)),
+          true,
+        )
+      : undefined
+  return { ...top, ...images, clock: joined(rows) }
+}
+
 export function decide(rows: Revision[], base?: Revision, local?: Content, observed?: number) {
   if (base && !covers(joined(rows), base.clock)) return 'incomplete'
   if (
@@ -159,14 +243,19 @@ export function decide(rows: Revision[], base?: Revision, local?: Content, obser
     return 'incomplete'
   if (!rows.length) return 'upload'
   const candidates = leaders(rows)
-  const top = candidates[0]
+  const top = remoteHead(rows)!
   if (candidates.some((r) => r.deleted !== top.deleted)) return 'conflict'
-  const tied = candidates.some((r) => !same(r, top))
-  if (local && !top.deleted && !tied && same(top, local)) return 'same'
+  const tied =
+    candidates.length > 1 && (top.deleted ? candidates.some((r) => !same(r, top)) : !combined(candidates))
+  if (!top.deleted && !tied && local?.hash === top.hash) {
+    if (same(top, local)) return 'same'
+    return combined([top, local]) ? 'repair' : 'imageConflict'
+  }
   // Pre-1.10 downloads were stamped at arrival. Their mtime has no authority
   // while their bytes still match the previously acknowledged revision.
-  const oldCopy = base && base.modified === undefined && local && same(base, local)
-  if (base && local && observed !== undefined && local.modified === observed && same(base, local))
+  const unchanged = base && local && combined([base, local])
+  const oldCopy = unchanged && base.modified === undefined
+  if (unchanged && local && observed !== undefined && local.modified === observed)
     local = { ...local, modified: base.modified }
   if (
     !top.deleted &&

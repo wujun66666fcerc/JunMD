@@ -1,5 +1,5 @@
 import { validPath, type Places } from './cloudFolders.ts'
-import { parseIndex, type Content, type Index } from './cloudVersions.ts'
+import { parseIndex, photos, type Content, type Index } from './cloudVersions.ts'
 
 // Each device owns one manifest. Zero means present. A positive timestamp
 // records when this device stopped keeping the file. Legacy pages have neither.
@@ -90,7 +90,7 @@ export function status(library: Library, id: string) {
   return { count, expires: count || !last ? 0 : last + week, deleted, complete }
 }
 export function objects(row: Content) {
-  return [row.hash + '.md', ...row.images.map((p) => p.hash + p.name.slice(p.name.lastIndexOf('.')))]
+  return [row.hash + '.md', ...photos(row).map((p) => p.hash + p.name.slice(p.name.lastIndexOf('.')))]
 }
 // The full library path identifies a document across devices.
 // Multiple devices holding the same cloud ID represent one document.

@@ -243,7 +243,7 @@ class Window : Form
                 }
                 catch
                 {
-                    b.Response = env.CreateWebResourceResponse(null, 404, "Not found", "");
+                    b.Response = env.CreateWebResourceResponse(null, 404, "Not found", "Cache-Control: no-store");
                 }
                 finally { deferral.Complete(); }
             };
@@ -377,7 +377,9 @@ class Window : Form
                 await Task.Yield();
                 using (var d = new OpenFileDialog {
                     Multiselect = m.S("many") == "True",
-                    Filter = m.S("any") == "True"
+                    Filter = m.S("images") == "True"
+                                 ? "图片|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.svg;*.bmp;*.avif;*.ico;*.jfif"
+                                 : m.S("any") == "True"
                                  ? "所有文件|*.*"
                                  : "Markdown 文档|*.md;*.markdown;*.mdown;*.mkd;*.mdx|所有文件|*.*",
                     InitialDirectory = path

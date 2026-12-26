@@ -341,8 +341,9 @@ function key(c: Context, e: KeyboardEvent) {
     if (first) {
       if (!fence?.previousElementSibling) return c.begin(rowStart(first))
       const close = fence.querySelector('[data-run]')!
-      const pos = rowStart(close) + close.textContent!.length
-      const prefix = close.textContent!.match(/^[ \t>]+/)?.[0] ?? ''
+      const start = rowStart(close)
+      const pos = start + close.textContent!.length
+      const prefix = c.doc.text.slice(c.doc.text.lastIndexOf('\n', start - 1) + 1, start)
       return c.commit({ from: pos, to: pos, text: '\n' + prefix })
     }
     if (fence && fence.previousElementSibling) {
@@ -376,6 +377,13 @@ function before(c: Context, e: InputEvent) {
   if (kind.startsWith('delete')) {
     if (from !== to) return update(c, from, to, '', false)
     const back = kind.endsWith('Backward')
+    const marker = elementOf(r.startContainer)?.closest('.mdFence [data-run]')
+    if (
+      marker &&
+      (back ? from === rowStart(marker) : c.doc.text[from] === '\n') &&
+      marker.closest('.codebox')?.querySelector('.nestedCode')
+    )
+      return
     // Only the visible newline may join adjacent code rows. Never erase
     // one character of a hidden quote or indent, or touch a fence line.
     const row = elementOf(r.startContainer)?.closest('.nestedCode [data-run]')

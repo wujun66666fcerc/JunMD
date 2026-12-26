@@ -52,7 +52,10 @@ export function liveScope(range: Range, source: string): Scope | undefined {
   )
   if (!run) return {}
   const from = base + Number(run.dataset.run)
-  if (scope.matches('.codebox')) return { from, to: from + runLength(run) }
+  if (scope.matches('.codebox')) {
+    const last = scope.querySelector<HTMLElement>('.nestedCode [data-run]:last-child') ?? run
+    return { from, to: base + Number(last.dataset.run) + runLength(last) }
+  }
   const raw = source.slice(from, from + runLength(run))
   if (scope.matches('code')) {
     const value = scope.querySelector<HTMLElement>('[data-run]:not(.notation)')

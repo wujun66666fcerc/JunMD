@@ -3,6 +3,7 @@ import { cloudReading } from './cloudReading.mjs'
 import { cloudActions } from './cloudActions.mjs'
 import { cloudLibrary } from './cloudLibrary.mjs'
 import { cloudEdges } from './cloudEdges.mjs'
+import { cloudImages } from './cloudImages.mjs'
 import path from 'node:path'
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
@@ -527,6 +528,7 @@ try {
     },
     paired: () => !pausePair,
   })
+  await cloudImages({ dir, start, files, digest, button, fill, wait, open, close, hits, read, sync })
   for (const app of apps) assert.deepEqual(app.errors, [])
   console.log('PASS Nutstore WebDAV · isolated Windows profiles,', hits.length, 'requests')
 } finally {

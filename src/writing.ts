@@ -474,25 +474,69 @@ function quotePrefix(text: string, start: number, line: string, block?: ListBloc
   return prefix
 }
 
-// Unlike a lazy prose continuation, a blank, image paragraph or fenced
-// block needs its container on every physical line. Resolve it at the
-// tracked insertion offset, even if the user moved while an image loaded.
-export function containerPaste(text: string, blocks: ListBlock[], from: number, to: number, value: string) {
-  const block = blocks.findLast((b) => b.from <= from)
-  if (!block || to > (block.to ?? text.length)) return
+// Blank rows and block delimiters cannot use a lazy continuation. Both
+// menu insertion and paste need the current quote and list content column.
+function containerRow(text: string, block: ListBlock | undefined, from: number, to: number) {
+  if (!block || (block.type !== 'blockquote_open' && !block.items) || to > (block.to ?? text.length)) return
   const start = lineStart(text, from)
+  if (start >= (block.to ?? text.length)) return
   const left = text.slice(start, from)
   const quote = quotePrefix(text, start, left, block)
-  const item = listColumns(text, blocks, from, to)
+  const item = listColumns(text, [block], from, to)
   const indent = item?.content ?? quote
   if (!indent) return
   // A quote can absorb one optional space. A bare '>' followed by
   // indented code must not consume a character of the pasted payload.
   const prefix = indent.endsWith('>') ? indent + ' ' : indent
+  const occupied = !!left.replace(marker, '').replace(quoteMarker, '').trim()
+  return { prefix, item, occupied, left }
+}
+
+// At a nonempty row the plus inserts below the physical line. A blank
+// already owns its quote/list prefix and is reused without another row.
+export function containerBlock(
+  text: string,
+  block: ListBlock | undefined,
+  at: number,
+  body: string,
+  caret: number,
+  end: number,
+  to = at,
+): Edit | undefined {
+  const from = to === at ? lineEnd(text, at) : at
+  to = Math.max(to, from)
+  const row = containerRow(text, block, from, to)
+  if (!row) return
+  const { prefix, occupied, left } = row
+  const next = '\n' + prefix
+  const head = occupied ? next : left.endsWith('>') ? ' ' : ''
+  const tail = text[to] && text[to] !== '\n' ? next : ''
+  const wrap = (s: string) => s.replaceAll('\n', next)
+  const start = from + head.length
+  return {
+    from,
+    to,
+    text: head + wrap(body) + tail,
+    caret: start + wrap(body.slice(0, caret)).length,
+    end: start + wrap(body.slice(0, end)).length,
+    undoCaret: at,
+    separated: true,
+  }
+}
+
+export function containerPaste(text: string, blocks: ListBlock[], from: number, to: number, value: string) {
+  const row = containerRow(
+    text,
+    blocks.findLast((b) => b.from <= from),
+    from,
+    to,
+  )
+  if (!row) return
+  const { prefix, item, occupied } = row
   const picture = value.startsWith('![')
   if (picture && item && !/\n(?!\n|!\[)/.test(value)) return listPictures(text, blocks, from, to, value)
   const split = /^(?:`{3,}|~{3,}|\$\$)/.test(value) || (picture && !item)
-  if (split && left.replace(marker, '').replace(quoteMarker, '').trim()) value = '\n' + value
+  if (split && occupied) value = '\n' + value
   // Keep subsequent typing off the closing delimiter. Use an existing
   // trailing newline when supplied by the clipboard.
   if (
@@ -561,7 +605,10 @@ export function enter(
   const start = lineStart(text, from)
   const line = text.slice(start, from)
   const replace = (s: string) => ({ from, to, text: s })
-  if (code) return replace('\n' + (line.match(/^\s*/)?.[0] || ''))
+  if (code) {
+    const row = containerRow(text, block, from, to)
+    return replace('\n' + (row?.prefix ?? line.match(/^[ \t]*/)![0]))
+  }
   // Standalone commands without a parsed document only know the current
   // line. Do not infer a list from literal text when a parsed block exists.
   if (!block && !soft && marker.test(line)) {

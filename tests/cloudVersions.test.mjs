@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { advance, decide, heads, joined, parseIndex } from '../src/cloudVersions.ts'
+import { advance, decide, heads, joined, parseIndex, remoteHead } from '../src/cloudVersions.ts'
 
 const a = 'a'.repeat(32),
   b = 'b'.repeat(32),
@@ -99,4 +99,66 @@ test('reject unsupported, malformed and unsafe remote data before use', () => {
     assert.throws(() => read({ ...one, ...bad }))
   assert.throws(() => read(one, one))
   assert.throws(() => parseIndex(a, '{}'))
+})
+
+test('relative pictures are additive for identical Markdown, never a newer text edit', () => {
+  const photo = { name: 'images/章节/图 一.png', hash: two.hash }
+  const raw = { ...one, modified: 100 }
+  const rich = { ...raw, attachments: [photo], clock: advance(b, [raw]) }
+  const other = { ...raw, attachments: [{ ...photo, name: 'img/other.png' }] }
+  assert.equal(decide([raw], raw, rich), 'repair')
+  assert.equal(decide([rich], raw, raw), 'repair')
+  assert.equal(decide([rich], raw, other), 'repair')
+  assert.equal(decide([rich], rich, rich), 'same')
+  assert.equal(decide([rich], rich, { ...raw, modified: 300 }, 300), 'repair')
+  assert.equal(decide([rich], raw, { ...rich, attachments: [{ ...photo, hash: one.hash }] }), 'imageConflict')
+  assert.equal(decide([{ ...two, modified: 200 }], raw, { ...rich, modified: 300 }, 300), 'pull')
+  assert.equal(decide([raw], rich, rich), 'incomplete')
+})
+
+test('concurrent image backfills are additive across timestamps and on a third device', () => {
+  const x = { name: 'images/a.jpg', hash: two.hash }
+  const y = { name: 'images/b.jpg', hash: three.hash }
+  const left = { ...one, attachments: [x], modified: 100 }
+  const stale = { ...three, modified: 80 }
+  for (const modified of [100, 120]) {
+    const right = { ...one, attachments: [y], modified, clock: { [b]: 1 } }
+    const rows = [right, left]
+    assert.deepEqual(remoteHead(rows).attachments, [y, x])
+    assert.equal(decide(rows, undefined, stale), 'pull')
+    assert.equal(decide(rows, undefined, right), 'repair')
+    assert.equal(decide(rows, undefined, { ...right, attachments: [x, y] }), 'same')
+    assert.equal(decide(rows), 'pull')
+  }
+  const newer = { ...left, modified: 120, clock: { [b]: 1 } }
+  const another = { ...left, attachments: [{ ...x, hash: one.hash }, y] }
+  assert.deepEqual(remoteHead([newer, another]).attachments, [x, y])
+  assert.equal(decide([newer, another], undefined, another), 'imageConflict')
+  assert.equal(decide([newer, { ...another, modified: newer.modified }]), 'conflict')
+})
+
+test('only portable image paths in the two companion folders are allowed', () => {
+  const read = (attachments) =>
+    parseIndex(a, JSON.stringify({ version: 1, writer: a, docs: [{ ...one, attachments }] }))[id]
+  const p = { name: 'images/课件/图 1.PNG', hash: two.hash }
+  assert.deepEqual(read([p]).attachments, [p])
+  for (const bad of [null, {}, [null], [p, { ...p, name: p.name.toLowerCase() }], [{ ...p, hash: '..' }]])
+    assert.throws(() => read(bad))
+  for (const name of [
+    '../images/p.png',
+    'images/../p.png',
+    'images//p.png',
+    'images/./p.png',
+    'images/CON.png',
+    'images/p.exe',
+    'img/a.png:stream.png',
+    'photos/p.png',
+    'images/dir./p.png',
+    'images/a\\b.png',
+    'images/%2e%2e/p.png',
+    'images/aux/x.jpg',
+    'images/x.png\n',
+    'img/jun-' + a + '.png',
+  ])
+    assert.throws(() => read([{ ...p, name }]), name)
 })

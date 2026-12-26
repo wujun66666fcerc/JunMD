@@ -212,7 +212,8 @@ export function flow(
       .join('<br>')
   }
   const pieces: string[] = []
-  for (const [i, t] of tokens.entries()) {
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]
     const a = t.map ? starts[t.map[0]] : base
     const b = t.map ? (starts[t.map[1]] ?? src.length) : end
     if (t.type === 'inline') pieces.push(content(t, tokens[i - 1]))
@@ -238,11 +239,16 @@ export function flow(
               : nestedRows(bodyAt, code, codeBody(t))
         const cls = [adjacent && 'emptyFence', projected && 'nestedCode'].filter(Boolean).join(' ')
         const lang = t.info.trim().split(/\s/, 1)[0].toLowerCase()
-        const marker = (at: number, text: string) => '<div class="mdFence">' + run(at, text) + '</div>'
+        // The surrounding quote and list are already visible. Keep the
+        // editable fence and language anchored to their actual source.
+        const marker = (at: number, text: string) => {
+          const prefix = t.level ? Math.max(0, text.indexOf(t.markup)) : 0
+          return run(at + prefix, text.slice(prefix))
+        }
         pieces.push(
           codeFrame(
             t,
-            run(a - base, first),
+            marker(a - base, first),
             (cls ? '<pre class="' + cls + '"><code>' : '<pre><code>') +
               (projected ??
                 (code
@@ -252,7 +258,9 @@ export function flow(
                     ? stop(bodyAt)
                     : '')) +
               '</code></pre>' +
-              (closed ? marker(a - base + raw.length - close.length, close) : ''),
+              (closed
+                ? '<div class="mdFence">' + marker(a - base + raw.length - close.length, close) + '</div>'
+                : ''),
             true,
           ),
         )
@@ -267,9 +275,10 @@ export function flow(
       )
       break
     } else if (t.type === 'table_open' && t.level > 0) {
-      // Nested tables include block quotes or list indentation outside each row.
-      // Preserve their prefixes in a literal editable block.
-      return plain(base, end)
+      // Only the nested table needs literal pipe editing. Its siblings
+      // still own their normal controls and the surrounding quotation.
+      pieces.push(plain(a, b))
+      while (i + 1 < tokens.length && tokens[i].type !== 'table_close') i++
     } else if (md.renderer.rules[t.type])
       pieces.push(md.renderer.rules[t.type]!(tokens, i, md.options, env, md.renderer))
     else pieces.push(md.renderer.renderToken(tokens, i, md.options))

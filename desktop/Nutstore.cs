@@ -288,12 +288,46 @@ static class Nutstore
             throw new IOException("单个同步文件请控制在 32 MB 以内");
         return FileLocks.Retry(path, () => File.ReadAllBytes(path));
     }
-    static string Picture(string path, string name)
+    static string Picture(string path, string name, bool create = false)
     {
-        if (!Regex.IsMatch(name, @"\Ajun-[a-f0-9]{32}\.[a-zA-Z0-9]+\z") || !Disk.Image(name))
+        if (!Disk.Image(name) || !Disk.Markdown(path)) throw new IOException("随文图片名无效");
+        var parts = name.Split('/');
+        if (parts.Length == 1 && Regex.IsMatch(name, @"\Ajun-[a-f0-9]{32}\.[a-zA-Z0-9]+\z", RegexOptions.IgnoreCase))
+            parts = new[] { "img", name };
+        if (parts.Length < 2 || !Regex.IsMatch(parts[0], @"\A(img|images)\z", RegexOptions.IgnoreCase) ||
+            Regex.IsMatch(name, @"%[a-fA-F0-9]{2}"))
             throw new IOException("随文图片名无效");
-        var folder = Path.Combine(Path.GetDirectoryName(path), "img");
-        return Path.Combine(folder, name);
+        foreach (var part in parts) CheckName(part);
+        var folder = Path.GetDirectoryName(path);
+        for (int i = 0; i < parts.Length - 1; i++)
+        {
+            folder = Path.Combine(folder, parts[i]);
+            if (create) Directory.CreateDirectory(folder);
+            Safe(folder);
+        }
+        return Path.Combine(folder, parts.Last());
+    }
+    static string DocumentText(byte[] bytes)
+    {
+        var encoding = Disk.Decode(bytes);
+        int skip = encoding.GetPreamble().Length;
+        var text = encoding.GetString(bytes, skip, bytes.Length - skip);
+        return text.Contains("![") ? text : "";
+    }
+    static object Photos(Map m)
+    {
+        var path = m.S("path");
+        Folder(Path.GetDirectoryName(path));
+        var images = new List<object>();
+        foreach (var name in m.List("names").Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try { images.Add(new { name, hash = Disk.Hash(Bytes(Picture(path, name))) }); }
+            // A broken link can be repaired by another device. Access errors,
+            // reparse points and oversized files must still halt this document.
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+        return images;
     }
     static object Inspect(Map m)
     {
@@ -313,26 +347,16 @@ static class Nutstore
         }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
-        var text = Disk.Decode(bytes).GetString(bytes);
-        var images = new List<object>();
-        foreach (var asset in m.List("assets").Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            var name = Path.GetFileName(asset);
-            if (!text.Contains(name)) continue;
-            var img = Picture(path, name);
-            if (!String.Equals(asset, img, StringComparison.OrdinalIgnoreCase)) continue;
-            Safe(Path.GetDirectoryName(img));
-            images.Add(new { name, hash = Disk.Hash(Bytes(img)) });
-        }
-        return new { hash = Disk.Hash(bytes), images, modified };
+        var hash = Disk.Hash(bytes);
+        return new { hash, modified, text = hash == m.S("known") ? null : DocumentText(bytes) };
     }
     static void Upload(Account a, Map m)
     {
         var path = m.S("path");
         if (!Disk.Markdown(path)) throw new IOException("请先保存文档");
         var name = m.S("image");
-        if (name != "") path = Picture(path, name);
         Folder(Path.GetDirectoryName(path));
+        if (name != "") path = Picture(path, name);
         var bytes = Bytes(path);
         var hash = Disk.Hash(bytes);
         if (hash != m.S("hash") || (name == "" && m.ContainsKey("modified") && Disk.Modified(path) != Convert.ToInt64(m["modified"])))
@@ -349,6 +373,16 @@ static class Nutstore
     // editor has checked again for composition, unsaved edits and moves.
     static Action PendingWrite;
     static string Ticket;
+    static byte[] Body;
+    static string BodyHash;
+    // Let the editor's Markdown parser validate the attachment list before
+    // creating anything. Reuse exactly these checked bytes on the next pull.
+    static string ReadBody(Account a, Map m)
+    {
+        BodyHash = m.S("hash");
+        Body = Download(a, BodyHash, ".md");
+        return DocumentText(Body);
+    }
     static object Pull(Account a, Map m)
     {
         string path = m.S("path"), expected = m.S("expected"), name = m.S("name"), hash = m.S("hash");
@@ -362,7 +396,8 @@ static class Nutstore
             // Distinct library folders may contain the same filename. Keep the name
             // without reusing a disk path or accepting a folder from the manifest.
             string slot = m.S("slot");
-            if ((File.Exists(path) || Directory.Exists(path) || reserved.Contains(path)) && Regex.IsMatch(slot, @"\A[a-f0-9]{32}\z"))
+            if (m.S("separate") == "True" && slot == "") slot = Guid.NewGuid().ToString("N");
+            if ((m.S("separate") == "True" || File.Exists(path) || Directory.Exists(path) || reserved.Contains(path)) && Regex.IsMatch(slot, @"\A[a-f0-9]{32}\z"))
             {
                 dir = UserDocuments.Folder(new[] { "坚果云", a.Space(), slot }, true);
                 path = Path.Combine(dir, name);
@@ -389,28 +424,42 @@ static class Nutstore
             if (Disk.Hash(content) != digest) throw new IOException("本机原件已变化，请重新核对");
             return content;
         };
-        var bytes = load(hash, "");
-        Disk.Decode(bytes).GetCharCount(bytes);
+        bool repair = expected != "" && expected == hash;
+        var bytes = repair ? Bytes(path) : source == "" && BodyHash == hash && Body != null ? Body : load(hash, "");
+        if (repair && Disk.Hash(bytes) != hash) throw new IOException("本机原件已变化，请重新同步");
+        if (!repair) Disk.Decode(bytes).GetCharCount(bytes);
         var assets = new List<object>();
+        var available = new List<string>();
+        var unverified = new List<string>();
+        foreach (var item in m.List("check"))
+        {
+            try
+            {
+                if (File.Exists(Picture(path, item))) unverified.Add(item);
+            }
+            catch (DirectoryNotFoundException) { }
+            catch (FileNotFoundException) { }
+        }
         foreach (var image in ((System.Collections.IEnumerable)m["images"]).Cast<Map>())
         {
-            var img = Picture(path, image.S("name"));
-            var imgDir = Path.GetDirectoryName(img);
-            Directory.CreateDirectory(imgDir);
-            Safe(imgDir);
+            Folder(directory);
+            var img = Picture(path, image.S("name"), true);
             string imageHash = image.S("hash");
             if (File.Exists(img))
             {
-                if (Disk.Hash(Bytes(img)) != imageHash) throw new IOException("已保留本机同名图片，请核对后重试");
+                if (Disk.Hash(Bytes(img)) != imageHash)
+                    throw new IOException("已保留本机同名图片「" + image.S("name") + "」，请核对后重试");
             }
             else
             {
                 var data = load(imageHash, image.S("name"));
-                Safe(imgDir);
+                Folder(Path.GetDirectoryName(img));
                 Disk.WriteChecked(img, "", stream => stream.Write(data, 0, data.Length));
             }
-            assets.Add(new { path = img, hash = imageHash });
+            available.Add(img);
+            if (!image.S("name").Contains("/")) assets.Add(new { path = img, hash = imageHash });
         }
+        if (repair) return new { path, assets, available };
         long? modified = m.ContainsKey("modified") ? Convert.ToInt64(m["modified"]) : (long?)null;
         long? expectedTime = m.ContainsKey("expectedTime") ? Convert.ToInt64(m["expectedTime"]) : (long?)null;
         Action write = () => {
@@ -422,11 +471,11 @@ static class Nutstore
         if (expected == "")
         {
             write();
-            return new { path, assets };
+            return new { path, assets, available, unverified };
         }
         PendingWrite = write;
         Ticket = Guid.NewGuid().ToString("N");
-        return new { path, assets, ticket = Ticket };
+        return new { path, assets, available, unverified, ticket = Ticket };
     }
     public static object Execute(string op, Map m)
     {
@@ -434,6 +483,7 @@ static class Nutstore
         try
         {
             if (op != "cloudApply") { PendingWrite = null; Ticket = null; }
+            if (op != "cloudPull") Body = null;
             if (op == "cloudDisconnect") { File.Delete(FileName); Cache.Clear(); return null; }
             if (op == "cloudTest" || op == "cloudConnect") return Connect(m, op == "cloudConnect");
             if (!File.Exists(FileName))
@@ -457,8 +507,12 @@ static class Nutstore
             case "cloudIdentity":
                 return Disk.Hash(Utf8.GetBytes(a.Space() + "\n" + m.S("value"))).Substring(0,32).ToLowerInvariant();
             case "cloudInspect": return Inspect(m);
+            case "cloudPhotos": return Photos(m);
+            case "cloudBody": return ReadBody(a, m);
             case "cloudUpload": Upload(a, m); return null;
-            case "cloudPull": return Pull(a, m);
+            case "cloudPull":
+                try { return Pull(a, m); }
+                finally { Body = null; }
             case "cloudApply":
                 if (PendingWrite == null || Ticket != m.S("ticket")) throw new IOException("下载已过期，请重试");
                 var write = PendingWrite;

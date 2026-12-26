@@ -5,6 +5,16 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.10.1',
+    {
+      新增: ['可从行内加号或右键插入菜单直接选择图片。'],
+      修复: [
+        '在引用中点加号插入代码块或公式时，保留当前引用和列表层级。',
+        '坚果云可补齐文中引用的 images 和 img 目录里的图片，打开中的缺图会自动重试。',
+      ],
+    },
+  ],
+  [
     '1.10.0',
     {
       新增: [

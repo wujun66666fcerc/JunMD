@@ -139,7 +139,7 @@ export function flow(
           const start = pos
           for (const match of raw.slice(start, start + n).matchAll(escape)) {
             take(start + match.index - pos)
-            take(1, 'notation')
+            take(1, cell && match[0] === '\\|' ? 'cellEscape' : 'notation')
           }
           take(start + n - pos)
         }
@@ -167,7 +167,10 @@ export function flow(
               value = value.slice(4)
             }
             if (child.meta?.listExit) html += draftMarker(child.meta.listExit)
-            takeLabel(textExtent(raw, pos, value, md.utils.unescapeAll), link ? /\\[\\\[\]|]/g : undefined)
+            takeLabel(
+              textExtent(raw, pos, value, md.utils.unescapeAll),
+              link ? /\\[\\\[\]|]/g : cell ? /\\\|/g : undefined,
+            )
             if (child.meta?.listExit) html += '</span>'
           } else if (['em_open', 'strong_open', 's_open'].includes(kind)) {
             html += '<' + child.tag + '>'

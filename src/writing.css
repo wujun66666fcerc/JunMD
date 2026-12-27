@@ -32,6 +32,7 @@
 .live pre [data-run] {
   white-space: inherit;
 }
+.live .cellEscape,
 .live .notation,
 .live .listSuffix:not(.expose),
 .live .headingPrefix,

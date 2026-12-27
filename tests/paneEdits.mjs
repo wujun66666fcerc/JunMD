@@ -53,27 +53,33 @@ try {
   await page.waitForSelector('.paper.read')
   await page.getByRole('button', { name: '左右分栏', exact: true }).first().click()
   await tab(left)
+  // Exercise the first frame deterministically. In the original race a
+  // Ctrl+E restore won after the user had already scrolled and selected.
+  if (live)
+    await left.evaluate((host, word) => {
+      const watch = new MutationObserver(() => {
+        const root = host.querySelector('.paper.live')
+        const p = root && [...root.querySelectorAll('p')].find((n) => n.textContent.includes(word))
+        if (!p) return
+        watch.disconnect()
+        p.scrollIntoView({ block: 'center' })
+        const n = p.querySelector('[data-run]').firstChild
+        const at = n.data.indexOf(word)
+        getSelection().setBaseAndExtent(n, at + word.length, n, at)
+        host.dataset.firstY = String(p.getBoundingClientRect().top)
+      })
+      watch.observe(host, { childList: true, subtree: true, attributes: true })
+    }, focus)
   if (!read) await key(live ? 'Control+e' : 'Control+/')
   if (!read && !live) {
     await writer.focus()
     await writer.evaluate((e, selection) => e.setSelectionRange(...selection), offsets(original))
   } else {
-    await target.evaluate((p) => p.scrollIntoView({ block: 'center' }))
-    if (live)
-      await target.evaluate((p, f) => {
-        const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
-        while (w.nextNode()) {
-          const n = w.currentNode
-          const i = n.textContent.indexOf(f)
-          if (i >= 0) {
-            document.getSelection().setBaseAndExtent(n, i + f.length, n, i)
-            return
-          }
-        }
-        throw Error('selection target missing')
-      }, focus)
+    if (read) await target.evaluate((p) => p.scrollIntoView({ block: 'center' }))
     await frames()
     start = await top()
+    assert(start > 0 && start < page.viewportSize().height)
+    if (live) assert(Math.abs(start - Number(await left.getAttribute('data-first-y'))) < 2)
   }
   await frames()
   await tab(right)

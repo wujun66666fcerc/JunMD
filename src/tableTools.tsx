@@ -22,18 +22,34 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
     const table = cell.closest('table')
     if (!cell.isConnected || !view || !table) return
     const el = bar.current!
+    el.style.maxWidth = 'calc(100vw - 16px)'
+    let bottom = false
     const place = () => {
       const frame = view.getBoundingClientRect(),
         row = cell.getBoundingClientRect(),
         box = table.getBoundingClientRect()
-      el.style.maxWidth = 'calc(100vw - 16px)'
       const min = frame.top + 6
-      const above = Math.max(min, box.top - el.offsetHeight - 6)
-      const top =
-        above + el.offsetHeight > row.top && row.bottom + el.offsetHeight + 6 < frame.bottom
-          ? row.bottom + 5
-          : above
-      el.style.top = Math.min(top, innerHeight - el.offsetHeight - 8) + 'px'
+      const height = el.offsetHeight
+      const max = Math.min(frame.bottom - height - 6, innerHeight - height - 8)
+      const above = Math.max(min, box.top - height - 6)
+      let top = above
+      if (above + height > row.top) {
+        if (row.bottom + 5 <= max) top = row.bottom + 5
+        else {
+          // An oversized row can fill the whole pane. Stay at one edge
+          // until the caret reaches it, including keyboard-only moves.
+          const sel = getSelection()
+          if (sel?.rangeCount && sel.isCollapsed && cell.contains(sel.focusNode)) {
+            const caret = sel.getRangeAt(0).getBoundingClientRect()
+            if (caret.height && caret.bottom > frame.top && caret.top < frame.bottom) {
+              if (caret.top < above + height + 4 && caret.bottom < max - 4) bottom = true
+              else if (caret.bottom > max - 4) bottom = false
+            }
+          }
+          if (bottom && max > min) top = max
+        }
+      }
+      el.style.top = Math.min(top, innerHeight - height - 8) + 'px'
       el.style.left =
         Math.max(
           8,
@@ -46,11 +62,13 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
     const observer = new ResizeObserver(place)
     ;[cell, table, view, el].forEach((n) => observer.observe(n))
     window.addEventListener('scroll', place, true)
+    document.addEventListener('selectionchange', place)
     place()
     return () => {
       cell.classList.remove('editingCell')
       observer.disconnect()
       window.removeEventListener('scroll', place, true)
+      document.removeEventListener('selectionchange', place)
     }
   }, [cell])
   return (

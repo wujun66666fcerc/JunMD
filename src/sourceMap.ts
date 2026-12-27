@@ -192,7 +192,9 @@ export function bindSource(tokens: Token[], src: string, starts: number[]) {
   for (const t of tokens) {
     if (t.type === 'tr_open' && t.map) {
       const start = starts[t.map[0]]
-      const line = src.slice(start, starts[t.map[1]] ?? src.length).trimEnd()
+      // Keep spaces typed after the last word when the row has no
+      // closing pipe. The caret can still be inside this padding.
+      const line = src.slice(start, starts[t.map[1]] ?? src.length).replace(/\n$/, '')
       // A quote or list marker before the first pipe is not a cell.
       const prefix =
         t.level > 2 ? (line.match(/^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])))+/)?.[0].length ?? 0) : 0

@@ -79,7 +79,7 @@ import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
 import { mappedOffset, mappedSelection } from './textEdits'
 import { dragMedia, mediaItem } from './mediaDrag'
-import { tableEdit, tableCommands, tableGap, type Command } from './table'
+import { excessivePadding, guardCell, tableEdit, tableCommands, tableGap, type Command } from './table'
 import { ObjectCopy, objectText, copyFeedback } from './objectCopy'
 import {
   blankOffset,
@@ -833,6 +833,8 @@ function Reader({
     op = listEdit(d.text, blocks, op, d.exit, live)
     const current = live && paper.current ? selected(paper.current) : undefined
     const focus = elementOf(current?.startContainer ?? null)
+    const field = focus?.closest<HTMLElement>('td[data-start],th[data-start]')?.dataset
+    if (field) op = guardCell(d.text, { start: Number(field.start), limit: Number(field.limit) }, op)
     if (live && op.from === op.to && op.text && !op.separated) {
       const side = insertion ? insertion.edge : selectedBlockEdge(current)
       if (side && (insertion || range()[0] === op.from)) {
@@ -917,7 +919,8 @@ function Reader({
       projected,
       typing,
       undoCaret: keep?.[0] ?? start,
-      undoEnd: keep?.[1] ?? (prior?.[0] === start && prior[1] === original.to ? prior[1] : undefined),
+      undoEnd:
+        keep?.[1] ?? op.undoEnd ?? (prior?.[0] === start && prior[1] === original.to ? prior[1] : undefined),
       undoBackward: backward,
       undoAfterBlock: atTail,
       exit: op.exit,
@@ -1101,9 +1104,13 @@ function Reader({
     if (!block || block.type !== 'table_open') return toast('嵌套表格请在源码中编辑')
     const { row, col } = cellIndex(target)
     if (!row && (what === '删除行' || what === '上方插入行')) return toast('Markdown 表格需要保留首行表头')
-    if (target.closest('table')!.rows[0].cells.length === 1 && what === '删除列')
-      return toast('仅剩一列，可选择删除表格')
+    const rows = target.closest('table')!.rows
+    const width = rows[0].cells.length
+    if (Array.isArray(what) && excessivePadding(width, rows.length, row, col, what))
+      return toast('粘贴会补出超过 10 万个空格子，请检查行列或分成几张表粘贴')
+    if (width === 1 && what === '删除列') return toast('仅剩一列，可选择删除表格')
     const before = d.text
+    const [undoCaret, undoEnd] = range()
     if (what === '删除表格') {
       const answer = await ask(
         '删除整张表格？',
@@ -1115,8 +1122,17 @@ function Reader({
       if (answer !== '删除表格') return
     }
     if (before !== d.text || !target.isConnected) return toast('表格已更新，请重新选择单元格')
-    const { at, text } = tableEdit(d.text.slice(block.from, block.to), row, col, what)
-    commit({ from: block.from, to: block.to, text, caret: block.from + at })
+    const { from, to } = block
+    const { at, text, spans } = tableEdit(before.slice(from, to), row, col, what)
+    commit({
+      from,
+      to,
+      text,
+      caret: from + at,
+      undoCaret,
+      undoEnd,
+      spans: spans?.map((s) => ({ from: from + s.from, to: from + s.to, end: from + s.end })),
+    })
   }
   function selection() {
     const r = window.getSelection()
@@ -1176,7 +1192,7 @@ function Reader({
     const at = pic ? pic.index + pic[0].length : d.text.length
     return [at, at]
   }
-  function insert(str: string, target: Insertion) {
+  function insert(str: string | string[][], target: Insertion) {
     if (!str) return
     if (
       target.invalid ||
@@ -1195,6 +1211,7 @@ function Reader({
       if (cell.rows) return void operate(cell.cell, cell.rows)
       return apply(cell.value)
     }
+    if (Array.isArray(str)) return toast('目标单元格已变化，请重新粘贴')
     if (target.edge) return apply(str)
     if (target.container && (str.includes('\n') || str.includes('!['))) {
       const nested = containerPaste(d.text, blocks, a, b, str)
@@ -1554,7 +1571,7 @@ function Reader({
       expected = el.scrollTop
       return true
     }
-    if (block) {
+    if (block || isEdit) {
       releaseLine.current = release
       for (const name of [
         'pointerdown',
@@ -1639,7 +1656,13 @@ function Reader({
     const initialY = el.scrollTop
     let settled = 0
     const id = requestAnimationFrame(() => {
-      if (!events.signal.aborted && (isEdit || el.scrollTop === initialY || restoredHere(el))) restore()
+      // Ctrl+E can open an editor without a clicked line. A new scroll
+      // before its first frame must win over the previous bookmark.
+      if (
+        !events.signal.aborted &&
+        ((isEdit && targetSpot.current) || el.scrollTop === initialY || restoredHere(el))
+      )
+        restore()
       expected = el.scrollTop
       targetSpot.current = null
       restoring.current = false
@@ -1649,6 +1672,7 @@ function Reader({
           realign()
           settling = false
         })
+      else if (isEdit) release()
     })
     return () => {
       release()

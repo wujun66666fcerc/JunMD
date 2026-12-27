@@ -124,7 +124,7 @@ export type Actions = {
   jump: (j: Jump) => void
   find: (replace?: boolean) => void
   finish: (switchingToRead?: boolean) => void
-  insert: (s: string, target: Insertion) => void
+  insert: (s: string | string[][], target: Insertion) => void
 }
 const first = pane()
 export const s: Session = {

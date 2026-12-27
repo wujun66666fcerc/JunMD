@@ -13,7 +13,7 @@ import {
   runOffset,
   revealCaret,
 } from './cursor'
-import { cellText, tableGap, type Command } from './table'
+import { cellText, tableGap, tableRows, type Command } from './table'
 import { enter, erase, imageList, listErase, quoteErase, type Edit } from './writing'
 import { emit, projectionPending, toast } from './store'
 import { flushSync } from 'react-dom'
@@ -120,18 +120,16 @@ type Context = {
 }
 
 // Restrict edits to the editable part of a cell. A pasted TSV rectangle becomes one transaction.
-export function cellInput(root: HTMLElement, from: number, to: number, text: string) {
+export function cellInput(root: HTMLElement, from: number, to: number, text: string | string[][]) {
   const r = selected(root)
   if (!r) return
   const cell = cellAt(r.startContainer)
   if (!cell || cell !== cellAt(r.endContainer)) return
   const start = Number(cell.dataset.start)
-  if (!Number.isFinite(start) || text.includes('\t')) {
-    const rows = text
-      .replace(/\r?\n$/, '')
-      .split(/\r?\n/)
-      .map((row) => row.split('\t'))
-    return { cell, rows }
+  if (Array.isArray(text) || !Number.isFinite(start) || text.includes('\t')) {
+    const rows = Array.isArray(text) ? text : tableRows(text)
+    if (!Number.isFinite(start) || rows.length > 1 || rows[0].length > 1) return { cell, rows }
+    text = rows[0][0]
   }
   if (from < start || to > Number(cell.dataset.limit)) return
   return { value: cellText(text) }
@@ -242,6 +240,16 @@ function nav(c: Context, e: KeyboardEvent, cell: HTMLTableCellElement) {
   const next = key === 'ArrowRight' && !e.shiftKey && start === end && start === Number(cell.dataset.end)
   const vertical = !e.shiftKey && (key === 'ArrowDown' || key === 'ArrowUp')
   if (!prev && !next && !vertical && key !== 'Enter' && key !== 'Tab') return false
+  if (vertical && !e.ctrlKey && !e.metaKey && start === end) {
+    // Let WebView retain the visual column on wrapped lines. Use content
+    // bounds since a short cell can sit beside a much taller neighbor.
+    const caret = getSelection()!.getRangeAt(0).getBoundingClientRect()
+    const contents = document.createRange()
+    contents.selectNodeContents(cell)
+    const box = contents.getBoundingClientRect()
+    const space = key === 'ArrowDown' ? box.bottom - caret.bottom : caret.top - box.top
+    if (caret.height && space > caret.height * 0.75) return false
+  }
   const d = vertical || key === 'Enter' ? width : 1
   const backwards = prev || key === 'ArrowUp' || e.shiftKey
   const index = row * width + col + (backwards ? -d : d)
@@ -458,7 +466,9 @@ function before(c: Context, e: InputEvent) {
         if (edit) return c.commit(edit)
       }
     }
-    const cut = erase(c.doc.text, from, back, literal)
+    const pipe = cell && !back && c.doc.text.startsWith('\\|', from)
+    const cut = erase(c.doc.text, pipe ? from + 1 : from, back, literal)
+    if (cell && cut.from > 0 && c.doc.text.startsWith('\\|', cut.from - 1)) cut.from--
     // Cross the required table separator without appending the following
     // paragraph to its last row. Extra blank rows are still removable.
     const block = c.block(r.startContainer)
@@ -512,7 +522,6 @@ function before(c: Context, e: InputEvent) {
       /^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|>\s+|#{1,6}\s+)$/.test(line)
     )
       cut.from = from - line.length
-    if (back && cell && c.doc.text.slice(from - 2, from) === '\\|') cut.from--
     const photo = adjacentImage(r.startContainer, from, back)
     if (photo) return c.commit({ from: Number(photo.dataset.start), to: Number(photo.dataset.end), text: '' })
     c.commit({ ...cut, undoCaret: from }, true)

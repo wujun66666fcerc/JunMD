@@ -720,8 +720,9 @@ div.filename {
   color: var(--accent);
   font-weight: 600;
 }
-.treeRow.batch {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+.treeRow.batch:not(:focus-visible, [data-lifted]) {
+  outline: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  outline-offset: -1px;
 }
 .treeLayer {
   display: grid;

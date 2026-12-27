@@ -13,6 +13,10 @@ export function runOffset(node: Node, offset: number) {
   const base = Number(section.dataset.from)
   const run = el.closest<HTMLElement>('[data-run]')
   if (run) {
+    // A visible table pipe has a hidden backslash. Its left edge is
+    // before both source characters, including at the start of a cell.
+    if (offset === 0 && run.previousElementSibling?.classList.contains('cellEscape'))
+      return base + Number(run.dataset.run) - 1
     if (
       node instanceof Text &&
       run.firstChild === node &&
@@ -100,6 +104,11 @@ export function pointAt(
     // first editable character. A drop must not open that formula.
     if (moved && span.matches('.mdBlock .expression > .notation')) continue
     const start = Number(span.dataset.run)
+    if (span.classList.contains('cellEscape')) {
+      const pipe = span.nextElementSibling?.firstChild
+      if (start === off && pipe) return { node: pipe, offset: 0 }
+      continue
+    }
     const stop = span.classList.contains('stop')
     const size = runLength(span)
     const local = Math.max(0, Math.min(off - start, size))

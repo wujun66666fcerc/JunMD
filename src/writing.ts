@@ -11,6 +11,7 @@ export type Edit = {
   caret?: number
   end?: number
   undoCaret?: number
+  undoEnd?: number
   previewDiagram?: boolean
   separated?: boolean
   paragraphBreak?: number

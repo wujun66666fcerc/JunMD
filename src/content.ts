@@ -4,7 +4,7 @@ import { isSynced } from './cloud'
 import { choose, copyText, host } from './bridge'
 import { detectLanguage, suggestions } from './codeLanguage'
 import { labelPastedFences, parse } from './markdown'
-import { cellText } from './table'
+import { cellText, tableRows } from './table'
 import { Asset, base, decode, image, key, markdown, Pane, relative, resolve, web, panes } from './model'
 import {
   actions,
@@ -184,6 +184,44 @@ function webFence(pre: HTMLElement) {
   return '\n\n' + marker + lang + '\n' + value + '\n' + marker + '\n\n'
 }
 
+// A single column has no tabs. Use the clipboard table to disambiguate it
+// from ordinary multiline text and to recover rows lost in a plain fallback.
+function clipboardTable(html: string, plain: string) {
+  if (!/<table\b/i.test(html) || /<img\b/i.test(html)) return
+  const body = DOMPurify.sanitize(html, {
+    RETURN_DOM_FRAGMENT: true,
+    ALLOWED_TAGS: ['table', 'tbody', 'thead', 'tfoot', 'tr', 'td', 'th', 'br', 'p', 'div'],
+    ALLOWED_ATTR: ['colspan', 'rowspan'],
+  })
+  if (!body) return
+  const tables = body.querySelectorAll('table')
+  if (tables.length !== 1) return
+  const table = tables[0]
+  table.remove()
+  if (body.textContent?.trim() || !table.rows.length) return
+  const records = plain ? tableRows(plain) : []
+  const covered: number[] = []
+  let merged = false
+  const rows = Array.from(table.rows, (tr, i) => {
+    const row: string[] = []
+    let col = 0
+    for (const td of tr.cells) {
+      while (covered[col] > i) col++
+      for (const br of td.querySelectorAll('br')) br.replaceWith(' ')
+      for (const block of td.querySelectorAll('p,div')) block.append(' ')
+      row[col] = td.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+      if (td.colSpan !== 1 || td.rowSpan !== 1) merged = true
+      const end = col + td.colSpan
+      for (; col < end; col++) covered[col] = td.rowSpan ? i + td.rowSpan : table.rows.length
+    }
+    return row
+  })
+  // Plain values preserve display numbers and spaces. Trust them only when
+  // their shape agrees. A covered cell has no independent value to paste.
+  if (!merged && records.length === rows.length && rows.every((row, i) => row.length === records[i].length))
+    return records
+  if (rows.some((row) => row.length)) return rows
+}
 export async function paste(
   dt: DataTransfer,
   id: string,
@@ -201,6 +239,10 @@ export async function paste(
         .find((x) => x && !x.startsWith('#')) || plain.trim().replace(/^"(.*)"$/, '$1'),
     files = [...dt.files]
   const own = trusted ? await host<{ paths: string[]; markup: string }>('pasteFiles', { doc: id }) : null
+  if (inCell && !own?.paths?.length) {
+    const table = clipboardTable(html, plain)
+    if (table) return table
+  }
   if (own?.markup && inCell && /\t/.test(plain) && /<table\b/i.test(html))
     return plain.replace(/\r\n?/g, '\n')
   if (own?.markup) return own.markup

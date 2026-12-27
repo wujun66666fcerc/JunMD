@@ -214,6 +214,33 @@ try {
     }
     for (let i = 0; i < 3; i++) await probe()
   }
+  await scroll(-1)
+  await page.locator('#r' + end).focus()
+  await key('ArrowUp')
+  assert.equal(await focus(), 'r' + (end - 1))
+  for (const forcedColors of ['none', 'active']) {
+    await page.emulateMedia({ forcedColors })
+    await frame()
+    const outline = await list.evaluate(
+      (el, end) =>
+        [end - 1, end - 2].map((i) => {
+          const row = el.querySelector('#r' + i)
+          const css = getComputedStyle(row)
+          return [css.outlineStyle, css.outlineWidth, css.outlineOffset, row.getAttribute('aria-selected')]
+        }),
+      end,
+    )
+    console.log('selected and focused', forcedColors, outline)
+    if (process.argv.includes('--shots')) await shot('tree-multi-' + forcedColors)
+    // Fractional Windows scaling rounds outline widths to device pixels.
+    assert(
+      outline.every(
+        ([style, width, offset, selected]) =>
+          style === 'solid' && parseFloat(width) > 0 && parseFloat(offset) < 0 && selected === 'true',
+      ),
+    )
+    assert(parseFloat(outline[0][1]) > parseFloat(outline[1][1]))
+  }
   assert.equal(fs.readFileSync(records.d0.path, 'utf8'), original)
   assert.deepEqual(errors, [])
   assert(probe.positions >= 40)

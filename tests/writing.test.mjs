@@ -160,3 +160,14 @@ test('Literal case-insensitive search retains source offsets across Unicode and 
   assert.equal(firstMatch('测试', ''), -1)
   assert.deepEqual([...matchOffsets('aaa', 'aa')], [0])
 })
+
+test('A long pasted line remains a literal query without exceeding the regexp engine limit', () => {
+  const word = 'A'.repeat(4095) + '🌱' + '.*[文]k'.repeat(6000) + '尾'
+  const text = 'İ' + word.toLowerCase() + word
+  assert.deepEqual([...matchOffsets(text, word)], [1, 1 + word.length])
+  assert.deepEqual([...matchOffsets(text, word, true)], [1 + word.length])
+  assert.equal(firstMatch(text, word), 1)
+  const common = 'B'.repeat(40000)
+  assert.equal(firstMatch('B' + common + 'a', common + 'A'), 1)
+  assert.equal(firstMatch('中'.repeat(50000), '中'.repeat(40000)), 0)
+})

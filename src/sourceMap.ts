@@ -64,10 +64,16 @@ export function bindReading(
     const t = tokens[i]
     if (t.type !== 'inline' || !t.children) continue
     if (t.meta?.cell) {
-      if (tokens[0].type === 'table_open') continue
-      // Nested tables edit as pipe text. Map their rendered glyphs across
-      // inline delimiters and escaped pipes as we do for paragraphs.
+      // Plain cells already expose their literal bounds. Formatted cells
+      // and nested tables need the same source runs as paragraphs.
       const { start, end } = t.meta.cell
+      if (
+        tokens[0].type === 'table_open' &&
+        t.children.length === 1 &&
+        t.children[0].type === 'text' &&
+        t.children[0].content === src.slice(start, end)
+      )
+        continue
       const ranges = inlineRanges(t.children, src.slice(start, end), 0, src, [start, end], base, decode)
       if (ranges?.length) tokens[i - 1].attrSet('data-origin', ranges.join(','))
       continue

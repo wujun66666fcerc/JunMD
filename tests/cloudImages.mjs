@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { Resvg } from '@resvg/resvg-js'
+import { rewriteSample } from './driver.mjs'
 
 export async function cloudImages({
   dir,
@@ -190,7 +191,7 @@ export async function cloudImages({
     back = sample(65)
   write(receiver, reverse, back)
   let changed = newText + '\n\n![反向](' + reverse + ')'
-  fs.writeFileSync(other, changed)
+  await rewriteSample(other, changed)
   await sync(q)
   await sync(p)
   assert.equal(fs.readFileSync(fresh, 'utf8'), changed)
@@ -206,7 +207,7 @@ export async function cloudImages({
   const privatePath = write(source, privateName, secret)
   const privacyStart = hits.length
   changed += '\n\n![](' + privateName + ')'
-  fs.writeFileSync(other, changed)
+  await rewriteSample(other, changed)
   await sync(q)
   await sync(p)
   assert.equal(fs.readFileSync(fresh, 'utf8'), changed)
@@ -217,7 +218,7 @@ export async function cloudImages({
   assert(!documents(newName).some((d) => d.attachments?.some((x) => x.name === privateName)))
   // Editing unrelated prose does not turn a received link into a locally supplied photo.
   changed += '\n\n甲仅修改文字。'
-  fs.writeFileSync(fresh, changed)
+  await rewriteSample(fresh, changed)
   await sync(p)
   assert(
     !traffic(privacyStart).some(([, url]) => url.includes(digest(secret))),
@@ -250,7 +251,7 @@ export async function cloudImages({
     incoming = sample(54)
   const occupied = write(source, shared, original)
   write(receiver, shared, incoming)
-  fs.writeFileSync(other, changed + '\n\n![同名](' + shared + ')')
+  await rewriteSample(other, changed + '\n\n![同名](' + shared + ')')
   await sync(q)
   assert.equal(item(newName, 'images-a').cloud.writeBack, true)
   await sync(p, /同名|图片冲突|图片已存在/)

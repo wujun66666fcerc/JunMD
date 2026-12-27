@@ -213,7 +213,7 @@ header,
 .multi,
 .filters,
 footer,
-.find > div {
+.findFields > div {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1004,7 +1004,7 @@ button[aria-haspopup='true'][aria-expanded='true'] {
     'Microsoft YaHei',
     sans-serif;
   max-width: calc(var(--measure) + 12cqw);
-  padding: 35px 6cqw max(110px, 22vh);
+  padding: calc(35px + var(--find-gap, 0px)) 6cqw max(110px, 22vh);
   margin: auto;
   min-height: 100%;
   user-select: text;
@@ -1728,7 +1728,7 @@ hr {
   min-width: 0;
 }
 .sourceScroll {
-  padding: 35px 6cqw max(110px, 22vh);
+  padding: calc(35px + var(--find-gap, 0px)) 6cqw max(110px, 22vh);
   cursor: text;
 }
 .sourceSheet {
@@ -2488,7 +2488,17 @@ footer button {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.find div + div {
+.findFields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+}
+.findFields > input {
+  width: 100%;
+}
+.replaceRow {
+  grid-column: 1 / -1;
+  grid-row: 2;
   border-top: 1px solid var(--edge);
   margin-top: 3px;
   padding-top: 3px;
@@ -2515,12 +2525,13 @@ footer button {
   margin-right: 8px;
   color: var(--soft);
 }
-.paper[data-searching] mark.match:not(.current) {
-  background: var(--tint);
-  color: inherit;
+.paper::highlight(find-matches) {
+  background-color: var(--tint);
 }
-mark.match.current {
-  outline: 2px solid var(--accent);
+.paper::highlight(find-current) {
+  background-color: #ffd064;
+  color: #332704;
+  text-decoration: underline var(--accent) 2px;
 }
 .annotator,
 .bubble header,

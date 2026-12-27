@@ -28,9 +28,9 @@ try {
   if (process.argv.includes('--after-search')) {
     await page.keyboard.press('Control+f')
     await page.locator('.find input').first().fill('每一章')
-    await page.locator('mark.match').first().waitFor()
+    await page.waitForFunction(() => CSS.highlights.get('find-matches')?.size === 900)
     await page.keyboard.press('Escape')
-    await page.locator('mark.match').first().waitFor({ state: 'detached' })
+    await page.waitForFunction(() => !CSS.highlights.has('find-matches'))
   }
   const index = lists ? 450 : 0
   const target = lists

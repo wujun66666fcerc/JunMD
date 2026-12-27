@@ -1,6 +1,6 @@
 import { listDraft, type Edit, type ListItem } from './writing.ts'
+import { combine, type Patch } from './textEdits.ts'
 
-type Patch = { from: number; to: number; text: string }
 type Block = { from: number; to: number; items?: ListItem[]; type?: string }
 
 function firstLine(text: string, p: number) {
@@ -14,9 +14,8 @@ function endLine(text: string, p: number) {
 // Prefix edits are sorted in source order. Compose them once so a single
 // undo restores everything and both selection ends follow the original text.
 function transaction(text: string, from: number, to: number, changes: Patch[]): Edit | undefined {
-  if (!changes.length) return
-  let pos = changes[0].from
-  const parts: string[] = []
+  const op = combine(text, changes)
+  if (!op) return
   function map(p: number) {
     let delta = 0
     for (const c of changes) {
@@ -26,14 +25,8 @@ function transaction(text: string, from: number, to: number, changes: Patch[]): 
     }
     return p + delta
   }
-  for (const c of changes) {
-    parts.push(text.slice(pos, c.from), c.text)
-    pos = c.to
-  }
   return {
-    from: changes[0].from,
-    to: pos,
-    text: parts.join(''),
+    ...op,
     caret: map(from),
     end: map(to),
     undoCaret: from,

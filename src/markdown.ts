@@ -359,7 +359,7 @@ md.renderer.rules.fence = (ts, i, _, env) => {
   return codeFrame(
     t,
     esc(lang || 'text'),
-    '<pre><code>' + syntax + (code.endsWith('\n') ? '<br data-ui>' : '') + '</code></pre>',
+    '<pre data-fence><code>' + syntax + (code.endsWith('\n') ? '<br data-ui>' : '') + '</code></pre>',
   )
 }
 md.renderer.rules.code_block = (ts, i) =>

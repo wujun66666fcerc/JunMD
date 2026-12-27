@@ -42,7 +42,10 @@ try {
   await shot('anchors-find')
   await key('Enter')
   await delay(250)
-  const second = await page.locator('.paper mark.match.current').count()
+  const second = await page.evaluate(() => {
+    const [at] = CSS.highlights.get('find-current') ?? []
+    return at?.startContainer.textContent.slice(at.startOffset, at.endOffset)
+  })
   await key('Shift+Enter')
   await page.locator('.find input').last().fill('changed')
   await page.locator('.find').getByRole('button', { name: '替换', exact: true }).click()
@@ -70,7 +73,7 @@ try {
   assert.equal(fs.readFileSync(file, 'utf8'), source.slice('# 前言\r\n'.length))
   assert.ok(Math.abs(y - after) < 5)
   assert.ok(snippet[0]?.includes('org/needle'))
-  assert.equal(second, 1)
+  assert.equal(second, 'needle')
   assert.deepEqual(errors, [])
 } finally {
   await quit()

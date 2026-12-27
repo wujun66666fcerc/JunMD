@@ -41,7 +41,7 @@ import {
   applyTree,
   ask,
   change,
-  cloudBlocked,
+  externalBlocked,
   dirty,
   docs,
   emit,
@@ -301,10 +301,10 @@ export async function addCloud(...ids: string[]) {
     ))
   )
     return
-  for (const { m } of selected) if (dirty(docs[m.id]) && !(await save(m.id, true))) return
+  for (const { m } of selected) if (dirty(docs[m.id]) && !(await save(m.id, 'flush'))) return
   if (
     user !== cloud.user ||
-    selected.some(({ m, path }) => meta(m.id) !== m || m.path !== path || m.cloud || cloudBlocked(m))
+    selected.some(({ m, path }) => meta(m.id) !== m || m.path !== path || m.cloud || externalBlocked(m))
   )
     return toast('文档正忙或位置已变化，请重新选择')
   const added: Meta[] = []
@@ -336,7 +336,7 @@ export async function addCloud(...ids: string[]) {
   if (
     user !== cloud.user ||
     cloud.busy ||
-    planned.some(({ m, path }) => m.path !== path || m.cloud || cloudBlocked(m))
+    planned.some(({ m, path }) => m.path !== path || m.cloud || externalBlocked(m))
   )
     return toast('本机文档已变化，请重新选择')
   for (const { m, id } of planned) {
@@ -467,7 +467,7 @@ async function pull(
   })
   if (result.ticket) {
     const commit =
-      !!m && binding?.writeBack === true && m.path === path && m.cloud === binding && !cloudBlocked(m)
+      !!m && binding?.writeBack === true && m.path === path && m.cloud === binding && !externalBlocked(m)
     await host('cloudApply', { space, ticket: result.ticket, commit })
     if (!commit) {
       cloud.pending = true
@@ -477,7 +477,7 @@ async function pull(
   if (m && (m.path !== path || m.cloud !== binding || meta(m.id) !== m))
     throw Error('本机位置已变化，请重新同步')
   if (recover && m) {
-    if (cloudBlocked(m) || (await host('exists', { path })) || cloudBlocked(m) || m.path !== path)
+    if (externalBlocked(m) || (await host('exists', { path })) || externalBlocked(m) || m.path !== path)
       throw Error('本机原件已变化，已保留下载的副本，请核对后重试')
     m.path = result.path
     m.name = base(result.path)
@@ -624,7 +624,7 @@ async function reconcile(
         } else if (!awaitingPull.has(id)) bind(m, space, row, renamedAt.get(id))
       } else if (!row.deleted && restored.has(id)) {
         const target = restored.get(id)!
-        if (!target.cloud && !cloudBlocked(target)) bind(target, space, row)
+        if (!target.cloud && !externalBlocked(target)) bind(target, space, row)
         else cloud.pending = true
       } else if (!row.deleted && !prior) await pull(space, row, { folders: remoteFolders[id]?.path })
     }
@@ -724,14 +724,14 @@ async function reconcile(
     )
       continue
     try {
-      if (m && (cloudBlocked(m) || !isSynced(m))) {
+      if (m && (externalBlocked(m) || !isSynced(m))) {
         deferred = true
         continue
       }
       const path = m?.path
       let data = m ? await inspect(m, space) : undefined
       if (m && data && path === m.path) await refreshSynced(m, data.hash)
-      if (m && (cloudBlocked(m) || path !== m.path || !isSynced(m))) {
+      if (m && (externalBlocked(m) || path !== m.path || !isSynced(m))) {
         deferred = true
         continue
       }
@@ -778,7 +778,7 @@ async function reconcile(
             checked.hash !== data.hash ||
             checked.modified !== data.modified ||
             m.path !== path ||
-            cloudBlocked(m) ||
+            externalBlocked(m) ||
             !isSynced(m)
           ) {
             deferred = true
@@ -892,12 +892,12 @@ async function reconcile(
         uploaded.add(key)
       }
       // An upload may take seconds. Recheck before advertising the snapshot.
-      if (!m || m.path !== path || m.cloud?.id !== id || cloudBlocked(m)) {
+      if (!m || m.path !== path || m.cloud?.id !== id || externalBlocked(m)) {
         deferred = true
         continue
       }
       const checked = await inspect(m, space)
-      if (!checked || !same(checked, next) || checked.modified !== data!.modified || cloudBlocked(m)) {
+      if (!checked || !same(checked, next) || checked.modified !== data!.modified || externalBlocked(m)) {
         deferred = true
         continue
       }
@@ -930,7 +930,7 @@ async function reconcile(
     if (!remote || (link.folders && !equalPath(path, link.folders) && !equalPath(path, remote))) {
       sendFolder(link.id, path)
     } else if (!equalPath(path, remote)) {
-      if (cloudBlocked(m) || exiting || ui.rename || ui.deleting.length) deferred = true
+      if (externalBlocked(m) || exiting || ui.rename || ui.deleting.length) deferred = true
       else moves.set(m.id, remote)
     } else link.folders = path
   }

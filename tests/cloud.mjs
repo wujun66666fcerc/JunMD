@@ -1,4 +1,4 @@
-import { launch, root } from './driver.mjs'
+import { launch, rewriteSample, root } from './driver.mjs'
 import { cloudReading } from './cloudReading.mjs'
 import { cloudActions } from './cloudActions.mjs'
 import { cloudLibrary } from './cloudLibrary.mjs'
@@ -124,8 +124,9 @@ const server = createServer(async (req, res) => {
     return reply(201)
   }
   if (op === 'GET' && url.endsWith('.md') && onBody) {
-    onBody()
+    const write = onBody
     onBody = undefined
+    await write()
   }
   if (op === 'GET' && files.has(url))
     return reply(200, corrupt && url.endsWith('.md') ? 'corrupt' : files.get(url))
@@ -307,11 +308,11 @@ try {
   assert.equal(fs.readFileSync(file, 'utf8'), updated)
   await p.locator('.paper.read').filter({ hasText: '来自乙' }).waitFor()
   outage = true
-  fs.writeFileSync(file, '甲的离线稿')
+  await rewriteSample(file, '甲的离线稿')
   await sync(p, /503/)
   assert.equal(fs.readFileSync(file, 'utf8'), '甲的离线稿')
   outage = false
-  fs.writeFileSync(copy, '乙的离线稿')
+  await rewriteSample(copy, '乙的离线稿')
   await sync(q)
   await sync(p)
   assert.equal(fs.readFileSync(file, 'utf8'), '乙的离线稿')
@@ -320,13 +321,9 @@ try {
   await sync(p)
   await sync(q)
   assert(!hits.slice(stable).some(([op, k]) => op === 'PUT' || k.includes('objects/')))
-  const timed = (f, text, ms) => {
-    fs.writeFileSync(f, text)
-    fs.utimesSync(f, new Date(ms), new Date(ms))
-  }
   const now = Date.now()
-  timed(file, '同刻的甲', now)
-  timed(copy, '同刻的乙', now)
+  await rewriteSample(file, '同刻的甲', now)
+  await rewriteSample(copy, '同刻的乙', now)
   await sync(q)
   await sync(p, /冲突/)
   await a.shot('cloud-conflict')
@@ -341,8 +338,8 @@ try {
   assert.equal(fs.readFileSync(copy, 'utf8'), '同刻的甲')
   await q.locator('.cloudListToggle').click()
   await q.getByLabel('自动写回', { exact: true }).uncheck()
-  timed(file, '同时写入的甲', now + 100)
-  timed(copy, '同时写入的乙', now + 101)
+  await rewriteSample(file, '同时写入的甲', now + 100)
+  await rewriteSample(copy, '同时写入的乙', now + 101)
   pausePair = true
   await Promise.all([sync(p), sync(q)])
   assert(!pausePair)
@@ -352,7 +349,7 @@ try {
   assert.equal(fs.readFileSync(copy, 'utf8'), '同时写入的乙')
   assert.equal(modified(file), modified(copy))
   console.log('PASS offline edits, identical timestamps keep both, 1ms race converges, no ping-pong')
-  fs.writeFileSync(file, '授权后才下载')
+  await rewriteSample(file, '授权后才下载')
   await sync(p)
   await sync(q, /等待授权/)
   await sync(q, /等待授权/)
@@ -364,7 +361,7 @@ try {
   assert.equal(fs.readFileSync(copy, 'utf8'), '授权后才下载')
   assert.equal(item().cloud.writeBack, true)
   await q.getByLabel('自动写回', { exact: true }).uncheck()
-  fs.writeFileSync(file, '再授权')
+  await rewriteSample(file, '再授权')
   await sync(p)
   await sync(q, /等待授权/)
   assert.equal(fs.readFileSync(copy, 'utf8'), '授权后才下载')
@@ -373,19 +370,19 @@ try {
   assert.equal(fs.readFileSync(copy, 'utf8'), '再授权')
   console.log('PASS per-file grant, revoke and re-enable')
   const last = modified(copy)
-  timed(copy, '很旧的本地', last - 10000)
+  await rewriteSample(copy, '很旧的本地', last - 10000)
   const beforeOlder = hits.length
   await sync(q)
   assert.equal(fs.readFileSync(copy, 'utf8'), '再授权')
   assert(!hits.slice(beforeOlder).some(([op]) => op === 'PUT'))
-  timed(copy, '异常时钟', Date.now() + 86400000)
+  await rewriteSample(copy, '异常时钟', Date.now() + 86400000)
   await sync(q, /校准设备/)
   assert.equal(fs.readFileSync(copy, 'utf8'), '异常时钟')
-  timed(copy, '再授权', last)
+  await rewriteSample(copy, '再授权', last)
   console.log('PASS old edits never overwrite newer remote, future clock paused')
-  fs.writeFileSync(file, '等待下载的改稿')
+  await rewriteSample(file, '等待下载的改稿')
   await sync(p)
-  onBody = () => fs.writeFileSync(copy, '下载时刚保存的稿件')
+  onBody = () => rewriteSample(copy, '下载时刚保存的稿件')
   await sync(q, /外部版本已更改/)
   assert.equal(fs.readFileSync(copy, 'utf8'), '下载时刚保存的稿件')
   await sync(q)
@@ -398,7 +395,7 @@ try {
     old,
     'synced editor must have the current file before the next keystroke',
   )
-  fs.writeFileSync(file, '慢速网络上的改稿')
+  await rewriteSample(file, '慢速网络上的改稿')
   await sync(p)
   const waiting = new Promise((ok) => {
     blockDownload = ok
@@ -421,7 +418,7 @@ try {
   await sync(p)
   assert.equal(fs.readFileSync(file, 'utf8'), old + '·本机又输入')
   failPublish = true
-  fs.writeFileSync(file, '中断后重试')
+  await rewriteSample(file, '中断后重试')
   await sync(p, /503/)
   failPublish = false
   await a.quit()

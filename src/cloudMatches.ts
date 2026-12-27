@@ -4,7 +4,7 @@ import { nameKey } from './cloudLinks'
 import { same, type Revision } from './cloudVersions'
 import { inspect } from './cloudImages'
 import type { Meta } from './model'
-import { ask, change, cloudBlocked, meta, s, ui } from './store'
+import { ask, change, externalBlocked, meta, s, ui } from './store'
 
 export type Approval = {
   id: string
@@ -80,7 +80,7 @@ export async function matchOriginals(
     if (link && link.id !== id) {
       local.delete(link.id)
     }
-    const current = () => !cloudBlocked(m) && m.path === path && m.cloud === link && initialTree === s.tree
+    const current = () => !externalBlocked(m) && m.path === path && m.cloud === link && initialTree === s.tree
     if (!current()) {
       blocked.add(id)
       deferred = true

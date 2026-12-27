@@ -238,7 +238,7 @@ export function Compare() {
         <button
           className="primary"
           onClick={async () => {
-            if (await save(id, true, true)) close()
+            if (await save(id, 'copy')) close()
           }}
         >
           另存当前修改

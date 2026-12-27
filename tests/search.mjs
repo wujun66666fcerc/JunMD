@@ -26,8 +26,8 @@ try {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value)
       el.dispatchEvent(new InputEvent('input', { bubbles: true }))
       await new Promise((done) => setTimeout(done, 0))
-      const hits = document.querySelectorAll('mark.match')
-      results.push([hits.length, Math.round(performance.now() - start)])
+      const hits = CSS.highlights.get('find-matches')?.size ?? 0
+      results.push([hits, Math.round(performance.now() - start)])
     }
     return results
   })
@@ -36,9 +36,9 @@ try {
     [1800, 1800, 900, 1800, 0],
   )
   await query.fill('文段A')
-  await page.waitForFunction(() => document.querySelectorAll('mark.match').length === 900)
+  await page.waitForFunction(() => CSS.highlights.get('find-matches')?.size === 900)
   await key('Escape')
-  await page.locator('mark.match').first().waitFor({ state: 'detached' })
+  await page.waitForFunction(() => !CSS.highlights.has('find-matches'))
   assert.equal(fs.readFileSync(file, 'utf8'), original)
   console.log('PASS long-document search count and no writes, [matches, ms]', times)
   await btn('源码').click()

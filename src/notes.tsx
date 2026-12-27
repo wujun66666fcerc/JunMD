@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import React, { useRef, useState, useEffect } from 'react'
 import { Btn, trackPointer, usePopupPosition } from './common'
-import { firstMatch, matchOffsets } from './search'
+import { firstMatch } from './search'
 import { TagEditor, type TagEntry, TagList } from './tags'
 import { cleanText, textIndex, textNodes } from './content'
 import { anchor, locate, Mark, Pane, uid } from './model'
@@ -317,7 +317,7 @@ const point = (rect: DOMRect, w = 334, h = 280) => ({
   x: Math.min(innerWidth - w - 12, Math.max(12, rect.left)),
   y: Math.max(8, rect.bottom + h > innerHeight ? rect.top - h - 6 : rect.bottom + 6),
 })
-export function annotate(root: HTMLElement, notes: Mark[], word?: string, exact = false) {
+export function annotate(root: HTMLElement, notes: Mark[]) {
   root.querySelectorAll('mark').forEach((n) => n.replaceWith(...n.childNodes))
   root.normalize()
   const photos = [...root.querySelectorAll<HTMLElement>('.photo')]
@@ -326,11 +326,11 @@ export function annotate(root: HTMLElement, notes: Mark[], word?: string, exact 
     delete img.dataset.pen
     img.style.removeProperty('--ink')
   }
-  if (!notes.length && !word) return
+  if (!notes.length) return
   const nodes = textNodes(root),
     index = textIndex(root, nodes),
     plain = index.plain
-  const sections: { from: number; to: number; n?: Mark; match?: boolean }[] = []
+  const sections: { from: number; to: number; n: Mark }[] = []
   const groups = bySource(photos)
   for (const n of notes) {
     let found = false
@@ -354,11 +354,7 @@ export function annotate(root: HTMLElement, notes: Mark[], word?: string, exact 
     anchor(n, plain, at)
     sections.push({ from: at, to: at + n.quote.length, n })
   }
-  if (word)
-    for (const at of matchOffsets(plain, word, exact))
-      sections.push({ from: at, to: at + word.length, match: true })
-  // Walk source-ordered boundaries once. A document with thousands of
-  // matches should not scan the full hit list again for every text node.
+  // Walk the note boundaries once in document order.
   const spans = sections
     .filter((s) => s.to > s.from)
     .map((s, order) => ({ ...s, order }))
@@ -382,13 +378,11 @@ export function annotate(root: HTMLElement, notes: Mark[], word?: string, exact 
       let part: Node = document.createTextNode(node.data.slice(at - offset, until - offset))
       for (const seg of active) {
         const tag = document.createElement('mark')
-        if (seg.n) {
-          tag.dataset.note = seg.n.id
-          tag.className = seg.n.kind
-          if (root.isContentEditable || node.parentElement?.closest('a'))
-            tag.dataset.tip = 'Alt + 单击查看或写心得'
-          tag.style.setProperty('--ink', seg.n.color)
-        } else tag.className = 'match'
+        tag.dataset.note = seg.n.id
+        tag.className = seg.n.kind
+        if (root.isContentEditable || node.parentElement?.closest('a'))
+          tag.dataset.tip = 'Alt + 单击查看或写心得'
+        tag.style.setProperty('--ink', seg.n.color)
         tag.append(part)
         part = tag
       }

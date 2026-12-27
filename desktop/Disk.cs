@@ -239,7 +239,7 @@ static class Disk
             return null;
         var f = new FileInfo(path);
         if (!f.Exists)
-            return null;
+            return new { unavailable = true };
         string stamp = Stamp(f);
         if (stamp == m.S("stamp"))
             return null;

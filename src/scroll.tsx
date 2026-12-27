@@ -166,10 +166,13 @@ export function showSourceMatch(el: HTMLTextAreaElement, at: number, end: number
   const highlight = new Highlight(range)
   CSS.highlights.set('source-match', highlight)
   mirror.classList.add('searching')
-  showLine(el, at, true)
-  return () => {
-    if (CSS.highlights.get('source-match') === highlight) CSS.highlights.delete('source-match')
-    mirror.classList.remove('searching')
+  showLine(el, at)
+  return {
+    range,
+    clear: () => {
+      if (CSS.highlights.get('source-match') === highlight) CSS.highlights.delete('source-match')
+      mirror.classList.remove('searching')
+    },
   }
 }
 export function showLine(el: HTMLTextAreaElement, at: number, reveal = false) {

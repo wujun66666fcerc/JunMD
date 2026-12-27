@@ -2,6 +2,8 @@ import { choose, host, messages } from './bridge'
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
 import type { ListExit } from './writing'
+import { displacement, mappedOffset, remapEndings, reverseSpans, textBudget, type Span } from './textEdits'
+import { versionDiff } from './versionDiff'
 import type { LucideIcon } from 'lucide-react'
 import {
   Asset,
@@ -32,6 +34,7 @@ import { type Move, movedOffset, reverseMove } from './mediaMove'
 import { tourPlan, type Step } from './tourSteps'
 export type FileData = { text: string; encoding: string; hash: string }
 export type Snapshot = {
+  spans?: Span[]
   paragraphBreak?: number
   text: string
   caret: number
@@ -52,6 +55,7 @@ export type Doc = FileData & {
   clean: string | null
   error: string
   copyError?: string
+  readError?: string
   missing: boolean
   busy: boolean
   undo: Snapshot[]
@@ -86,7 +90,7 @@ type Session = {
   dir: string
   started: boolean
 }
-type Draft = FileData & { eol: string; endings?: string[] }
+type Draft = FileData & { eol: string; endings?: string[]; pendingCopy?: true }
 type Question = {
   title: string
   message?: string
@@ -108,7 +112,7 @@ export type Jump = {
 export type Actions = {
   capture: () => void
   composing: () => boolean
-  beforeRefresh: (map: (offset: number) => number) => void
+  beforeRefresh: (map: (offset: number, left?: boolean) => number) => void
   commitTags: () => void
   closeNote: () => boolean
   jump: (j: Jump) => void
@@ -300,6 +304,7 @@ export async function persist() {
         hash: d.hash,
         eol: d.eol,
         endings: d.endings,
+        pendingCopy: meta(d.id).path && (d.copyError || changingPath.has(d.id)) ? true : undefined,
       }
   await host('state', { json: JSON.stringify({ ...s, unsaved }) })
 }
@@ -370,6 +375,18 @@ function hydrate(id: string, f: FileData) {
   return docs[id]
 }
 const reads = new Map<string, { path: string; task: Promise<void> }>()
+function editing(d?: Doc) {
+  return (
+    !!d &&
+    (d.busy ||
+      dirty(d) ||
+      inserting(d) ||
+      panes(s.layout).some((p) => p.doc === d.id && actions[p.id]?.composing()))
+  )
+}
+function viewsOf(id: string) {
+  return panes(s.layout).filter((p) => p.doc === id)
+}
 export async function load(id: string, refresh = false) {
   if (renames.has(id)) await waitForPath(id)
   const m = meta(id)
@@ -379,9 +396,7 @@ export async function load(id: string, refresh = false) {
   if (underway && underway.path === path) return underway.task
   const previous = docs[id]
   const originalHash = previous?.hash
-  const replaceable = () =>
-    !previous ||
-    (previous.hash === originalHash && !previous.busy && !inserting(previous) && !dirty(previous))
+  const replaceable = () => previous?.hash === originalHash && !editing(previous)
   if (!replaceable()) return
   if (!path) {
     hydrate(id, { text: '', hash: '', encoding: 'utf-8' })
@@ -395,10 +410,20 @@ export async function load(id: string, refresh = false) {
     replaceable()
   const task: Promise<void> = host<FileData>('read', { path }).then(
     (data) => {
-      if (current() && previous?.hash !== data.hash) hydrate(id, data)
+      if (!current()) return
+      if (!previous) hydrate(id, data)
+      else reopen(previous, data)
     },
     (error) => {
       if (!current()) return
+      if (previous && !previous.missing) {
+        // A second Open request must not replace a good editor and its
+        // undo stack with an error placeholder during a rename or lock.
+        previous.readError = String(error)
+        stamps.delete(previous)
+        emit()
+        return
+      }
       const d = hydrate(id, { text: '', hash: '', encoding: 'utf-8' })
       d.error = String(error)
       d.missing = true
@@ -415,63 +440,93 @@ export async function load(id: string, refresh = false) {
 // drive must not block other files or queue additional reads of this one.
 const checking = new Set<string>()
 const stamps = new WeakMap<Doc, string>()
+const unavailableSince = new WeakMap<Doc, number>()
+function readable(d: Doc) {
+  unavailableSince.delete(d)
+  if (d.readError) {
+    delete d.readError
+    emit()
+  }
+}
+function reopen(d: Doc, data: FileData) {
+  const views = viewsOf(d.id)
+  if (d.text && !data.text && views.length) {
+    // A second Open can land in the middle of a truncate-and-rewrite.
+    // Let the disk worker confirm that an empty file is stable.
+    stamps.delete(d)
+    return
+  }
+  if (d.hash !== data.hash || d.missing) applyRefresh(d, data, views)
+  else readable(d)
+}
+type CheckResult = { unavailable: true } | { stamp: string; data: FileData | null } | null
 function refreshVisible(verify = false) {
   for (const id of new Set(panes(s.layout).map((p) => p.doc))) {
     const d = docs[id],
-      path = meta(id)?.path
+      m = meta(id),
+      path = m?.path
     if (!d || !path || checking.has(id)) continue
     const hash = d.hash
-    const current = () =>
-      !closing &&
-      !ui.updating &&
-      !pending[id] &&
-      !renames.has(id) &&
-      !reads.has(id) &&
-      docs[id] === d &&
-      meta(id)?.path === path &&
-      d.hash === hash &&
-      !d.busy &&
-      !dirty(d) &&
-      !inserting(d) &&
-      !panes(s.layout).some((p) => p.doc === id && actions[p.id]?.composing())
+    const current = () => docs[id] === d && m.path === path && d.hash === hash && !externalBlocked(m)
     if (!current()) continue
+    // A normal save may replace the file briefly. Only signal a sustained
+    // failure, and force a fresh check even if a returning file has the
+    // same size and timestamps.
+    function failed(reason: string) {
+      if (!current() || d.missing || d.readError || !viewsOf(id).length) return
+      const now = performance.now()
+      const first = unavailableSince.get(d)
+      if (first === undefined) {
+        unavailableSince.set(d, now)
+        stamps.delete(d)
+      } else if (now - first >= 1500) {
+        d.readError = reason
+        emit()
+      }
+    }
     checking.add(id)
-    host<{ stamp: string; data: FileData | null } | null>('refresh', {
+    host<CheckResult>('refresh', {
       path,
       hash,
       stamp: verify ? '' : stamps.get(d),
     })
       .then(
         (result) => {
-          if (!result || !current()) return
-          const views = panes(s.layout).filter((p) => p.doc === id)
+          if (!current()) return
+          if (result && 'unavailable' in result) return failed('未能访问原文件，请检查路径和访问权限')
+          if (!result) {
+            unavailableSince.delete(d)
+            return
+          }
+          const views = viewsOf(id)
           if (!views.length) return
+          if (result.data) applyRefresh(d, result.data, views)
+          else readable(d)
           stamps.set(d, result.stamp)
-          if (!result.data) return
-          applyRefresh(d, result.data, views)
         },
-        () => {
-          // Sharing violation or incomplete bytes during an external write.
-          // Retain the last readable copy and retry on the next check.
-        },
+        (e) => failed(String(e)),
       )
       .finally(() => checking.delete(id))
   }
 }
 function applyRefresh(d: Doc, data: FileData, views: Pane[]) {
   const disk = normalize(data)
-  if (disk.text === d.text) {
+  delete d.readError
+  unavailableSince.delete(d)
+  stamps.delete(d)
+  if (d.missing || disk.text === d.text) {
+    // The empty placeholder for an unreadable document has never been
+    // a disk version. An Undo to it would autosave an empty file.
     // A BOM or EOL-only change still determines the next save.
     cancelAutosave(d)
     Object.assign(d, disk, { clean: disk.text, missing: false, changed: 0, error: '' })
     change()
     return
   }
-  const [from, to] = changedRange(d.text, disk.text)
-  const delta = disk.text.length - d.text.length
-  const map = (at: number) => (at < from ? at : at >= to ? at + delta : Math.min(at, to + delta))
+  const spans = changedSpans(d.text, disk.text)
+  const map = (at: number, left?: boolean) => mappedOffset(spans, at, left)
   for (const p of views) actions[p.id]?.beforeRefresh(map)
-  edit(d, disk.text, { from, to, disk })
+  edit(d, disk.text, { from: spans[0].from, spans, disk })
 }
 
 // A sync acknowledgement must not leave an old clean buffer waiting for the
@@ -479,17 +534,12 @@ function applyRefresh(d: Doc, data: FileData, views: Pane[]) {
 export async function refreshSynced(m: Meta, expected: string) {
   const d = docs[m.id],
     path = m.path
-  if (!d || d.hash === expected || cloudBlocked(m)) return
+  if (!d || d.hash === expected || externalBlocked(m)) return
   const before = d.hash
   const data = await host<FileData>('read', { path })
   if (data.hash !== expected) throw Error('本机内容又有变化，请重新同步')
-  if (m.path !== path || d !== docs[m.id] || before !== d.hash || cloudBlocked(m)) return
-  stamps.delete(d)
-  applyRefresh(
-    d,
-    data,
-    panes(s.layout).filter((p) => p.doc === m.id),
-  )
+  if (m.path !== path || d !== docs[m.id] || before !== d.hash || externalBlocked(m)) return
+  applyRefresh(d, data, viewsOf(m.id))
 }
 // Only adopt the exact version shown in Compare, after verifying it still exists.
 export async function adoptDisk(d: Doc, shown: FileData) {
@@ -506,34 +556,45 @@ export async function adoptDisk(d: Doc, shown: FileData) {
     data.hash !== shown.hash
   )
     return toast('版本已变化，请重新对比后再选择')
-  stamps.delete(d)
-  applyRefresh(
-    d,
-    data,
-    panes(s.layout).filter((p) => p.doc === d.id),
-  )
+  applyRefresh(d, data, viewsOf(d.id))
 }
 export async function relink(id: string) {
   const m = meta(id),
-    prior = m.path,
-    [path] = await choose(false, false, dir(m.path))
-  if (!path) return
-  if (known(path) && known(path) !== m) return toast('文件已关联其他条目')
-  const d = docs[id]
-  if (dirty(d)) {
-    toast('请先另存当前修改')
-    return
+    d = docs[id]
+  if (!m) return
+  const prior = m.path,
+    hash = d?.hash
+  try {
+    const [path] = await choose(false, false, dir(prior))
+    if (!path) return
+    const current = () => {
+      const other = known(path)
+      if (meta(id) === m && docs[id] === d && dirty(d)) toast('请先另存当前修改')
+      else if (docs[id] !== d || m.path !== prior || d?.hash !== hash || externalBlocked(m))
+        toast('文档已变化，请重新定位')
+      else if (other && other !== m) toast('文件已关联其他条目')
+      else return true
+      return false
+    }
+    if (!current()) return
+    const data = await host<FileData>('read', { path })
+    if (!current()) return
+    const samePath = key(path) === key(prior)
+    if (!samePath) {
+      delete m.userFile
+      removedLocally(m)
+      delete m.cloud
+      m.path = path
+      m.name = base(path)
+    }
+    if (d && samePath) reopen(d, data)
+    else if (d && d.hash === data.hash) applyRefresh(d, data, viewsOf(id))
+    else hydrate(id, data)
+    includeDocument(id)
+    change()
+  } catch (e) {
+    warn(e)
   }
-  const data = await host<FileData>('read', { path })
-  if (m.path !== prior || renames.has(id)) return toast('文件位置已变化，请重新定位')
-  delete m.userFile
-  removedLocally(m)
-  delete m.cloud
-  m.path = path
-  m.name = base(path)
-  hydrate(id, data)
-  includeDocument(id)
-  change()
 }
 const timers = new WeakMap<Doc, number>()
 function cancelAutosave(d: Doc) {
@@ -541,7 +602,7 @@ function cancelAutosave(d: Doc) {
   timers.delete(d)
 }
 function scheduleAutosave(d: Doc, now: number) {
-  if (d.error || !meta(d.id).path) return
+  if (d.error || d.copyError || !meta(d.id).path) return
   const wait = Math.min(2000, Math.max(0, 30000 - (now - d.changed)))
   timers.set(
     d,
@@ -553,8 +614,9 @@ function scheduleAutosave(d: Doc, now: number) {
 }
 const ongoing = new Map<string, Promise<boolean>>()
 const renames = new Map<string, Promise<void>>()
+const changingPath = new Map<string, 'inserting' | 'writing'>()
 export async function waitForPath(id: string) {
-  while (renames.has(id)) await renames.get(id)
+  while (renames.has(id) || changingPath.get(id) === 'writing') await (renames.get(id) ?? ongoing.get(id))
 }
 export type Insertion = {
   from: number
@@ -569,6 +631,7 @@ const insertions = new WeakMap<Doc, Set<Insertion>>()
 // Pending paste, drop or image download belongs to its document. Pairing anchors are tracked
 // for offset updates too, but should never block a close or navigation.
 const pendingInsertions = new Map<Insertion, Doc>()
+const drained = new WeakMap<Doc, () => void>()
 export function inserting(d: Doc) {
   for (const owner of pendingInsertions.values()) if (owner === d) return true
   return false
@@ -585,7 +648,10 @@ export function trackInsertion(d: Doc, target: Insertion, pending = true) {
   if (pending) pendingInsertions.set(target, d)
   return () => {
     set.delete(target)
-    if (pending) pendingInsertions.delete(target)
+    if (pending && pendingInsertions.delete(target) && drained.has(d) && !inserting(d)) {
+      drained.get(d)!()
+      drained.delete(d)
+    }
   }
 }
 function changedRange(before: string, after: string) {
@@ -601,30 +667,25 @@ function changedRange(before: string, after: string) {
     end--
   return [start, end]
 }
-function shiftAnchors<T>(
-  zoom: Record<number, T>,
-  before: string,
-  after: string,
-  from: number,
-  to?: number,
-  move?: Move,
-) {
+function changedSpans(before: string, after: string) {
+  return versionDiff(before, after).changes.map(([a, b]) => ({ from: a.from, to: a.to, end: b.to }))
+}
+function shiftAnchors<T>(zoom: Record<number, T>, spans: Span[], move?: Move) {
   if (move)
     return Object.fromEntries(
       Object.entries(zoom).map(([key, value]) => [movedOffset(Number(key), move), value]),
     )
   // Follow untouched block starts across edits, including undo and paste above a fence.
-  const delta = after.length - before.length
-  const [start, end] = to === undefined ? changedRange(before, after) : [from, to]
   const next: Record<number, T> = {}
   for (const [anchor, scale] of Object.entries(zoom)) {
     const at = Number(anchor)
-    if (at < start) next[at] = scale
-    else if (at >= end) next[at + delta] = scale
+    const delta = displacement(spans, at)
+    if (delta !== undefined) next[at + delta] = scale
   }
   return Object.keys(next).length ? next : undefined
 }
 type Change = {
+  spans?: Span[]
   projected?: boolean
   disk?: ReturnType<typeof normalize>
   paragraphBreak?: number
@@ -657,6 +718,7 @@ export function edit(d: Doc, text: string, op: Change) {
       !d.undo.length
     ) {
       d.undo.push({
+        spans: reverseSpans(op.spans),
         paragraphBreak: d.paragraphBreak,
         text: d.text,
         caret: undoCaret,
@@ -667,48 +729,50 @@ export function edit(d: Doc, text: string, op: Change) {
         move: move && reverseMove(move),
         endings: d.endings,
       })
-      if (d.undo.length > Math.min(120, Math.max(4, Math.floor(32000000 / d.text.length)))) d.undo.shift()
+      if (d.undo.length > Math.min(120, Math.max(4, Math.floor(textBudget / d.text.length)))) d.undo.shift()
     }
     d.redo = []
   }
   const waiting = insertions.get(d)
-  if (waiting?.size || d.endings) {
+  let ranges = op.spans
+  function spans() {
+    if (ranges) return ranges
     const [a, b] = to === undefined ? changedRange(d.text, text) : [caret, to]
-    const delta = text.length - d.text.length
-    for (const target of waiting ?? []) {
+    return (ranges = [{ from: a, to: b, end: b + text.length - d.text.length }])
+  }
+  if (waiting?.size) {
+    const changes = spans()
+    const first = changes[0]
+    for (const target of waiting) {
       if (target === op.insertion) continue
       // Queued pastes at the same selection follow each other. A generated
       // delimiter replaced by that paste loses its identity instead.
-      if (op.insertion && target.from === a && target.to === b && pendingInsertions.has(target))
-        target.from = target.to = b + delta
-      else if (target.to <= a) continue
-      else if (target.from >= b) {
+      if (
+        op.insertion &&
+        target.from === first.from &&
+        target.to === first.to &&
+        pendingInsertions.has(target)
+      ) {
+        target.from = target.to = first.end
+        continue
+      }
+      const delta = displacement(changes, target.from, target.to)
+      if (delta !== undefined) {
         target.from += delta
         target.to += delta
       } else target.invalid = true
     }
-    if (history && d.endings && !op.disk) {
-      const count = (s: string) => s.split('\n').length - 1
-      const removed = count(d.text.slice(a, b)),
-        added = count(text.slice(a, b + delta))
-      if (removed !== added) {
-        const first = count(d.text.slice(0, a))
-        const kept = d.endings.slice(0, first + Math.min(removed, added))
-        while (kept.length < first + added) kept.push(d.eol)
-        d.endings = kept.concat(d.endings.slice(first + removed))
-      }
-    }
   }
   if (!history) d.endings = op.endings
+  else if (d.endings && !op.disk) d.endings = remapEndings(d.endings, d.eol, d.text, text, spans())
   const record = meta(d.id)
-  if (record?.codeZoom) record.codeZoom = shiftAnchors(record.codeZoom, d.text, text, caret, to, move)
-  if (record?.codeSize) record.codeSize = shiftAnchors(record.codeSize, d.text, text, caret, to, move)
-  if (record?.formulaZoom)
-    record.formulaZoom = shiftAnchors(record.formulaZoom, d.text, text, caret, to, move)
+  if (record?.codeZoom) record.codeZoom = shiftAnchors(record.codeZoom, spans(), move)
+  if (record?.codeSize) record.codeSize = shiftAnchors(record.codeSize, spans(), move)
+  if (record?.formulaZoom) record.formulaZoom = shiftAnchors(record.formulaZoom, spans(), move)
   for (const pane of panes(s.layout)) {
     if (pane.doc !== d.id || !pane.fold.length) continue
     const offsets = Object.fromEntries(pane.fold.map((pos) => [pos, 1]))
-    pane.fold = Object.keys(shiftAnchors(offsets, d.text, text, caret, to, move) ?? {}).map(Number)
+    pane.fold = Object.keys(shiftAnchors(offsets, spans(), move) ?? {}).map(Number)
   }
   d.last = typing ? { ...typing, time: now } : undefined
   d.text = text
@@ -748,6 +812,7 @@ export function history(
   const v = (redo ? d.redo : d.undo).pop()
   if (!v) return
   ;(redo ? d.undo : d.redo).push({
+    spans: reverseSpans(v.spans),
     paragraphBreak: d.paragraphBreak,
     text: d.text,
     caret,
@@ -759,6 +824,7 @@ export function history(
     endings: d.endings,
   })
   edit(d, v.text, {
+    spans: v.spans,
     from: 0,
     history: false,
     exit: v.exit,
@@ -781,18 +847,18 @@ async function commit(id: string, as: boolean) {
     hash = d.hash
   if (path && !as && !hash) throw Error('缺少原文件的版本记录，请对比后另存')
   if (!path || as) {
+    // Include already queued pastes in the snapshot. Later imports resolve
+    // their relative links after the destination is known (or cancelled).
+    changingPath.set(id, 'inserting')
+    while (inserting(d)) await new Promise<void>((resolve) => drained.set(d, resolve))
+    changingPath.set(id, 'writing')
     const dest = await host('destination', { path: dir(path) || s.dir, name: as ? '副本-' + m.name : m.name })
     if (!dest) return false
     path = dest.path
     hash = dest.hash
-    if (known(path) && known(path) !== m) {
-      toast('目标已是其他文档，请换一个文件名')
-      return false
-    }
-    if (as && key(path) === key(m.path)) {
-      toast('请另选保存位置')
-      return false
-    }
+    const other = known(path)
+    if (other && other !== m) throw Error('目标已是其他文档，请换一个文件名')
+    if (as && key(path) === key(m.path)) throw Error('请为副本另选保存位置')
   }
   const firstSave = !m.path || as
   const snap = d.text
@@ -818,6 +884,10 @@ async function commit(id: string, as: boolean) {
   })
   if (as && m.path) {
     const old = record()
+    // Sizes on the current buffer follow edits even during the write.
+    // Project them back to the unchanged original's own offsets.
+    const sizes =
+      d.clean !== null && (m.codeZoom || m.codeSize || m.formulaZoom) ? changedSpans(d.text, d.clean) : []
     Object.assign(old, {
       path: m.path,
       name: m.name,
@@ -827,6 +897,9 @@ async function commit(id: string, as: boolean) {
       removedFromLibrary: m.removedFromLibrary,
       userFile: m.userFile,
       cloud: m.cloud,
+      codeZoom: m.codeZoom && shiftAnchors(m.codeZoom, sizes),
+      codeSize: m.codeSize && shiftAnchors(m.codeSize, sizes),
+      formulaZoom: m.formulaZoom && shiftAnchors(m.formulaZoom, sizes),
     })
     delete m.cloud
     delete m.userFile
@@ -843,6 +916,10 @@ async function commit(id: string, as: boolean) {
   stamps.delete(d)
   d.clean = snap
   d.error = ''
+  changingPath.delete(id)
+  delete d.copyError
+  delete d.readError
+  unavailableSince.delete(d)
   d.missing = false
   if (firstSave) enroll([path])
   if (!dirty(d)) {
@@ -869,7 +946,7 @@ export async function renameFile(id: string, name: string) {
   if (!name || name === stem(path)) return
   // A save may still be writing the old path even after an undo to clean.
   while (ongoing.has(id) || dirty(docs[id]) || renames.has(id)) {
-    if (!(await save(id, true))) return
+    if (!(await save(id, 'flush'))) return
     if (meta(id) !== m || m.path !== path) return toast('文件位置已变化，请重新改名')
   }
   const destination = path.slice(0, -base(path).length) + name + path.slice(path.lastIndexOf('.'))
@@ -890,7 +967,10 @@ export async function renameFile(id: string, name: string) {
   renames.set(id, move)
   await move
 }
-export async function save(id: string, manual = false, as = false): Promise<boolean> {
+export async function save(
+  id: string,
+  intent: 'auto' | 'flush' | 'save' | 'copy' = 'auto',
+): Promise<boolean> {
   // Several callers may wake on the same completion. Reacquire the
   // per-document writer before capturing a new hash and text snapshot.
   while (ongoing.has(id) || renames.has(id)) {
@@ -899,27 +979,37 @@ export async function save(id: string, manual = false, as = false): Promise<bool
   }
   const d = docs[id],
     m = meta(id)
+  const as = intent === 'copy',
+    manual = intent !== 'auto'
   if (d?.missing) return false
   if (!d || (!as && !dirty(d) && (!manual || m.path))) return true
+  // Changing views, renaming, sync, shutdown and updates must not silently
+  // write a failed copy back to the original. Ctrl+S remains explicit.
+  if (d.copyError && !as && intent !== 'save') return false
   if (!manual && (!m.path || d.error)) return false
   const resume = as && timers.has(d)
+  const before = d.text
   cancelAutosave(d)
   d.busy = true
   emit()
   const task = commit(id, as).catch((e) => {
-    if (as) d.copyError = e.message
-    else d.error = dirty(d) ? e.message : ''
+    if (as) {
+      cancelAutosave(d)
+      d.copyError = e.message || String(e)
+    } else d.error = dirty(d) ? e.message : ''
     if (!as || active().doc !== id) warn(e)
     return false
   })
   ongoing.set(id, task)
   const ok = await task
+  changingPath.delete(id)
   ongoing.delete(id)
   d.busy = false
-  if (ok || !as) delete d.copyError
+  if (!as) delete d.copyError
   // Cancelling the picker leaves the original document and its save policy
   // intact. A failed destination gets its own retry action.
-  if (!ok && resume && !d.copyError && dirty(d) && !timers.has(d)) scheduleAutosave(d, Date.now())
+  if (!ok && as && (resume || d.text !== before) && dirty(d) && !timers.has(d))
+    scheduleAutosave(d, Date.now())
   change()
   return ok
 }
@@ -929,15 +1019,16 @@ async function flush(p: Pane) {
   // Opening the next recovery candidate (or closing during the prompts)
   // isn't consent to write the previous draft before it can be reviewed.
   if (!d || !dirty(d) || ui.recovery.length) return true
-  if (!meta(d.id).path && !(await save(d.id, true))) return false
+  if (!meta(d.id).path && !d.copyError && !(await save(d.id, 'flush'))) return false
   while (docs[d.id] === d && dirty(d)) {
     if (await save(d.id)) continue
-    const choice = await ask('文档尚未保存', d.error || '请选择处理方式', undefined, [
-      '保留恢复草稿',
-      '另存为',
-      '取消',
-    ])
-    if (choice === '另存为') return save(d.id, true, true)
+    const choice = await ask(
+      '文档尚未保存',
+      d.copyError ? '另存未完成，原稿未改动。' : d.error || '请选择处理方式',
+      undefined,
+      ['保留恢复草稿', '另存为', '取消'],
+    )
+    if (choice === '另存为') return save(d.id, 'copy')
     if (choice !== '保留恢复草稿') return false
     await persist()
     return true
@@ -985,6 +1076,7 @@ export async function open(id: string, p = active(), jump?: Jump, restore?: View
     await load(id, !!batch)
     if (!current() || !docs[id]) return false
   }
+  if (batch?.length === 1 && p.doc === id && !docs[id]?.missing) return true
   if (p.doc && id !== p.doc && (docs[p.doc]?.busy || dirty(docs[p.doc]))) {
     if (!(await readyToLeave(p)) || !current()) return false
   }
@@ -1266,7 +1358,7 @@ export function mode(p: Pane, m: Mode) {
   p.mode = m
   change()
   if (leaving)
-    save(id, true)
+    save(id, 'flush')
       .then((ok) => {
         if (!ok && p.doc === id && !meta(id)?.path) {
           p.mode = 'edit'
@@ -1344,6 +1436,7 @@ export async function recover(id: string, yes: boolean) {
         hash: draft.hash || '',
         clean: d.missing ? null : d.text,
         missing: false,
+        copyError: draft.pendingCopy ? '已恢复上次的草稿。' : undefined,
         error: d.missing
           ? '暂时无法读取原文件，已保留恢复稿。请重试或另存。'
           : conflict
@@ -1381,7 +1474,7 @@ export function forget(ids: string[]) {
   ui.selected = []
   change()
 }
-export function cloudBlocked(m: Meta) {
+export function externalBlocked(m: Meta) {
   const d = docs[m.id]
   return (
     closing ||
@@ -1391,10 +1484,7 @@ export function cloudBlocked(m: Meta) {
     renames.has(m.id) ||
     reads.has(m.id) ||
     ui.deleting.includes(m.id) ||
-    d?.busy ||
-    dirty(d) ||
-    inserting(d) ||
-    panes(s.layout).some((p) => p.doc === m.id && actions[p.id]?.composing())
+    editing(d)
   )
 }
 let closing = false
@@ -1470,8 +1560,8 @@ export async function installUpdate() {
     await persist()
     for (const d of Object.values(docs)) {
       if (d.busy) await ongoing.get(d.id)
-      if (dirty(d) && (d.error || !(await save(d.id, true))))
-        throw Error(d.error || '有文档未保存，已取消本次更新')
+      if (dirty(d) && (d.error || !(await save(d.id, 'flush'))))
+        throw Error(d.error || d.copyError || '有文档未保存，已取消本次更新')
     }
     const revision = changes
     await persist()

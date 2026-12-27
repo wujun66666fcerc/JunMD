@@ -7,6 +7,27 @@ import { setTimeout as delay } from 'node:timers/promises'
 export const root = path.resolve('.build', 'qa')
 const isolate = process.platform === 'win32' && process.env.JUNMD_TEST_ISOLATE !== '0'
 fs.mkdirSync(root, { recursive: true })
+// Simulate another editor on an existing file. Windows can deny opening
+// it while a reader holds the handle. Never replay a partial write.
+export async function rewriteSample(file, text, modified) {
+  let fd
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fd = fs.openSync(file, 'r+')
+      break
+    } catch (error) {
+      if (error.code !== 'EBUSY' || attempt === 5) throw error
+      await delay(10 * 2 ** attempt)
+    }
+  }
+  try {
+    fs.ftruncateSync(fd)
+    fs.writeFileSync(fd, text)
+    if (modified !== undefined) fs.futimesSync(fd, new Date(modified), new Date(modified))
+  } finally {
+    fs.closeSync(fd)
+  }
+}
 export async function traceGrip(page) {
   // Distinguish geometry failures from an interrupted OS pointer capture.
   await page.evaluate(() => {

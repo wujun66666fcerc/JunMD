@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
+import { rewriteSample } from './driver.mjs'
 
 export async function cloudLibrary({
   dir,
@@ -162,7 +163,7 @@ export async function cloudLibrary({
   const original = synced('lib', three).path
   assert.equal(original, path.join(dir, 'lib', 'UserData', '学习', '进阶', '丙.md'))
   assert(!fs.existsSync(filesById.three.path))
-  fs.writeFileSync(original, '丙的修改')
+  await rewriteSample(original, '丙的修改')
   await open(q)
   await sync(q)
   await sync(p)
@@ -272,7 +273,7 @@ export async function cloudLibrary({
   )
   await sync(q)
   const pathB = synced('lib-b', three).path
-  fs.writeFileSync(pathB, '尚未同步的改稿')
+  await rewriteSample(pathB, '尚未同步的改稿')
   const erase = async (page, name) => {
     await listing(page)
     await entry(page, name).getByRole('button', { name: '删除云端副本' }).click()

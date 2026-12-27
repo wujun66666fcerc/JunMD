@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { launch, root } from './driver.mjs'
+import { launch, rewriteSample, root } from './driver.mjs'
 
 const dir = fs.mkdtempSync(path.join(root, 'disk-safety-'))
 const profile = path.basename(dir) + '/data'
@@ -72,6 +72,22 @@ try {
       await done
     }
   }
+  // A second editor can race the reader. Only retry opening an existing
+  // sample, never retry after starting to write or mask a persistent lock.
+  const sample = path.join(dir, '外部改写.md')
+  const at = Date.now() - 1234
+  fs.writeFileSync(sample, '较长的原件')
+  await locked(async (release) => {
+    await Promise.all([delay(60).then(release), rewriteSample(sample, '新的', at)])
+  }, sample)
+  assert.equal(fs.readFileSync(sample, 'utf8'), '新的')
+  assert.equal(Math.round(fs.statSync(sample).mtimeMs), at)
+  await locked(async () => {
+    await assert.rejects(rewriteSample(sample, '覆盖'), { code: 'EBUSY' })
+  }, sample)
+  assert.equal(fs.readFileSync(sample, 'utf8'), '新的')
+  await assert.rejects(rewriteSample(path.join(dir, '不应创建.md'), '新的'), { code: 'ENOENT' })
+  console.log('PASS simulated writer tolerates brief sharing violations only, including timestamped writes')
   const prior = await rpc('read', { path: file })
   await locked(async (release) => {
     const saving = rpc('save', { ...prior, path: file, text: base }).catch((e) => e.message)

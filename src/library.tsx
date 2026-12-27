@@ -314,8 +314,10 @@ function documentItems(id: string, pane?: Pane) {
   // A library row may never have been opened or may have a stale clean
   // cache. Refresh that target only, without changing the current view.
   async function withDocument(action: () => unknown) {
-    if (!panes(s.layout).some((p) => p.doc === id)) await load(id, true)
+    const visible = panes(s.layout).some((p) => p.doc === id)
+    if (!visible) await load(id, true)
     const target = docs[id]
+    if (!visible && target?.readError) return toast(target.readError)
     if (!target || target.missing) return toast(target?.error || '文件无法读取，请重新定位')
     return action()
   }
@@ -346,14 +348,14 @@ function documentItems(id: string, pane?: Pane) {
     if (!m.path || dirty(d))
       items.push([
         m.path ? '保存' : '保存…',
-        () => save(id, true),
+        () => save(id, 'save'),
         hint('save', s.shortcuts),
         () => !!d?.busy || (!!m.path && !dirty(d)),
       ])
     if (m.path)
       items.push([
         '另存为…',
-        () => withDocument(() => save(id, true, true)),
+        () => withDocument(() => save(id, 'copy')),
         hint('saveAs', s.shortcuts),
         () => !!docs[id]?.busy,
       ])

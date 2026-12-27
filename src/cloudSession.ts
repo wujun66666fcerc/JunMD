@@ -15,7 +15,7 @@ import {
   actions,
   active,
   change,
-  cloudBlocked,
+  externalBlocked,
   dirty,
   docs,
   emit,
@@ -139,7 +139,7 @@ export async function reconcileNotes(raw: Record<string, string>, files: Meta[],
     const prior = link.study ?? []
     const rows = Object.values(pages).map((p) => p[link.id] || [])
     if (!m.notes.length && !m.tags.length && !prior.length && !rows.some((r) => r.length)) continue
-    if ((!exiting && editing()) || cloudBlocked(m)) {
+    if ((!exiting && editing()) || externalBlocked(m)) {
       cloud.pending = true
       continue
     }
@@ -161,7 +161,7 @@ export async function reconcileNotes(raw: Record<string, string>, files: Meta[],
   for (const { m, link, base, before } of plans) {
     if (
       (!exiting && editing()) ||
-      cloudBlocked(m) ||
+      externalBlocked(m) ||
       link !== m.cloud ||
       before !== JSON.stringify([m.tags, m.notes])
     ) {
@@ -186,7 +186,7 @@ export async function continueReading(point: Point, safe: () => boolean = () => 
     isSynced(m) &&
     !m.removedFromLibrary &&
     m.cloud!.base?.hash === point.hash &&
-    !cloudBlocked(m) &&
+    !externalBlocked(m) &&
     !editing() &&
     !ui.recovery.length &&
     !ui.updating &&

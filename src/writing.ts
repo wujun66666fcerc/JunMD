@@ -1,7 +1,10 @@
+import type { Span } from './textEdits'
+
 // Only the active row can retract its automatic Markdown separators.
 // Keep their origin in edit history, never infer it from authored whitespace.
 export type ListExit = { start: number; end: number; lead: number; gap: number }
 export type Edit = {
+  spans?: Span[]
   from: number
   to: number
   text: string

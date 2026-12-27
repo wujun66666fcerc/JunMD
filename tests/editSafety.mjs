@@ -124,6 +124,17 @@ try {
     await key('Control+f')
     await page.locator('.find input').first().fill('second')
     await delay(180)
+    if (mode === 'compare') {
+      check(
+        'compare search highlights both views',
+        await page.evaluate(() => {
+          const [source] = CSS.highlights.get('source-match') ?? []
+          const [hit] = CSS.highlights.get('find-current') ?? []
+          return [source?.toString(), hit?.startContainer.data.slice(hit.startOffset, hit.endOffset)]
+        }),
+        ['second', 'second'],
+      )
+    }
     await key('Escape')
     check(
       mode + ' find Escape',
@@ -142,20 +153,24 @@ try {
       await reset()
     }
   }
-  await select(1)
-  await page.evaluate(() => {
-    const send = chrome.webview.postMessage.bind(chrome.webview)
-    chrome.webview.postMessage = (m) => {
-      if (m.op !== 'image') return send(m)
-      window.releaseImage = () => send(m)
-      chrome.webview.postMessage = send
-    }
-  })
-  await paste(
-    '',
-    '<img alt="测试" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">',
-  )
-  await page.waitForFunction(() => !!window.releaseImage)
+  async function delayedImage(at) {
+    await select(at)
+    await page.evaluate(() => {
+      delete window.releaseImage
+      const send = chrome.webview.postMessage.bind(chrome.webview)
+      chrome.webview.postMessage = (m) => {
+        if (m.op !== 'image') return send(m)
+        window.releaseImage = () => send(m)
+        chrome.webview.postMessage = send
+      }
+    })
+    await paste(
+      '',
+      '<img alt="测试" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">',
+    )
+    await page.waitForFunction(() => !!window.releaseImage)
+  }
+  await delayedImage(1)
   await select(6, 12)
   await key('Control+f')
   const query = page.locator('.find input').first()
@@ -171,6 +186,23 @@ try {
   check('preserved later selection', value.slice(...(await selection())), 'second')
   check('preserved find focus', await query.evaluate((el) => el === document.activeElement), true)
   await key('Escape')
+  await reset()
+  await delayedImage(2)
+  await key('Control+h')
+  await button('正则表达式')
+  await query.fill('[甲丁]')
+  await page.locator('.find input').last().fill('文字')
+  await page.locator('.find small').getByText('1/2').waitFor()
+  await button('全部替换')
+  await page.evaluate(() => window.releaseImage())
+  await delay(450)
+  check(
+    'pending image between replacements',
+    (await writer.inputValue()).replace(/!\[测试\]\(<img\/jun-\w+\.png>\)/, 'IMG'),
+    original.replace('甲乙丙丁', '文字乙\n\nIMG\n\n丙文字'),
+  )
+  await key('Escape')
+  await writer.focus()
   await reset()
   await select(1)
   await paste('一')

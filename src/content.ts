@@ -113,6 +113,7 @@ export function link(path: string, id: string) {
   )
 }
 export async function fileLink(path: string, id: string) {
+  await waitForPath(id)
   if (isSynced(meta(id)) && image(path) && !web(path)) {
     const local = await importImage(path, id)
     return '![' + base(path).replace(/[\[\]]/g, '') + '](<' + local + '>)'

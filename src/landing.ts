@@ -94,7 +94,10 @@ export function readingLine(
   if (!rect.height || Math.abs(rect.top + rect.height / 2 - line) > 36) return
   // A nested table has cells in reading mode and a single pipe-text run
   // in edit mode. Its table index and source offset survive both layouts.
-  if (container.matches('.nestedTable,td[data-origin],th[data-origin]')) {
+  if (
+    container.matches('.nestedTable') ||
+    (container.matches('td[data-origin],th[data-origin]') && container.closest('blockquote,li'))
+  ) {
     const table = container.closest('table,.nestedTable')
     const at = table === container ? runOffset(node, offset) : readingOffset(node, offset, section)
     if (at !== undefined)
@@ -165,14 +168,10 @@ export function lineScroll(view: HTMLElement, section: HTMLElement, line: NonNul
   }
 }
 
-// Resolve the hit inside its own paragraph. Only count inline text up to
-// the hit, excluding widgets, formulas and descendants of nested lists.
-export function readingOffset(node: Node, offset: number, section: HTMLElement, origin?: number[]) {
-  if (!(node instanceof Text)) return
-  const owner = node.parentElement?.closest<HTMLElement>('li,p,h1,h2,h3,h4,h5,h6,td,th,pre')
-  const runs = origin ?? owner?.dataset.origin?.split(',').map(Number)
-  if (!owner || !runs) return
-  const walker = document.createTreeWalker(owner, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+// Only count the owner's inline text, excluding widgets, formulas and
+// descendants of nested lists. Search and hit testing use the same order.
+export function readingText(owner: Element) {
+  return document.createTreeWalker(owner, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode(n) {
       if (n instanceof Text) return NodeFilter.FILTER_ACCEPT
       return (n as Element).matches('ul,ol,[data-ui],.inlineFormula,.photo')
@@ -180,6 +179,13 @@ export function readingOffset(node: Node, offset: number, section: HTMLElement, 
         : NodeFilter.FILTER_SKIP
     },
   })
+}
+export function readingOffset(node: Node, offset: number, section: HTMLElement, origin?: number[]) {
+  if (!(node instanceof Text)) return
+  const owner = node.parentElement?.closest<HTMLElement>('li,p,h1,h2,h3,h4,h5,h6,td,th,pre')
+  const runs = origin ?? owner?.dataset.origin?.split(',').map(Number)
+  if (!owner || !runs) return
+  const walker = readingText(owner)
   let count = offset
   while (walker.nextNode() && walker.currentNode !== node) count += (walker.currentNode as Text).length
   if (walker.currentNode !== node) return

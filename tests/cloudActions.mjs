@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
+import { rewriteSample } from './driver.mjs'
 
 export async function cloudActions({
   dir,
@@ -250,10 +251,8 @@ export async function cloudActions({
     ['race-b', '同时乙'],
     ['join-older', '未上传的丙'],
   ]) {
-    const time = new Date(profile === 'join-older' ? tie - 500 : tie)
     const path = read(profile).records.mine.path
-    fs.writeFileSync(path, text)
-    fs.utimesSync(path, time, time)
+    await rewriteSample(path, text, profile === 'join-older' ? tie - 500 : tie)
   }
   pair()
   await Promise.all([sync(pp), sync(qq)])
@@ -277,8 +276,7 @@ export async function cloudActions({
   await sync(older.page)
   assert.equal(members('join-older')[0].cloud.base.modified, tie)
   const olderPath = read('join-newer').records.mine.path
-  fs.writeFileSync(olderPath, '早于赢家的改稿')
-  fs.utimesSync(olderPath, new Date(tie - 100), new Date(tie - 100))
+  await rewriteSample(olderPath, '早于赢家的改稿', tie - 100)
   await sync(newer.page)
   assert.equal(original('join-newer'), winner)
   console.log('PASS three-way tie preserves unsent original and rename never backdates the winner')

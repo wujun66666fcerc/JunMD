@@ -1,3 +1,4 @@
+import { useDocumentFind } from './documentFind'
 import { rememberReading } from './cloudSession'
 import { LanguagePicker } from './languagePicker'
 import { InternalLink, findHeading } from './internalLinks'
@@ -13,23 +14,11 @@ import {
 import { formatCode, formatRange } from './codeBlock'
 import { resizeDrag, trimResizeEnd } from './resizeDrag'
 import { zoomKey, zoomDrag, restoreZoom } from './codeZoom'
-import {
-  ChevronDown,
-  ChevronUp,
-  ClipboardPaste,
-  Code,
-  Link2,
-  Sigma,
-  ListTree,
-  MoreHorizontal,
-  Replace,
-  TriangleAlert,
-  X,
-} from 'lucide-react'
+import { ClipboardPaste, Code, Link2, Sigma, ListTree, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
-import { Arrow, Btn, drag, Sidebar, Welcome, usePopupPosition } from './common'
+import { Arrow, Btn, drag, Sidebar, Welcome } from './common'
 import {
   copyImage,
   follow,
@@ -57,6 +46,7 @@ import {
   change,
   cancelOpen,
   close,
+  dirty,
   docs,
   edit,
   emit,
@@ -80,9 +70,8 @@ import {
   warn,
 } from './store'
 
-import { useMatches } from './useMatches'
 import { AutoPairs, pairKey } from './pairInput'
-import { align, Rail, showLine, showSourceMatch } from './scroll'
+import { align, Rail, showLine } from './scroll'
 import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
 import { dragMedia, mediaItem } from './mediaDrag'
@@ -490,34 +479,6 @@ export function PaneView({ p }: { p: Pane }) {
     </div>
   )
 }
-function FindPanel({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
-  const panel = useRef<HTMLDivElement>(null)
-  usePopupPosition(panel, (el) => {
-    const area = el.parentElement!.getBoundingClientRect()
-    const header = el.parentElement!.querySelector('.paneTitle')
-    return {
-      x: area.right - 12 - el.offsetWidth,
-      y: (header?.getBoundingClientRect().bottom ?? area.top) + 8,
-    }
-  })
-  return (
-    <div
-      className="find pop"
-      role="search"
-      ref={panel}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-          e.preventDefault()
-          e.stopPropagation()
-          onClose()
-        }
-      }}
-    >
-      {children}
-    </div>
-  )
-}
-
 function WordCount({ blocks }: { blocks: Block[] }) {
   const count = useMemo(() => blocks.reduce((sum, b) => sum + b.words, 0).toLocaleString('zh-CN'), [blocks])
   return (
@@ -574,12 +535,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       showPicker(null)
   }, [picker, d.text, p.mode, s.active, live, revision, s.prefs.theme])
   const [ratio, setRatio] = useState(0.48)
-  const [find, setFind] = useState(false),
-    [replace, setReplace] = useState(false),
-    [q, setQ] = useState(''),
-    [sub, setSub] = useState(''),
-    [hitOffset, setHitOffset] = useState(0)
-  const queryInput = useRef<HTMLInputElement>(null)
+  const [find, setFind] = useState(false)
   const [flash, setFlash] = useState(''),
     [photo, setPhoto] = useState<HTMLElement | null>(null)
   const restoring = useRef(false),
@@ -686,13 +642,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   })
   const pasteQueue = useRef(Promise.resolve())
   const cutting = useRef(false)
-  const [exact, setExact] = useState(false),
-    [regex, setRegex] = useState(false)
-  const { hits, lengths, message } = useMatches(find && q ? d.text : '', find ? q : '', exact, regex)
-  const hit = useMemo(() => {
-    const i = hits.findIndex((offset) => offset >= hitOffset)
-    return i < 0 ? 0 : i
-  }, [hits, hitOffset])
+  const searching = find && s.active === p.id
   function closeFind() {
     setFind(false)
     setFlash('')
@@ -1022,6 +972,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const projected =
       op === original && (composed || !!(typing && from === to && !insertion && project(from, text)))
     edit(d, next, {
+      spans: op === original ? op.spans : undefined,
       from,
       to,
       projected,
@@ -1242,8 +1193,9 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       return Number((element.children[offset] as HTMLElement)?.dataset.from ?? d.text.length)
     const el = element?.closest<HTMLElement>('td[data-start],th[data-start],section')
     if (!el) return 0
-    if (!live && el.tagName === 'SECTION') {
-      const at = readingOffset(node, offset, el, blocks[Number(el.dataset.block)]?.origin)
+    if (!live && (el.tagName === 'SECTION' || el.dataset.origin)) {
+      const section = el.closest<HTMLElement>('section')!
+      const at = readingOffset(node, offset, section, blocks[Number(section.dataset.block)]?.origin)
       if (at !== undefined) return at
     }
     const from = Number(el.dataset.start ?? el.dataset.from)
@@ -1420,7 +1372,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         const owner = live ? paper.current : input.current
         caret.current = {
           at: map(at),
-          end: map(end),
+          end: map(end, end !== at),
           backward: backwardSelection(),
           outside: !!selectedBlockEdge(live && paper.current ? selected(paper.current) : undefined),
           background: active() !== p || document.activeElement !== owner,
@@ -1432,9 +1384,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       finish,
       insert,
       find: (replace = false) => {
+        const [start, end] =
+          selection() || (input.current && document.activeElement === input.current) ? range() : [0, 0]
+        search.activate(replace, d.text.slice(start, end), start)
         setFind(true)
-        setReplace(replace)
-        queryInput.current?.select()
       },
     }
     return () => {
@@ -1474,21 +1427,18 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   const noteKey = JSON.stringify(
     notes.visible.map((n) => [n.id, n.color, n.kind, n.at, n.quote, n.pictures, n.imagesOnly]),
   )
-  // Remembering the search field after dismissal must not keep searching
-  // the whole document on every subsequent keystroke. Clear old marks once.
   const hadAnnotations = useRef(false)
-  const highlight = find ? (regex ? '' : q) : flash
   useLayoutEffect(() => {
     if (!paper.current || raw) return
     const root = paper.current
     if (blocks.some((block) => block.hasDiagram)) diagrams(root, s.prefs.theme === 'dark')
-    const needed = !!notes.visible.length || !!highlight
+    const needed = !!notes.visible.length
     if (needed || hadAnnotations.current) {
-      annotate(root, notes.visible, highlight, find && exact)
+      annotate(root, notes.visible)
       notes.showLocation()
     }
     hadAnnotations.current = needed
-  }, [blocks, noteKey, p.mode, highlight, s.prefs.theme, revision, exact, find])
+  }, [blocks, noteKey, p.mode, s.prefs.theme, revision])
   useLayoutEffect(() => {
     if (refreshed.current) {
       refreshed.current = false
@@ -2774,37 +2724,31 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       </div>
     )
   }
-  const currentMatch = hits[hit]
-  const matchEnd = currentMatch + (lengths?.[hit] ?? q.length)
-  const searching = find && s.active === p.id
-  useLayoutEffect(() => {
-    if (!searching || !raw || !input.current || currentMatch === undefined) return
-    return showSourceMatch(input.current, currentMatch, matchEnd)
-  }, [searching, raw, currentMatch, matchEnd, d.text])
-  useEffect(() => {
-    if (!searching || raw || currentMatch === undefined) return
-    let current: HTMLElement | undefined
-    const t = setTimeout(() => {
-      jump({ offset: currentMatch })
-      // A Markdown destination may have no visible range. Never count visible
-      // fragments to infer the source hit, even within one paragraph.
-      const node = section(currentMatch)
-      current = Array.from(node?.querySelectorAll<HTMLElement>('mark.match') ?? []).find(
-        (mark) => mark.firstChild instanceof Text && offsetFor(mark.firstChild, 0) === currentMatch,
-      )
-      current?.classList.add('current')
-      current?.scrollIntoView({ block: 'center' })
-    }, 100)
-    return () => {
-      clearTimeout(t)
-      current?.classList.remove('current')
-    }
-  }, [searching, raw, currentMatch, highlight, exact, blocks])
-  function advance(i: number) {
-    if (!hits.length) return
-    const index = (i + hits.length) % hits.length
-    setHitOffset(hits[index])
-  }
+  const search = useDocumentFind({
+    searching,
+    flash: !find && s.active === p.id ? flash : '',
+    text: d.text,
+    // Rebuild the projection whenever the DOM or note ranges have changed.
+    layout: useMemo(() => ({ blocks, raw, live }), [blocks, noteKey, p.mode, live, s.prefs.theme, revision]),
+    paper,
+    scroll,
+    input,
+    closeFind,
+    jump: (offset) => jump({ offset }),
+    apply(op, currentMatch, matchEnd) {
+      // A source replacement must never run typing rules (list cleanup,
+      // automatic spacing) or move focus out of the replacement field.
+      const next = d.text.slice(0, op.from) + op.text + d.text.slice(op.to)
+      if (next === d.text) return
+      if (!isEdit) mode(p, 'edit')
+      if (p.mode === 'read') return
+      setPhoto(null)
+      notes.dismiss()
+      const at = op.spans[0].end
+      caret.current = { at, end: at, background: true }
+      edit(d, next, { from: op.from, to: op.to, spans: op.spans, undoCaret: currentMatch, undoEnd: matchEnd })
+    },
+  })
   function dropPoint(e: React.DragEvent) {
     const view = e.currentTarget,
       x = e.clientX,
@@ -2895,32 +2839,52 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const pictures = listPictures(d.text, blocks, pos, pos, str)
     write(pos, pos, pictures ?? (pos && d.text[pos - 1] !== '\n' ? '\n\n' : '') + str + '\n\n')
   }
-  const error = d.copyError ? '另存失败。' + d.copyError : d.error
+  const error = d.copyError
+    ? (dirty(d) && m.path ? '另存未完成，自动保存已暂停。' : '另存未完成。') + d.copyError
+    : d.error || (d.readError && '暂时无法读取原件，已保留上次打开的内容。')
   return (
     <>
       {error && (
         <div className="problem">
           <TriangleAlert />
-          <span title={error}>{error}</span>
+          <span title={d.readError && !d.copyError && !d.error ? d.readError : error}>{error}</span>
           {d.copyError ? (
             <>
-              <button disabled={d.busy} onClick={() => save(p.doc, true, true)}>
+              <button disabled={d.busy} onClick={() => save(p.doc, 'copy')}>
                 重新另存
               </button>
-              <button
-                onClick={() => {
-                  delete d.copyError
-                  emit()
-                }}
-              >
-                关闭提示
-              </button>
+              {dirty(d) && m.path ? (
+                <button disabled={d.busy} onClick={() => save(p.doc, 'save')}>
+                  保存原稿
+                </button>
+              ) : (
+                <button
+                  disabled={d.busy}
+                  onClick={() => {
+                    delete d.copyError
+                    emit()
+                  }}
+                >
+                  关闭提示
+                </button>
+              )}
             </>
           ) : d.missing ? (
             <button onClick={() => relink(p.doc)}>重新定位</button>
+          ) : d.readError && !d.error ? (
+            <>
+              {!dirty(d) && (
+                <button disabled={d.busy} onClick={() => relink(p.doc)}>
+                  重新定位
+                </button>
+              )}
+              <button disabled={d.busy} onClick={() => save(p.doc, 'copy')}>
+                另存
+              </button>
+            </>
           ) : (
             <>
-              <button onClick={() => save(p.doc, true)}>重试</button>
+              <button onClick={() => save(p.doc, 'save')}>重试</button>
               <button
                 onClick={() => {
                   ui.compare = p.doc
@@ -2929,121 +2893,12 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
               >
                 对比版本
               </button>
-              <button onClick={() => save(p.doc, true, true)}>另存</button>
+              <button onClick={() => save(p.doc, 'copy')}>另存</button>
             </>
           )}
         </div>
       )}
-      {searching && (
-        <FindPanel onClose={closeFind}>
-          <div>
-            <Btn
-              label={replace ? '收起替换' : '展开替换'}
-              aria-expanded={replace}
-              onClick={() => setReplace(!replace)}
-            >
-              <Replace />
-            </Btn>
-            <input
-              ref={queryInput}
-              autoFocus
-              aria-label="查找当前文档"
-              value={q}
-              placeholder="查找当前文档"
-              onChange={(e) => {
-                setQ(e.target.value)
-                setHitOffset(0)
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) advance(hit + (e.shiftKey ? -1 : 1))
-              }}
-            />
-            <Btn
-              label="区分大小写"
-              on={exact}
-              onClick={() => {
-                setExact(!exact)
-                setHitOffset(0)
-                queryInput.current?.focus()
-              }}
-            >
-              Aa
-            </Btn>
-            <Btn
-              label="正则表达式"
-              on={regex}
-              onClick={() => {
-                setRegex(!regex)
-                setHitOffset(0)
-                queryInput.current?.focus()
-              }}
-            >
-              .*
-            </Btn>
-            <small>
-              {hits.length ? hit + 1 : 0}/{hits.length}
-            </small>
-            <Btn label="上一个" disabled={!hits.length} onClick={() => advance(hit - 1)}>
-              <ChevronUp />
-            </Btn>
-            <Btn label="下一个" disabled={!hits.length} onClick={() => advance(hit + 1)}>
-              <ChevronDown />
-            </Btn>
-            <Btn label="关闭查找" onClick={closeFind}>
-              <X />
-            </Btn>
-          </div>
-          {replace && (
-            <div>
-              <input
-                aria-label="替换为"
-                placeholder="替换为"
-                value={sub}
-                onChange={(e) => setSub(e.target.value)}
-              />
-              <button
-                disabled={!hits.length}
-                onClick={() => {
-                  if (!isEdit) mode(p, 'edit')
-                  write(currentMatch, matchEnd, sub)
-                  setHitOffset(hits[hit] + sub.length)
-                }}
-              >
-                替换
-              </button>
-              <button
-                disabled={!hits.length}
-                onClick={() => {
-                  if (!isEdit) mode(p, 'edit')
-                  let start = 0
-                  const chunks: string[] = []
-                  for (const [index, i] of hits.entries()) {
-                    chunks.push(d.text.slice(start, i), sub)
-                    start = i + (lengths?.[index] ?? q.length)
-                  }
-                  chunks.push(d.text.slice(start))
-                  write(0, d.text.length, chunks.join(''))
-                  setHitOffset(0)
-                }}
-              >
-                全部替换
-              </button>
-            </div>
-          )}
-          {message && <output role="status">{message}</output>}
-          {!raw && currentMatch !== undefined && (
-            <output aria-label="当前匹配的源码">
-              <span>源码</span>
-              {d.text
-                .slice(Math.max(0, currentMatch - 24), currentMatch)
-                .split('\n')
-                .at(-1)}
-              <mark>{d.text.slice(currentMatch, matchEnd)}</mark>
-              {d.text.slice(matchEnd, matchEnd + 18).split('\n')[0]}
-            </output>
-          )}
-        </FindPanel>
-      )}
+      {search.panel}
       <div
         className={'sheets ' + p.mode}
         // Keep the viewport and measured note gutters when toggling in place.
@@ -3157,7 +3012,6 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
             >
               <div
                 className={'paper ' + p.mode + (live ? ' live' : '')}
-                data-searching={searching || undefined}
                 contentEditable={live || undefined}
                 role={live ? 'textbox' : undefined}
                 aria-multiline={live || undefined}

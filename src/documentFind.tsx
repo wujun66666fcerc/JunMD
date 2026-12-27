@@ -1,0 +1,280 @@
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, Replace, X } from 'lucide-react'
+import { Btn, usePopupPosition } from './common'
+import type { Block } from './markdown'
+import { showSourceMatch } from './scroll'
+import { useMatches } from './useMatches'
+import { combine, textBudget } from './textEdits'
+import { escapePattern } from './search'
+import { clearSearchGap, projectMatches, revealMatch } from './searchHighlights'
+
+function FindPanel({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null)
+  usePopupPosition(panel, (el) => {
+    const area = el.parentElement!.getBoundingClientRect()
+    const header = el.parentElement!.querySelector('.paneTitle')
+    return {
+      x: area.right - 12 - el.offsetWidth,
+      y: (header?.getBoundingClientRect().bottom ?? area.top) + 8,
+    }
+  })
+  return (
+    <div
+      className="find pop"
+      role="search"
+      ref={panel}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          e.stopPropagation()
+          onClose()
+        }
+      }}
+    >
+      {children}
+    </div>
+  )
+}
+
+type Props = {
+  searching: boolean
+  flash: string
+  text: string
+  layout: { blocks: Block[]; raw: boolean; live: boolean }
+  paper: React.RefObject<HTMLDivElement | null>
+  scroll: React.RefObject<HTMLDivElement | null>
+  input: React.RefObject<HTMLTextAreaElement | null>
+  jump: (offset: number) => void
+  closeFind: () => void
+  apply: (op: NonNullable<ReturnType<typeof combine>>, from: number, to: number) => void
+}
+
+export function useDocumentFind({
+  searching,
+  flash,
+  text,
+  layout,
+  paper,
+  scroll,
+  input,
+  jump,
+  closeFind,
+  apply,
+}: Props) {
+  const { blocks, raw, live } = layout
+  const [activation, activateAgain] = useState(0)
+  const [replace, setReplace] = useState(false),
+    [q, setQ] = useState(''),
+    [sub, setSub] = useState(''),
+    [hitOffset, setHitOffset] = useState(0)
+  const queryInput = useRef<HTMLInputElement>(null)
+  const [exact, setExact] = useState(false),
+    [regex, setRegex] = useState(false)
+  const needle = searching ? q : flash
+  const { hits, lengths, message } = useMatches(
+    needle ? text : '',
+    needle,
+    searching && exact,
+    searching && regex,
+  )
+  const hit = useMemo(() => {
+    const i = hits.findIndex((offset) => offset >= hitOffset)
+    return i < 0 ? 0 : i
+  }, [hits, hitOffset])
+  function activate(expand: boolean, seed: string, start: number) {
+    if (seed && !seed.includes('\n')) {
+      setQ(regex ? escapePattern(seed) : seed)
+      setHitOffset(start)
+    }
+    setReplace(expand)
+    activateAgain((n) => n + 1)
+  }
+  const currentMatch = hits[hit]
+  const matchEnd = currentMatch + (lengths?.[hit] ?? q.length)
+  const removed = useMemo(
+    () => (lengths ? lengths.reduce((sum, n) => sum + n, 0) : hits.length * needle.length),
+    [hits.length, lengths, needle.length],
+  )
+  const tooLarge = replace && hits.length * sub.length - removed > textBudget
+  useLayoutEffect(() => {
+    if (searching) queryInput.current?.select()
+  }, [searching, activation])
+  useLayoutEffect(() => {
+    if (!searching || !scroll.current) return
+    const view = scroll.current
+    return () => clearSearchGap(view)
+  }, [searching, raw, live])
+  const sourceRange = useRef<Range | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (!searching || !input.current || currentMatch === undefined) return
+    const source = showSourceMatch(input.current, currentMatch, matchEnd)
+    sourceRange.current = source?.range
+    return () => {
+      sourceRange.current = undefined
+      source?.clear()
+    }
+  }, [searching, layout, currentMatch, matchEnd, text])
+  const projection = useRef<ReturnType<typeof projectMatches> | undefined>(undefined)
+  const visible = useRef<((hit: number) => StaticRange[]) | undefined>(undefined)
+  const showing = searching || !!needle
+  useLayoutEffect(() => {
+    projection.current =
+      showing && !raw && paper.current ? projectMatches(paper.current, blocks, text, live) : undefined
+  }, [showing, layout])
+  useLayoutEffect(() => {
+    if (!projection.current || !hits.length) return
+    const { all, current } = projection.current(hits, needle.length, lengths)
+    visible.current = current
+    const name = searching ? 'find-matches' : 'find-current'
+    CSS.highlights.set(name, all)
+    return () => {
+      visible.current = undefined
+      if (CSS.highlights.get(name) === all) CSS.highlights.delete(name)
+    }
+  }, [hits, searching, layout])
+  useLayoutEffect(() => {
+    if (!searching || currentMatch === undefined) return
+    const ranges = visible.current?.(hit) ?? []
+    const current = new Highlight()
+    current.priority = 1
+    for (const range of ranges) current.add(range)
+    CSS.highlights.set('find-current', current)
+    const view = scroll.current
+    const panel = queryInput.current?.closest('.find')
+    const reveal = () => {
+      if (!view) return
+      const range = raw ? sourceRange.current : ranges[0]
+      if (range && revealMatch(view, range, panel?.getBoundingClientRect())) return
+      if (!raw) jump(currentMatch)
+    }
+    const observer = new ResizeObserver(reveal)
+    if (view) observer.observe(view)
+    if (panel) observer.observe(panel)
+    return () => {
+      observer.disconnect()
+      if (CSS.highlights.get('find-current') === current) CSS.highlights.delete('find-current')
+    }
+  }, [hit, hits, searching, layout])
+  function advance(i: number) {
+    if (!hits.length) return
+    const index = (i + hits.length) % hits.length
+    setHitOffset(hits[index])
+  }
+  function replaceMatches(all: boolean) {
+    if (!hits.length || (all && tooLarge)) return
+    function* patches() {
+      const limit = all ? hits.length : hit + 1
+      for (let i = all ? 0 : hit; i < limit; i++) {
+        const from = hits[i]
+        yield { from, to: from + (lengths?.[i] ?? q.length), text: sub }
+      }
+    }
+    const op = combine(text, patches())
+    setHitOffset(all ? 0 : currentMatch + sub.length)
+    if (!op) return
+    apply(op, currentMatch, matchEnd)
+  }
+  const panel = searching && (
+    <FindPanel onClose={closeFind}>
+      <div className="findFields">
+        <Btn
+          label={replace ? '收起替换' : '展开替换'}
+          aria-expanded={replace}
+          onClick={() => setReplace(!replace)}
+        >
+          <Replace />
+        </Btn>
+        <input
+          ref={queryInput}
+          autoFocus
+          aria-label="查找当前文档"
+          value={q}
+          placeholder="查找当前文档"
+          onChange={(e) => {
+            setQ(e.target.value)
+            setHitOffset(0)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) advance(hit + (e.shiftKey ? -1 : 1))
+          }}
+        />
+        {replace && (
+          <div className="replaceRow">
+            <input
+              aria-label="替换为"
+              placeholder="替换为"
+              value={sub}
+              onChange={(e) => setSub(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) {
+                  e.preventDefault()
+                  replaceMatches(false)
+                }
+              }}
+            />
+            <button disabled={!hits.length} onClick={() => replaceMatches(false)}>
+              替换
+            </button>
+            <button disabled={!hits.length || tooLarge} onClick={() => replaceMatches(true)}>
+              全部替换
+            </button>
+          </div>
+        )}
+        <div>
+          <Btn
+            label="区分大小写"
+            on={exact}
+            onClick={() => {
+              setExact(!exact)
+              setHitOffset(0)
+              queryInput.current?.focus()
+            }}
+          >
+            Aa
+          </Btn>
+          <Btn
+            label="正则表达式"
+            on={regex}
+            onClick={() => {
+              setRegex(!regex)
+              setHitOffset(0)
+              queryInput.current?.focus()
+            }}
+          >
+            .*
+          </Btn>
+          <small>
+            {hits.length ? hit + 1 : 0}/{hits.length}
+          </small>
+          <Btn label="上一个" disabled={!hits.length} onClick={() => advance(hit - 1)}>
+            <ChevronUp />
+          </Btn>
+          <Btn label="下一个" disabled={!hits.length} onClick={() => advance(hit + 1)}>
+            <ChevronDown />
+          </Btn>
+          <Btn label="关闭查找" onClick={closeFind}>
+            <X />
+          </Btn>
+        </div>
+      </div>
+      {message && <output role="status">{message}</output>}
+      {tooLarge && <output role="status">全部替换会新增过多文字，请缩小查找范围或逐个替换</output>}
+      {!raw && currentMatch !== undefined && (
+        <output aria-label="当前匹配的源码">
+          <span>源码</span>
+          {text
+            .slice(Math.max(0, currentMatch - 24), currentMatch)
+            .split('\n')
+            .at(-1)}
+          <mark>
+            {matchEnd - currentMatch > 100
+              ? text.slice(currentMatch, currentMatch + 60) + '…' + text.slice(matchEnd - 36, matchEnd)
+              : text.slice(currentMatch, matchEnd)}
+          </mark>
+          {text.slice(matchEnd, matchEnd + 18).split('\n')[0]}
+        </output>
+      )}
+    </FindPanel>
+  )
+  return { panel, activate }
+}

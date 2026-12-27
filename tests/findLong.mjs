@@ -6,15 +6,26 @@ import assert from 'node:assert/strict'
 const dir = fs.mkdtempSync(path.join(root, 'dense-')),
   file = path.join(dir, '长文.md')
 const mixed = '季7'.repeat(6000)
-const text = 'A'.repeat(48000) + 'b\n\n' + '甲'.repeat(15000) + '\n\n' + mixed + '\n'
+const before = '🧑🏽‍🔧' + '前'.repeat(23)
+const after = '后'.repeat(17) + '𠮷'
+const word = '春'.repeat(59) + '🔭' + '雨'.repeat(44) + 'e\u0301' + '松'.repeat(35)
+const text =
+  'A'.repeat(48000) + 'b\n\n' + '甲'.repeat(15000) + '\n\n' + mixed + '\n\n' + before + word + after + '\n'
 fs.writeFileSync(file, text)
-const { page, quit, errors } = await launch([file], path.basename(dir) + '/data')
+const { page, quit, errors, shot } = await launch([file], path.basename(dir) + '/data')
 const key = (k) => page.keyboard.press(k)
 const query = page.locator('.find input').first()
 const count = page.locator('.find small')
 try {
   await page.waitForSelector('.paper.read')
   await key('Control+f')
+  await query.fill(word)
+  await count.getByText('1/1').waitFor()
+  const around = await page
+    .locator('.find output mark')
+    .evaluate((el) => [el.previousSibling.textContent, el.textContent, el.nextSibling.textContent])
+  assert.deepEqual(around, [before, '春'.repeat(59) + '🔭…e\u0301' + '松'.repeat(35), after])
+  if (process.argv.includes('--shots')) await shot('find-compound')
   await query.fill('季7')
   assert.equal(await count.innerText(), '1/6000')
   const dense = await page.evaluate(() => {

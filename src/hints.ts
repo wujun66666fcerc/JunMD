@@ -49,7 +49,12 @@ export function installHints() {
         const r = el.getBoundingClientRect()
         tip.showPopover()
         const { width, height } = tip.getBoundingClientRect()
-        const top = r.bottom + 7 + height <= innerHeight - 6 ? r.bottom + 7 : r.top - 7 - height
+        // Keep the replace row and the source preview legible while
+        // the pointer rests on the next/previous buttons.
+        const find = el.closest('.find')?.getBoundingClientRect()
+        const bounds = find ?? r
+        const above = (find && bounds.top >= height + 13) || bounds.bottom + height + 13 > innerHeight
+        const top = above ? bounds.top - 7 - height : bounds.bottom + 7
         tip.style.top = Math.max(6, top) + 'px'
         tip.style.left = Math.max(6, Math.min(innerWidth - width - 6, r.left + (r.width - width) / 2)) + 'px'
         observer.observe(el, {

@@ -79,81 +79,163 @@ export function fragments(block: Block, section: Element, source: string, live: 
   return parts
 }
 
-// First fragment intersecting or following a source offset. A link
-// destination may have no visible characters at all.
-export function firstFragment(parts: Fragment[], at: number) {
+function lowerBound(count: number, before: (index: number) => boolean) {
   let lo = 0,
-    hi = parts.length
+    hi = count
   while (lo < hi) {
     const mid = (lo + hi) >>> 1
-    if (parts[mid].end <= at) lo = mid + 1
+    if (before(mid)) lo = mid + 1
     else hi = mid
   }
   return lo
 }
 
-// Cache only visited sections, and only for the current rendered document.
-// The cursor advances in source order even across invisible destinations.
-export function projectMatches(paper: HTMLElement, blocks: Block[], source: string, live: boolean) {
-  const cache = new Map<number, Fragment[]>()
-  return (hits: number[], size: number, lengths?: number[]) => {
-    const all = new Highlight()
-    const matched: Fragment[] = []
-    let previous: StaticRange | undefined,
-      painted = -1
-    const end = (i: number) => hits[i] + (lengths?.[i] ?? size)
-    let i = 0
-    for (let b = 0; b < blocks.length && i < hits.length; b++) {
-      const block = blocks[b]
-      while (i < hits.length && end(i) <= block.from) i++
-      if (i === hits.length || hits[i] >= block.to) continue
-      let parts = cache.get(b)
-      if (!parts) {
-        parts = fragments(block, paper.children[b], source, live)
-        cache.set(b, parts)
-      }
-      for (const part of parts) {
-        while (i < hits.length && end(i) <= part.start) i++
-        if (i >= hits.length || hits[i] >= part.end) continue
-        matched.push(part)
-        // Adjacent hits need one painted background. Keep the logical
-        // boundaries in the original result list for navigation and edits.
-        for (let j = i; j < hits.length && hits[j] < part.end; j++) {
-          const first = hits[j]
-          while (end(j) < part.end && hits[j + 1] === end(j)) j++
-          let range = fragmentRange(part, first, end(j))
-          if (
-            previous &&
-            painted === Math.max(first, part.start) &&
-            range.startOffset === 0 &&
-            previous.endContainer === part.node.previousSibling &&
-            previous.endOffset === (previous.endContainer as Text).length
-          ) {
-            all.delete(previous)
-            range = new StaticRange({
-              startContainer: previous.startContainer,
-              startOffset: previous.startOffset,
-              endContainer: part.node,
-              endOffset: range.endOffset,
-            })
-          }
-          all.add(range)
-          previous = range
-          painted = Math.min(end(j), part.end)
-        }
-      }
-    }
-    function current(hit: number) {
-      const lo = firstFragment(matched, hits[hit])
-      const ranges: StaticRange[] = []
-      for (let j = lo; j < matched.length && matched[j].start < end(hit); j++)
-        ranges.push(fragmentRange(matched[j], hits[hit], end(hit)))
-      return ranges
-    }
-    return { all, current }
-  }
+// First fragment intersecting or following a source offset. A link
+// destination may have no visible characters at all.
+export function firstFragment(parts: Fragment[], at: number) {
+  return lowerBound(parts.length, (i) => parts[i].end <= at)
 }
 
+// Cache only visited sections, and only for the current rendered document.
+export function projectMatches(paper: HTMLElement, blocks: Block[], source: string, live: boolean) {
+  const cache = new Map<number, Fragment[]>()
+  function section(i: number) {
+    let parts = cache.get(i)
+    if (!parts) {
+      parts = fragments(blocks[i], paper.children[i], source, live)
+      cache.set(i, parts)
+    }
+    return parts
+  }
+  return (hits: number[], size: number, lengths?: number[]) => {
+    const end = (i: number) => hits[i] + (lengths?.[i] ?? size)
+    const blockAt = (at: number) => lowerBound(blocks.length, (i) => blocks[i].to <= at)
+    // A jump can go anywhere, including a result outside the painted area.
+    function current(hit: number) {
+      const ranges: StaticRange[] = []
+      const start = hits[hit],
+        stop = end(hit)
+      for (let b = blockAt(start); b < blocks.length && blocks[b].from < stop; b++) {
+        const parts = section(b)
+        for (let j = firstFragment(parts, start); j < parts.length && parts[j].start < stop; j++)
+          ranges.push(fragmentRange(parts[j], start, stop))
+      }
+      return ranges
+    }
+    function paint(begin = 0, limit = hits.length) {
+      const all = new Highlight()
+      if (begin >= limit) return all
+      let previous: StaticRange | undefined,
+        painted = -1
+      let i = begin
+      const stop = end(limit - 1)
+      for (let b = blockAt(hits[begin]); b < blocks.length && blocks[b].from < stop; b++) {
+        const block = blocks[b]
+        while (i < limit && end(i) <= block.from) i++
+        if (i === limit) break
+        if (hits[i] >= block.to) continue
+        for (const part of section(b)) {
+          while (i < limit && end(i) <= part.start) i++
+          if (i === limit) break
+          if (hits[i] >= part.end) continue
+          // Adjacent hits need one painted background. Keep the logical
+          // boundaries in the original result list for navigation and edits.
+          for (let j = i; j < limit && hits[j] < part.end; j++) {
+            const first = hits[j]
+            while (j + 1 < limit && end(j) < part.end && hits[j + 1] === end(j)) j++
+            let range = fragmentRange(part, first, end(j))
+            if (
+              previous &&
+              painted === Math.max(first, part.start) &&
+              range.startOffset === 0 &&
+              previous.endContainer === part.node.previousSibling &&
+              previous.endOffset === (previous.endContainer as Text).length
+            ) {
+              all.delete(previous)
+              range = new StaticRange({
+                startContainer: previous.startContainer,
+                startOffset: previous.startOffset,
+                endContainer: part.node,
+                endOffset: range.endOffset,
+              })
+            }
+            all.add(range)
+            previous = range
+            painted = Math.min(end(j), part.end)
+          }
+        }
+      }
+      return all
+    }
+
+    function edge(y: number, bottom: boolean, height: number) {
+      const glyph = new Range()
+      return lowerBound(hits.length, (i) => {
+        // Keep a match crossing the cutoff, even across multiple paragraphs.
+        const at = bottom ? hits[i] : end(i) - 1
+        const b = blockAt(at)
+        if (b >= blocks.length) return false
+        const box = paper.children[b].getBoundingClientRect()
+        if (box.bottom < y) return true
+        if (box.top > y) return false
+        // Bound a single long paragraph too. Tables and positioned content
+        // can flow out of source order, so include their entire block.
+        if (box.height <= height || !['paragraph_open', 'heading_open', 'fence'].includes(blocks[b].type))
+          return bottom
+        const parts = section(b)
+        const part = parts[firstFragment(parts, at)]
+        if (!part) return bottom
+        const index = part.offset + Math.max(0, at - part.start)
+        glyph.setStart(part.node, index)
+        glyph.setEnd(part.node, index + 1)
+        const rect = glyph.getBoundingClientRect()
+        return rect.height ? (bottom ? rect.top : rect.bottom) < y : bottom
+      })
+    }
+
+    // WebView repaints every registered range when changing the current
+    // match. Keep the nearby pages warm, but count and edit every result.
+    function highlight(view: HTMLElement, name: string) {
+      let installed: Highlight, observer: ResizeObserver | undefined
+      function show(next: Highlight) {
+        installed = next
+        CSS.highlights.set(name, next)
+      }
+      let anchor = 0,
+        start = -1,
+        stop = -1
+      function update() {
+        const box = view.getBoundingClientRect()
+        anchor = view.scrollTop
+        const first = edge(box.top - box.height, false, box.height)
+        const last = edge(box.bottom + box.height, true, box.height)
+        if (first === start && last === stop) return
+        start = first
+        stop = last
+        show(paint(first, last))
+      }
+      function scroll() {
+        if (Math.abs(view.scrollTop - anchor) >= view.clientHeight / 2) update()
+      }
+      // Contiguous matches share a background, even across text nodes.
+      let groups = 1
+      for (let i = 1; i < hits.length && groups <= 2048; i++) if (hits[i] !== end(i - 1)) groups++
+      if (groups > 2048) {
+        update()
+        view.addEventListener('scroll', scroll)
+        observer = new ResizeObserver(update)
+        observer.observe(view)
+        observer.observe(paper)
+      } else show(paint())
+      return () => {
+        view.removeEventListener('scroll', scroll)
+        observer?.disconnect()
+        if (CSS.highlights.get(name) === installed) CSS.highlights.delete(name)
+      }
+    }
+    return { highlight, current }
+  }
+}
 export function revealMatch(view: HTMLElement, target: AbstractRange, overlay?: DOMRect) {
   const range = new Range()
   range.setStart(target.startContainer, target.startOffset)

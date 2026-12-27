@@ -1,7 +1,7 @@
 import { diffLines } from 'diff'
+import { clusters } from './graphemes.ts'
 
 export type Span = { from: number; to: number; line: number }
-const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 
 // Trim the common ends of a changed group of lines. The shared prefix may
 // end halfway through an emoji or a letter with a combining accent.
@@ -11,7 +11,7 @@ function difference(a: string, b: string, left: number, right: number, lineA: nu
   const limit = Math.min(a.length, b.length)
   while (prefix < limit && a[prefix] === b[prefix]) prefix++
   while (prefix + suffix < limit && a.at(-1 - suffix) === b.at(-1 - suffix)) suffix++
-  const parts = [graphemes.segment(a), graphemes.segment(b)]
+  const parts = [clusters(a), clusters(b)]
   for (const group of parts) prefix = group.containing(prefix)?.index ?? prefix
   for (const [i, text] of [a, b].entries()) {
     const end = text.length - suffix

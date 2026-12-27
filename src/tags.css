@@ -106,7 +106,16 @@
   color: var(--soft);
   margin-bottom: 12px;
 }
-.notelist > input {
+.notelist {
+  scroll-padding-block-start: 104px;
+}
+.notelist > header {
+  flex-wrap: wrap;
+  margin-right: 0;
+  padding-bottom: 6px;
+}
+.notelist input {
+  font-size: 13px;
   width: 100%;
 }
 .manageTags {

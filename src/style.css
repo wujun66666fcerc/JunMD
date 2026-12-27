@@ -1826,7 +1826,7 @@ textarea.writer {
 .mirror[data-lines] > span {
   display: block;
 }
-.mirror.searching {
+.mirror > .searching {
   visibility: visible;
   color: transparent;
 }
@@ -2569,6 +2569,11 @@ footer button {
   margin: 9px 0;
   border-radius: 2px;
   border-left: 3px solid;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 2lh;
+}
+.notelist > button:has(.tagRow) {
+  contain-intrinsic-block-size: auto 4lh;
 }
 .find {
   width: 334px;
@@ -2973,7 +2978,7 @@ footer button {
   user-select: text;
   caret-color: var(--accent);
 }
-.marginEntry :is(button span, textarea) {
+.marginEntry :is(button > span, textarea) {
   display: block;
   height: 100%;
   overflow: hidden auto;
@@ -2981,18 +2986,18 @@ footer button {
   scrollbar-gutter: stable;
 }
 @media (forced-colors: none) {
-  .marginEntry :is(button span, textarea) {
+  .marginEntry :is(button > span, textarea) {
     scrollbar-color: auto;
     scrollbar-width: auto;
   }
-  .marginEntry :is(button span, textarea)::-webkit-scrollbar {
+  .marginEntry :is(button > span, textarea)::-webkit-scrollbar {
     width: 6px;
   }
-  .marginEntry :is(button span, textarea)::-webkit-scrollbar-thumb {
+  .marginEntry :is(button > span, textarea)::-webkit-scrollbar-thumb {
     border-radius: 6px;
     background: color-mix(in srgb, var(--soft) 37%, transparent);
   }
-  .marginEntry :is(button span, textarea)::-webkit-scrollbar-thumb:hover {
+  .marginEntry :is(button > span, textarea)::-webkit-scrollbar-thumb:hover {
     background: var(--soft);
   }
 }

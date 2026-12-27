@@ -4,6 +4,8 @@ import { trackPointer } from './common'
 import { type Adjustment, type Position, lineOffset, measure, minHeight } from './marginLayout'
 import type { Mark, Meta, Pane } from './model'
 import { change, meta, select } from './store'
+import { layoutParts, longRun } from './textRuns'
+import { excerptEdge } from './graphemes'
 
 type Layout = ReturnType<typeof measure>
 type Item = Layout['entries'][number]
@@ -245,7 +247,7 @@ export function MarginNotes({
       item = find(target)
     if (!item || !layout || layout.compact) return
     const handle = target.closest<HTMLElement>('button,[role=separator],[role=slider]')!
-    const span = target.closest('span')
+    const span = target.closest('button > span')
     if (span && e.clientX >= span.getBoundingClientRect().left + span.clientWidth) return
     const kind = kindOf(target)
     const initial = adjust(item),
@@ -376,7 +378,9 @@ export function MarginNotes({
 
   return (
     <div
-      className="marginNotes"
+      // Measure the gutter before laying out any preview text. A narrow
+      // pane only ever shows the icons.
+      className="marginNotes compact"
       data-ui=""
       ref={layer}
       onPointerDown={start}
@@ -408,7 +412,11 @@ export function MarginNotes({
           const body = item.el.querySelector('bdi')!
           const hit = document.caretRangeFromPoint(e.clientX, e.clientY)
           const text = item.note.memo
-          const at = hit?.startContainer === body.firstChild ? hit.startOffset : text.length
+          let at = text.length
+          if (hit && body.contains(hit.startContainer)) {
+            hit.setStart(body, 0)
+            at = hit.toString().length
+          }
           select(pane)
           setInline({ note: item.note, text, at, scroll: body.parentElement!.scrollTop, record })
         }
@@ -448,9 +456,21 @@ const Preview = React.memo(function Preview({
   placement?: string
   children?: React.ReactNode
 }) {
+  // The tallest card shows 30 lines. Keep the full text and accessible
+  // name, but only lay out the tail when the reader reaches this card.
+  const end = text.length >= longRun ? excerptEdge(text, 1024, true) : text.length
+  const expand =
+    end < text.length
+      ? (e: React.SyntheticEvent<HTMLElement>) => {
+          e.currentTarget.querySelector('bdi > span[hidden]')?.removeAttribute('hidden')
+        }
+      : undefined
   return (
     <div
       className="marginEntry"
+      onFocus={expand}
+      onPointerEnter={expand}
+      onWheelCapture={expand}
       data-memo={id}
       data-placement={placement}
       style={{ '--memo-ink': color } as React.CSSProperties}
@@ -461,7 +481,10 @@ const Preview = React.memo(function Preview({
       <button type="button" aria-label={'编辑心得，' + text} inert={!!children}>
         <MessageSquareText aria-hidden="true" />
         <span>
-          <bdi>{text}</bdi>
+          <bdi>
+            {text.slice(0, end)}
+            {end < text.length && <span hidden>{layoutParts(text.slice(end))}</span>}
+          </bdi>
         </span>
       </button>
       {children}

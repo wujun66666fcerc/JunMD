@@ -59,6 +59,44 @@ test('sparse and dense files keep exact source offsets across page boundaries', 
   }
 })
 
+test('search excerpts keep whole characters at their outer edges and the original match position', async () => {
+  const lead = '🧑🏽‍🔧',
+    tail = '👨‍👨‍👧‍👦'
+  const context = lead + '前'.repeat(29) + '词' + '后'.repeat(51) + tail
+  const text = '行'.repeat(200) + context + '尾'.repeat(60)
+  const sparse = await found([text], '词')
+  const [hit] = visibleResults(sparse, 1)
+  assert.equal(hit.snippet, context)
+  assert.equal(hit.highlight, lead.length + 29)
+  assert.equal(locateResult(text, hit, '词'), text.indexOf('词'))
+  assert.equal(locateResult('行' + text, hit, '词'), text.indexOf('词') + 1)
+  const entries = [
+    entry(
+      '指南.md',
+      [],
+      [{ id: 'n', quote: '行'.repeat(18) + lead + '前'.repeat(23) + '词', memo: '心得', tags: [] }],
+    ),
+  ]
+  const [note] = searchCatalog(entries, '词', '', '').hits
+  assert.equal(note.snippet, '…' + lead + '前'.repeat(23) + '词  心得')
+})
+test('long notes keep a short preview and never count the added ellipsis as a match', () => {
+  const entries = [
+    entry(
+      '行程.md',
+      [],
+      [{ id: 'm', quote: '车票', memo: '甲'.repeat(110) + '…' + '乙'.repeat(1000), tags: ['📌'] }],
+    ),
+  ]
+  const note = (word) => searchCatalog(entries, word, '', '').hits.find((hit) => hit.note)
+  const hit = note('…')
+  assert(hit.snippet.startsWith('…'))
+  assert(hit.highlight > 1)
+  assert.equal(hit.snippet[hit.highlight], '…')
+  for (const word of ['', '…', '甲', '📌']) assert(note(word).snippet.length < 140)
+  assert.equal(note('📌').highlight, -1)
+  assert(!note('不存在'))
+})
 test('a moved excerpt is located by context or a unique literal, ambiguous matches require reselection', async () => {
   const [row] = visibleResults(await found(['Hello .. HELLO!'], 'hello'), 1)
   assert.equal(locateResult('行首 Hello .. HELLO!', row, 'hello'), 3)

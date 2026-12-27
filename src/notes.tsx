@@ -16,6 +16,8 @@ import {
 import React, { useRef, useState, useEffect } from 'react'
 import { Btn, trackPointer, usePopupPosition } from './common'
 import { firstMatch } from './search'
+import { noteExcerpt } from './librarySearch'
+import { Snippet } from './searchSnippet'
 import { TagEditor, type TagEntry, TagList } from './tags'
 import { textIndex, textNodes } from './content'
 import type { Block } from './markdown'
@@ -24,7 +26,7 @@ import { sourceRange } from './scroll'
 import { layoutText } from './textRuns'
 import { Mark, Pane, uid } from './model'
 import { anchor, positionNotes } from './noteAnchors'
-import { actions, ask, change, emit, managed, meta, mode, push, s, toast, ui } from './store'
+import { actions, active, ask, change, emit, managed, meta, mode, push, s, toast, ui } from './store'
 
 const colors = ['#ffcf46', '#66cd9a', '#66b6ff', '#f899b2', '#b7a0ff']
 const attachHint = '请重新选择文字或图片，点击「关联到此处」。按 Esc 取消'
@@ -803,39 +805,82 @@ export function useNotes(
 function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => void }) {
   const [query, setQuery] = useState('')
   const [tag, setTag] = useState('')
+  const panel = useRef<HTMLDivElement>(null)
+  const trigger = useRef(document.activeElement)
+  function close() {
+    ui.notes = false
+    emit()
+    if (active().mode !== 'read') actions[s.active]?.resumeEditor()
+    else if (trigger.current instanceof HTMLElement) trigger.current.focus({ preventScroll: true })
+  }
+  React.useLayoutEffect(() => {
+    panel.current!.scrollTop = 0
+  }, [query, tag])
   const labels = [...new Set(notes.flatMap((n) => n.tags))]
   const word = query.trim()
-  const visible = notes.filter(
-    (n) =>
-      (!tag || n.tags.includes(tag)) &&
-      (!word || firstMatch([n.quote, n.memo, ...n.tags].join('\n'), word) >= 0),
-  )
+  const visible = notes.flatMap((n) => {
+    if (tag && !n.tags.includes(tag)) return []
+    const quote = noteExcerpt(n.quote, word),
+      memo = noteExcerpt(n.memo, word)
+    if (
+      word &&
+      quote.highlight < 0 &&
+      memo.highlight < 0 &&
+      !n.tags.some((name) => firstMatch(name, word) >= 0)
+    )
+      return []
+    return [{ n, quote, memo }]
+  })
+  function navigate(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (
+      e.nativeEvent.isComposing ||
+      e.nativeEvent.keyCode === 229 ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey
+    )
+      return
+    const el = e.target as HTMLElement
+    if (e.key === 'Escape' && !ui.menu) {
+      e.preventDefault()
+      close()
+      return
+    }
+    if (e.key === 'Enter' && el instanceof HTMLInputElement && visible.length === 1) {
+      e.preventDefault()
+      if (!e.repeat) open(visible[0].n)
+      return
+    }
+    if (!visible.length || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('input, :scope > button'))
+    const index = items.indexOf(el)
+    if (index < 0) return
+    e.preventDefault()
+    const step = e.key === 'ArrowUp' ? -1 : 1
+    items[(index + step + items.length) % items.length].focus()
+  }
   return (
-    <div className="pop notelist">
+    <div className="pop notelist" onKeyDown={navigate} ref={panel}>
       <header>
         <strong>
           私人笔记 · {visible.length}
           {(tag || word) && ' / ' + notes.length}
         </strong>
-        <Btn
-          label="关闭"
-          onClick={() => {
-            ui.notes = false
-            emit()
-          }}
-        >
+        <Btn label="关闭" onClick={close}>
           <X />
         </Btn>
+        {!!notes.length && (
+          <input
+            type="search"
+            placeholder="搜索摘录、心得或标签"
+            aria-label="搜索本篇笔记"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
       </header>
-      {!!notes.length && (
-        <input
-          type="search"
-          placeholder="搜索摘录、心得或标签"
-          aria-label="搜索本篇笔记"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      )}
       {!!labels.length && (
         <div className="tagRow noteFilters">
           {['', ...labels].map((name) => (
@@ -857,18 +902,22 @@ function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => void }) {
           选中文字或单击图片即可标记
         </div>
       )}
-      {visible.map((n) => (
+      {visible.map(({ n, quote, memo }) => (
         <button
           key={n.id}
-          title={[n.quote, n.memo].filter(Boolean).join('\n')}
+          title={[quote.snippet, memo.snippet].filter(Boolean).join('\n')}
           style={{ borderLeftColor: n.color }}
           onClick={() => open(n)}
         >
           <b>
             {n.at === -1 ? '需重新关联 · ' : ''}
-            {n.quote}
+            <Snippet text={quote.snippet} word={word} highlight={quote.highlight} context />
           </b>
-          {n.memo && <span>{n.memo}</span>}
+          {n.memo && (
+            <span>
+              <Snippet text={memo.snippet} word={word} highlight={memo.highlight} context />
+            </span>
+          )}
           <TagList labels={n.tags} selected={tag} />
         </button>
       ))}

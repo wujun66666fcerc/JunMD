@@ -303,13 +303,20 @@ export function showSourceMatch(el: HTMLTextAreaElement, at: number, end: number
   if (!range) return
   const highlight = new Highlight(range)
   CSS.highlights.set('source-match', highlight)
-  mirror.classList.add('searching')
-  showLine(el, at)
+  // Only matching blocks need to paint, even for a multiline regexp.
+  // Changing inherited visibility on the mirror restyles every source row.
+  const layers: Element[] = []
+  let layer: Element | null = range.startContainer.parentElement
+  while (layer && Number(layer.getAttribute('data-from')) < end) {
+    layer.classList.add('searching')
+    layers.push(layer)
+    layer = layer.nextElementSibling
+  }
   return {
     range,
     clear: () => {
       if (CSS.highlights.get('source-match') === highlight) CSS.highlights.delete('source-match')
-      mirror.classList.remove('searching')
+      for (const el of layers) el.classList.remove('searching')
     },
   }
 }

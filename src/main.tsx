@@ -169,6 +169,15 @@ function Toolbar() {
     m = meta(p.doc),
     multi = panes(s.layout).length > 1
   const readable = !!m && !docs[p.doc]?.missing
+  function togglePanel(key: 'notes' | 'prefs') {
+    const show = !ui[key]
+    ui.notes = ui.prefs = false
+    if (show) {
+      actions[p.id]?.dismissFind()
+      ui[key] = true
+    }
+    emit()
+  }
   function file(e: React.MouseEvent) {
     e.preventDefault()
     fileMenu(p, e.clientX, e.clientY, e.currentTarget as HTMLElement)
@@ -214,20 +223,14 @@ function Toolbar() {
         </Btn>
       )}
       {m && (
-        <Btn
-          label="私人笔记"
-          on={ui.notes}
-          onClick={() => {
-            ui.notes = !ui.notes
-            emit()
-          }}
-        >
+        <Btn label="私人笔记" on={ui.notes} onClick={() => togglePanel('notes')}>
           <NotebookPen />
         </Btn>
       )}
       <Btn
         label={readable ? '搜索' : '全库搜索'}
         popup={readable}
+        onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => {
           const global = () => {
             ui.search = true
@@ -238,8 +241,8 @@ function Toolbar() {
             e.clientX,
             e.clientY,
             [
-              ['查找当前文档', () => actions[p.id]?.find(), hint('find', s.shortcuts)],
-              ['查找与替换', () => actions[p.id]?.find(true), hint('replace', s.shortcuts)],
+              ['查找当前文档', () => actions[p.id]?.find(false, 'menu'), hint('find', s.shortcuts)],
+              ['查找与替换', () => actions[p.id]?.find(true, 'menu'), hint('replace', s.shortcuts)],
               ['全库搜索', global, hint('search', s.shortcuts)],
             ],
             e.currentTarget,
@@ -248,14 +251,7 @@ function Toolbar() {
       >
         <Search />
       </Btn>
-      <Btn
-        label="阅读偏好"
-        on={ui.prefs}
-        onClick={() => {
-          ui.prefs = !ui.prefs
-          emit()
-        }}
-      >
+      <Btn label="阅读偏好" on={ui.prefs} onClick={() => togglePanel('prefs')}>
         <CaseSensitive />
       </Btn>
       <i />

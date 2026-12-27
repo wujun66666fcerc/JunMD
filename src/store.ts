@@ -153,7 +153,8 @@ export type Actions = {
   commitTags: () => void
   closeNote: () => boolean
   jump: (j: Jump) => void
-  find: (replace?: boolean) => void
+  find: (replace?: boolean, origin?: 'menu') => void
+  dismissFind: () => void
   finish: (switchingToRead?: boolean) => void
   insert: (s: string | string[][], target: Insertion) => void
 }

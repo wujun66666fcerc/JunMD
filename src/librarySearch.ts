@@ -1,4 +1,5 @@
 import { firstMatch, matchOffsets } from './search.ts'
+import { excerptEdge } from './graphemes.ts'
 import { stem, type Meta } from './model.ts'
 
 export type Result = {
@@ -13,6 +14,16 @@ export type Result = {
 export type Source = { id: string; path: string }
 
 export type CatalogEntry = { record: Meta; path: string; parents: string[] }
+
+// A memo can be much longer than its one-line result. Keep the original
+// offset so neither ellipsis can appear as a match.
+export function noteExcerpt(text: string, word: string, at = firstMatch(text, word)) {
+  const start = at > 30 ? excerptEdge(text, at - 24) : 0
+  const end = excerptEdge(text, at < 0 ? 96 : at + word.length + 52, true)
+  const snippet = (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '')
+  return { snippet, highlight: at - start + Number(start > 0) }
+}
+
 export function searchCatalog(entries: CatalogEntry[], word: string, folder: string, tag: string) {
   const exact: Result[] = [],
     prefix: Result[] = [],
@@ -39,9 +50,8 @@ export function searchCatalog(entries: CatalogEntry[], word: string, folder: str
       const text = n.quote + '  ' + n.memo
       const at = firstMatch(text, word)
       if (word && at < 0 && !n.tags.some(tagged)) continue
-      const snippet = at > 30 ? '…' + text.slice(at - 24) : text
       const group = word ? notes : other
-      group.push({ id, path, snippet, note: n.id, labels: n.tags })
+      group.push({ id, path, ...noteExcerpt(text, word, at), note: n.id, labels: n.tags })
     }
   }
   return { hits: exact.concat(prefix, other, tags, notes), files }
@@ -65,11 +75,8 @@ export function locateResult(text: string, hit: Result, word: string) {
 type Body = Result | (Source & { text: string })
 export type Results = { word: string; quick: Result[]; bodies: Body[]; count: number }
 function excerpt(file: Source, text: string, word: string, offset: number, copy = false): Result {
-  let start = Math.max(0, offset - 30),
-    end = offset + word.length + 52
-  const low = (i: number) => text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff
-  if (start && low(start)) start--
-  if (low(end)) end++
+  const start = excerptEdge(text, offset - 30)
+  const end = excerptEdge(text, offset + word.length + 52, true)
   const snippet = text.slice(start, end)
   return {
     id: file.id,

@@ -1,4 +1,5 @@
 import type { Span } from './textEdits'
+import { clusters } from './graphemes.ts'
 
 // Only the active row can retract its automatic Markdown separators.
 // Keep their origin in edit history, never infer it from authored whitespace.
@@ -679,12 +680,11 @@ export function format(text: string, from: number, to: number, mark: string): Ed
   if (!value) value = '文字'
   return { from, to, text: mark + value + mark, caret: from + len, end: from + len + value.length }
 }
-const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 export function erase(text: string, at: number, back: boolean, literal = false): Edit {
   const a = text.lastIndexOf('\n', at - 1) + 1
   const end = text.indexOf('\n', at)
   const b = end === -1 ? text.length : end
-  const part = graphemes.segment(text.slice(a, b)).containing(at - a - (back ? 1 : 0))
+  const part = clusters(text.slice(a, b)).containing(at - a - (back ? 1 : 0))
   if (part) return { from: a + part.index, to: a + part.index + part.segment.length, text: '' }
   // Only an isolated paragraph delimiter is one editing unit. Extra
   // blank lines must be removable one at a time in either direction.

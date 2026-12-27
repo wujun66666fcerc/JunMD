@@ -1,19 +1,16 @@
 import { changedRange } from './textEdits.ts'
+import { clusters } from './graphemes.ts'
 
 // Alternating Latin and CJK fallback fonts can make layout of one giant
 // text node quadratic in WebView2. Adjacent text nodes keep the same inline
 // formatting context, word wrapping and source offsets.
 export const longRun = 4096
-let graphemes: Intl.Segmenter | undefined
 // A single font handles these common cases without the fallback cost.
 export function needsParts(text: string) {
   return (
     text.length >= longRun &&
     !/^[\x00-\x7f\u200b]+$|^[\p{Script=Han}\u3000-\u303f\uff00-\uffef\u200b\r\n]+$/u.test(text)
   )
-}
-function clusters(text: string) {
-  return (graphemes ??= new Intl.Segmenter()).segment(text)
 }
 export function layoutParts(text: string) {
   if (!needsParts(text)) return text

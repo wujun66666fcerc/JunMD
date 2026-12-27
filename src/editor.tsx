@@ -54,6 +54,7 @@ import {
   emit,
   files,
   folder,
+  hide,
   history,
   type Insertion,
   trackInsertion,
@@ -624,9 +625,12 @@ function Reader({
   const pasteQueue = useRef(Promise.resolve())
   const cutting = useRef(false)
   const searching = find && s.active === p.id
-  function closeFind() {
+  function dismissFind() {
     setFind(false)
     setFlash(undefined)
+  }
+  function closeFind() {
+    dismissFind()
     resumeEditor(true)
   }
   function resumeEditor(reveal = false) {
@@ -1473,6 +1477,7 @@ function Reader({
       },
       toggleOutline,
       resumeEditor,
+      dismissFind,
       composing: () => composing.current,
       holdTable(at) {
         const current = section(at)
@@ -1529,13 +1534,18 @@ function Reader({
       jump,
       finish,
       insert,
-      find: (replace = false) => {
-        const [start, end] =
-          selection() || (input.current && document.activeElement === input.current) ? range() : [0, 0]
+      find: (replace = false, origin) => {
+        if (ui.notes || ui.prefs) hide()
+        // Keyboard menu navigation moves focus to the toolbar. A textarea
+        // retains its range there, even when the document selection is empty.
+        const source =
+          input.current &&
+          (document.activeElement === input.current || (origin === 'menu' && !find && !flash))
+        const [start, end] = selection() || source ? range() : [0, 0]
         if (start === end && flash && !find) {
           const { offset, word } = flash
           search.activate(replace, d.text.slice(offset, offset + word.length), offset)
-        } else search.activate(replace, d.text.slice(start, end), start)
+        } else search.activate(replace, d.text.slice(start, end), start, start !== end && backwardSelection())
         setFind(true)
       },
     }
@@ -1960,8 +1970,7 @@ function Reader({
       if (e.key === 'Escape') {
         const at = live ? range()[1] : undefined
         finish()
-        setFind(false)
-        setFlash(undefined)
+        dismissFind()
         if (at !== undefined && !ui.lightbox) begin(at)
       }
       if (isEdit && photo?.isConnected && ['Delete', 'Backspace'].includes(e.key)) {
@@ -2955,7 +2964,7 @@ function Reader({
     input,
     closeFind,
     jump: (offset) => jump({ offset }),
-    apply(op, currentMatch, matchEnd) {
+    apply(op, currentMatch, matchEnd, backward) {
       // A source replacement must never run typing rules (list cleanup,
       // automatic spacing) or move focus out of the replacement field.
       const next = d.text.slice(0, op.from) + op.text + d.text.slice(op.to)
@@ -2973,6 +2982,7 @@ function Reader({
         spans: op.spans,
         undoCaret: currentMatch,
         undoEnd: matchEnd,
+        undoBackward: backward,
       })
     },
   })

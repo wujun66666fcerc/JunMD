@@ -6,7 +6,17 @@ import { showSourceMatch } from './scroll'
 import { useMatches } from './useMatches'
 import { combine, textBudget } from './textEdits'
 import { escapePattern } from './search'
+import { excerptEdge } from './graphemes'
 import { clearSearchGap, projectMatches, revealMatch } from './searchHighlights'
+
+function preview(text: string, from: number, to: number) {
+  if (to - from > 100) {
+    const left = excerptEdge(text, from + 60, true)
+    const right = excerptEdge(text, to - 36)
+    if (left < right) return text.slice(from, left) + '…' + text.slice(right, to)
+  }
+  return text.slice(from, to)
+}
 
 function FindPanel({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
   const panel = useRef<HTMLDivElement>(null)
@@ -46,7 +56,7 @@ type Props = {
   input: React.RefObject<HTMLTextAreaElement | null>
   jump: (offset: number) => void
   closeFind: () => void
-  apply: (op: NonNullable<ReturnType<typeof combine>>, from: number, to: number) => void
+  apply: (op: NonNullable<ReturnType<typeof combine>>, from: number, to: number, backward: boolean) => void
 }
 
 export function useDocumentFind({
@@ -68,6 +78,7 @@ export function useDocumentFind({
     [sub, setSub] = useState(''),
     [hitOffset, setHitOffset] = useState(0)
   const queryInput = useRef<HTMLInputElement>(null)
+  const [selection, setSelection] = useState<{ at: number; word: string; backward: boolean }>()
   const [exact, setExact] = useState(false),
     [regex, setRegex] = useState(false)
   const needle = searching ? q : (flash?.word ?? '')
@@ -75,7 +86,13 @@ export function useDocumentFind({
     hits: matches,
     lengths,
     message,
-  } = useMatches(searching && q ? text : '', searching ? q : '', searching && exact, searching && regex)
+  } = useMatches(
+    searching && q ? text : '',
+    searching ? q : '',
+    searching && exact,
+    searching && regex,
+    selection,
+  )
   // Global search has already resolved a specific source offset. Avoid
   // matching and painting the rest of a long document a second time.
   const hits = useMemo(() => (flash ? [flash.offset] : matches), [matches, flash])
@@ -83,11 +100,12 @@ export function useDocumentFind({
     const i = hits.findIndex((offset) => offset >= hitOffset)
     return i < 0 ? 0 : i
   }, [hits, hitOffset])
-  function activate(expand: boolean, seed: string, start: number) {
+  function activate(expand: boolean, seed: string, start: number, backward = false) {
     if (seed && !seed.includes('\n')) {
       setQ(regex ? escapePattern(seed) : seed)
+      setSelection({ at: start, word: seed, backward })
       setHitOffset(start)
-    }
+    } else if (!searching) setSelection(undefined)
     setReplace(expand)
     activateAgain((n) => n + 1)
   }
@@ -125,11 +143,11 @@ export function useDocumentFind({
       showing && !raw && paper.current ? projectMatches(paper.current, blocks, text, live) : undefined
   }, [showing, layout])
   useLayoutEffect(() => {
-    if (!projection.current || !hits.length) return
-    const { all, current } = projection.current(hits, needle.length, lengths)
+    if (!projection.current || !hits.length || !paper.current || !scroll.current) return
+    const { highlight, current } = projection.current(hits, needle.length, lengths)
     visible.current = current
     const name = searching ? 'find-matches' : 'find-current'
-    CSS.highlights.set(name, all)
+    const clear = highlight(scroll.current, name)
     // The CSS highlight follows the active pane. Reapplying it must not
     // move a reader who already scrolled away from this search result.
     if (flash && revealed.current !== flash && scroll.current) {
@@ -139,7 +157,7 @@ export function useDocumentFind({
     }
     return () => {
       visible.current = undefined
-      if (CSS.highlights.get(name) === all) CSS.highlights.delete(name)
+      clear()
     }
   }, [hits, searching, layout, needle.length, flash])
   useLayoutEffect(() => {
@@ -182,7 +200,8 @@ export function useDocumentFind({
     const op = combine(text, patches())
     setHitOffset(all ? 0 : currentMatch + sub.length)
     if (!op) return
-    apply(op, currentMatch, matchEnd)
+    setSelection(undefined)
+    apply(op, currentMatch, matchEnd, selection?.at === currentMatch && selection.backward)
   }
   const panel = searching && (
     <FindPanel onClose={closeFind}>
@@ -202,6 +221,7 @@ export function useDocumentFind({
           placeholder="查找当前文档"
           onChange={(e) => {
             setQ(e.target.value)
+            setSelection(undefined)
             setHitOffset(0)
           }}
           onKeyDown={(e) => {
@@ -236,7 +256,7 @@ export function useDocumentFind({
             on={exact}
             onClick={() => {
               setExact(!exact)
-              setHitOffset(0)
+              setHitOffset(currentMatch ?? hitOffset)
               queryInput.current?.focus()
             }}
           >
@@ -247,7 +267,8 @@ export function useDocumentFind({
             on={regex}
             onClick={() => {
               setRegex(!regex)
-              setHitOffset(0)
+              setHitOffset(currentMatch ?? hitOffset)
+              if (selection) setQ(regex ? selection.word : escapePattern(selection.word))
               queryInput.current?.focus()
             }}
           >
@@ -273,15 +294,11 @@ export function useDocumentFind({
         <output aria-label="当前匹配的源码">
           <span>源码</span>
           {text
-            .slice(Math.max(0, currentMatch - 24), currentMatch)
+            .slice(excerptEdge(text, currentMatch - 24), currentMatch)
             .split('\n')
             .at(-1)}
-          <mark>
-            {matchEnd - currentMatch > 100
-              ? text.slice(currentMatch, currentMatch + 60) + '…' + text.slice(matchEnd - 36, matchEnd)
-              : text.slice(currentMatch, matchEnd)}
-          </mark>
-          {text.slice(matchEnd, matchEnd + 18).split('\n')[0]}
+          <mark>{preview(text, currentMatch, matchEnd)}</mark>
+          {text.slice(matchEnd, excerptEdge(text, matchEnd + 18, true)).split('\n')[0]}
         </output>
       )}
     </FindPanel>

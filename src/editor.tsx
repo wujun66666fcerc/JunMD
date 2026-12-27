@@ -73,11 +73,20 @@ import {
 } from './store'
 
 import { AutoPairs, pairKey } from './pairInput'
-import { align, Rail, showLine, hitSource, passage, projectedGlyph, documentLayout } from './scroll'
-import { layoutParts, layoutText, longRun } from './textRuns'
+import {
+  align,
+  Rail,
+  showLine,
+  holdSourceSelection,
+  hitSource,
+  passage,
+  projectedGlyph,
+  documentLayout,
+} from './scroll'
+import { layoutParts, layoutText, longRun, patchRun } from './textRuns'
 import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
-import { mappedOffset, mappedSelection } from './textEdits'
+import { changedRange, mappedOffset, mappedSelection } from './textEdits'
 import { dragMedia, mediaItem } from './mediaDrag'
 import { excessivePadding, guardCell, tableEdit, tableCommands, tableGap, type Command } from './table'
 import { ObjectCopy, objectText, copyFeedback } from './objectCopy'
@@ -198,6 +207,13 @@ const Output = memo(function Output({ html }: { html: string }) {
         return
       }
     }
+    // Only update text when both Markdown renders are literal paragraphs.
+    // The annotation pass still checks every quote against the new text.
+    if (paragraph?.tagName === 'P' && html.length >= longRun && old.length >= longRun) {
+      const plain = /^<p>([^<&]*)<\/p>\n$/
+      const next = plain.exec(html)
+      if (next && plain.test(old) && patchRun(paragraph, next[1])) return
+    }
     // The table owns its horizontal viewport. Reading and editing use
     // different markup for the same block, even on a double click.
     const left = paragraph && tableScroll.get(paragraph)
@@ -262,17 +278,55 @@ const RenderedBlocks = memo(function RenderedBlocks({
     )
   return groups
 })
-const SourceMirror = memo(function SourceMirror({ blocks, text }: { blocks: Block[]; text: string }) {
+const SourceMirror = memo(function SourceMirror({
+  blocks,
+  text,
+  preedit,
+}: {
+  blocks: Block[]
+  text: string
+  preedit: string | null
+}) {
+  // A pending style update prevents WebView2 reusing shaped text.
+  // Resolve it once before a small edit. A second read between mirror
+  // and preview would force layout of the whole updated mirror.
+  let prepared = false
+  function prepare(el: Element) {
+    if (prepared) return
+    void getComputedStyle(el).display
+    prepared = true
+  }
+  function render(el: HTMLSpanElement | null, value: string) {
+    if (!el || patchRun(el, value, prepare)) return
+    const parts = layoutParts(value)
+    if (typeof parts === 'string') el.textContent = parts
+    else el.replaceChildren(...parts)
+  }
+  // Composition changes only the textarea. Shift its following line starts
+  // so each keystroke leaves the other blocks' text intact. A selection
+  // spanning lines may still require one continuous wrapping context.
+  const shown = preedit ?? text
+  const delta = shown.length - text.length
+  const [from, to] = delta ? changedRange(text, shown) : [text.length, text.length]
+  function start(i: number) {
+    if (i === blocks.length) return shown.length
+    const at = blocks[i].from
+    return at <= from ? at : Math.max(at, to) + delta
+  }
+  const separate = blocks.every((_, i) => !start(i) || shown[start(i) - 1] === '\n')
   return (
-    <div className="mirror" aria-hidden="true">
-      {blocks.map((b, i) => (
-        <span key={i} data-from={b.from}>
-          {layoutParts(
-            text.slice(b.from, blocks[i + 1]?.from ?? text.length) +
-              (i === blocks.length - 1 ? '\u200b' : ''),
-          )}
-        </span>
-      ))}
+    <div className="mirror" data-lines={separate || undefined} aria-hidden="true">
+      {blocks.map((_, i) => {
+        const at = start(i)
+        const value = shown.slice(at, start(i + 1)) + (i === blocks.length - 1 ? '\u200b' : '')
+        return value.length >= longRun ? (
+          <span key={'long' + i} data-from={at} ref={(el) => render(el, value)} />
+        ) : (
+          <span key={i} data-from={at}>
+            {value}
+          </span>
+        )
+      })}
     </div>
   )
 })
@@ -476,7 +530,9 @@ function Reader({
   }, [editingTable, s.active])
   const [preedit, setPreedit] = useState<string | null>(null)
   type SourceSelection = { at: number; end: number; direction: HTMLTextAreaElement['selectionDirection'] }
-  const sourceStart = useRef<(SourceSelection & { text: string }) | null>(null)
+  const sourceStart = useRef<
+    (SourceSelection & { text: string; release: ReturnType<typeof holdSourceSelection> }) | null
+  >(null)
   const beforeInput = useRef<(SourceSelection & { kind: string }) | null>(null)
   function sourceSelection(el: HTMLTextAreaElement): SourceSelection {
     return { at: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection }
@@ -2786,7 +2842,7 @@ function Reader({
           }}
         >
           <div className="sourceSheet">
-            <SourceMirror blocks={blocks} text={preedit ?? d.text} />
+            <SourceMirror blocks={blocks} text={d.text} preedit={preedit} />
             <textarea
               className="writer"
               ref={input}
@@ -2796,7 +2852,11 @@ function Reader({
               value={preedit ?? d.text}
               onCompositionStart={(e) => {
                 beforeInput.current = null
-                sourceStart.current = { text: d.text, ...sourceSelection(e.currentTarget) }
+                sourceStart.current = {
+                  text: d.text,
+                  ...sourceSelection(e.currentTarget),
+                  release: holdSourceSelection(e.currentTarget),
+                }
                 composing.current = true
               }}
               onCompositionEnd={(e) => {
@@ -2804,6 +2864,7 @@ function Reader({
                 sourceStart.current = null
                 composing.current = false
                 setPreedit(null)
+                start?.release?.(!e.data && start.text === d.text)
                 if (start?.text !== d.text) return toast('输入期间文档发生变化，请重新输入')
                 if (!e.data) {
                   // Chromium has already removed the preedit range from the textarea.

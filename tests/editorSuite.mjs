@@ -94,6 +94,8 @@ const checks = [
   'noteSource',
   'notePersistence',
   'noteScale',
+  'sourceLines',
+  'sourceLines --compare',
   'longRuns --scripts',
   'longRuns --compare',
   'longTyping',

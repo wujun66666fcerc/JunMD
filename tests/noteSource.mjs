@@ -46,6 +46,41 @@ try {
   await page.waitForSelector('.paper.read')
   await key('Control+e')
   await writer.waitFor()
+  const heading = source.indexOf(second)
+  await select(heading - 1, heading + second.length)
+  const toolbar = await page.locator('.annotator').boundingBox()
+  const start = await writer.boundingBox()
+  console.log('selected from a blank row', toolbar, start)
+  if (process.argv.includes('--shots')) await shot('source-blank-selection')
+  check(
+    'blank start keeps the note toolbar beside the source',
+    toolbar && toolbar.y > start.y && Math.abs(toolbar.x - start.x) < 10,
+  )
+  await key('Escape')
+  const initial = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  await page.setViewportSize({ width: 1420, height: 350 })
+  await writer.evaluate((el) => {
+    el.focus()
+    el.setSelectionRange(0, el.value.length, 'backward')
+    el.closest('.sourceScroll').scrollTop = 0
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  })
+  const bar = await page.locator('.annotator').boundingBox()
+  const view = await page.locator('.sheets').boundingBox()
+  const column = await writer.boundingBox()
+  console.log('selection spans viewport', bar, view, column)
+  if (process.argv.includes('--shots')) await shot('source-full-selection')
+  check(
+    'vertical selection leaves source text visible when there is room beside it',
+    bar &&
+      bar.y >= view.y &&
+      bar.y + bar.height <= view.y + view.height &&
+      bar.x >= column.x + column.width - 1 &&
+      bar.x + bar.width <= view.x + view.width + 1,
+  )
+  await key('Escape')
+  await page.setViewportSize(initial)
+  await delay(95)
   await select(prefix.length, prefix.length + word.length)
   await btn('写心得').click()
   await page.locator('.bubble textarea').fill('只标甲的路线')

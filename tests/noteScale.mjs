@@ -56,6 +56,13 @@ try {
     window.log = []
     const input = document.querySelector('.writer'),
       preview = document.querySelector('.paper.edit')
+    const tail = document.querySelector('.mirror span').lastChild
+    const suffix = tail.data
+    const highlight = preview.querySelector('mark')
+    window.retained = () => ({
+      mirror: tail.isConnected && tail.data === suffix,
+      mark: highlight.isConnected,
+    })
     input.addEventListener(
       'beforeinput',
       () => {
@@ -124,9 +131,33 @@ try {
     count,
     await page.evaluate(() => JSON.stringify(window.log)),
   )
+  assert.deepEqual(await page.evaluate(() => window.retained()), { mirror: true, mark: true })
   await writer.focus()
   for (let i = 0; i < 6; i++) await page.keyboard.press('Control+z')
-  assert.equal((await writer.inputValue()).length, text.length)
+  assert.equal((await writer.inputValue()) === text, true)
+  const index = text.indexOf('站区 800：杭州') + '站区 800：杭'.length
+  await writer.evaluate((el, at) => el.setSelectionRange(at, at), index)
+  await page.keyboard.insertText('读')
+  const marks = page.locator('.paper.edit mark')
+  assert.equal(
+    await page.locator('mark[data-note="n800"]').count(),
+    0,
+    'edited quote must not move onto another copy',
+  )
+  assert.equal(await marks.count(), count - 1)
+  await page.keyboard.press('Control+z')
+  assert.equal(await marks.count(), count)
+  assert.equal(await page.locator('mark[data-note="n800"]').textContent(), word)
+  await writer.evaluate((el) => el.setSelectionRange(0, 0))
+  await page.keyboard.insertText('**前言** < & ')
+  assert.equal(await page.locator('.paper.edit strong').textContent(), '前言')
+  assert.equal(
+    await page.locator('.paper.edit p').evaluate((el) => el.textContent.startsWith('前言 < & 站区 0')),
+    true,
+  )
+  await page.keyboard.press('Control+z')
+  assert.equal(await page.locator('.paper.edit strong').count(), 0)
+  assert.equal((await writer.inputValue()) === text, true)
   await page.keyboard.press('Control+s')
   await page.waitForSelector('.filename[data-save-state=saved]')
   assert.equal(fs.readFileSync(file, 'utf8') === text, true)

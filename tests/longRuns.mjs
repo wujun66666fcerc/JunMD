@@ -25,7 +25,9 @@ const shapes = [
   '~~~plain\n' + '中文+substitution() 符$ @room #3\t'.repeat(267) + '\n~~~',
 ]
 const languages = process.argv.includes('--scripts')
-const body = text + '\n\n' + (languages ? shapes.join('\n\n') : '下一段。') + '\n'
+const flags = '甲' + '🇨🇳'.repeat(1050) + '乙'
+const body =
+  text + '\n\n' + (languages ? shapes.join('\n\n') : '下一段。') + (compare ? '\n\n' + flags : '\n')
 const bytes = (t) => '\ufeff' + t.replaceAll('\n', '\r\n')
 fs.writeFileSync(file, bytes(body))
 const { page, quit, delay, errors, shot } = await launch([file], path.relative(root, profile))
@@ -68,6 +70,18 @@ async function geometry(sel) {
       const before = el.getBoundingClientRect()
       const baseline = el.cloneNode(true)
       baseline.normalize()
+      // Compare to the same text wrapping continuously, including when IME
+      // preedit has shifted the physical lines under the parsed blocks.
+      const edges = new Set()
+      if (el.matches('.mirror')) {
+        let at = 0
+        for (const child of baseline.children) {
+          child.style.display = 'inline'
+          edges.add(at)
+          at += child.textContent.length
+          edges.add(at - 1)
+        }
+      }
       Object.assign(baseline.style, {
         position: 'fixed',
         left: '0px',
@@ -91,7 +105,12 @@ async function geometry(sel) {
           longest = Math.max(longest, node.length)
           count++
           for (let i = 0; i < node.length; i++)
-            if ((pos + i) % 1024 < 3 || (pos + i) % 1024 >= 1021 || (pos + i) % 791 === 1) {
+            if (
+              edges.has(pos + i) ||
+              (pos + i) % 1024 < 3 ||
+              (pos + i) % 1024 >= 1021 ||
+              (pos + i) % 791 === 1
+            ) {
               const r = new Range()
               r.setStart(node, i)
               r.setEnd(node, i + 1)
@@ -111,7 +130,16 @@ async function geometry(sel) {
       let delta = Math.abs(a.height - b.height)
       for (let i = 0; i < a.points.length; i++)
         for (let j = 0; j < 2; j++) delta = Math.max(delta, Math.abs(a.points[i][j] - b.points[i][j]))
-      return { delta, rows: a.points.length, height: a.height, segments: a.count, largest: a.longest }
+      return {
+        delta,
+        rows: a.points.length,
+        height: a.height,
+        segments: a.count,
+        largest: a.longest,
+        independent: el.matches('.mirror')
+          ? getComputedStyle(el.firstElementChild).display === 'block'
+          : undefined,
+      }
     })
   console.log(sel, result)
   assert(result.delta < 1, 'unexpected change in wrapped text or character position')
@@ -135,6 +163,26 @@ try {
   await btn('源码').click()
   await writer.waitFor()
   const src = await geometry('.mirror')
+  assert.equal(src.independent, true, 'independent source lines should not reflow the full document')
+  await writer.evaluate((el) => {
+    el.focus()
+    el.setSelectionRange(3, 3)
+  })
+  const cdp = await page.context().newCDPSession(page)
+  const compose = (text) =>
+    cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+  const tail = page.locator('.mirror > span:last-child')
+  const originalTail = await tail.textContent()
+  await compose('shanghai')
+  assert.equal(
+    (await tail.textContent()) === originalTail,
+    true,
+    'preedit should not rewrite following blocks',
+  )
+  assert.equal((await writer.inputValue()) === body.slice(0, 3) + 'shanghai' + body.slice(3), true)
+  await geometry('.mirror')
+  await compose('')
+  assert.equal((await writer.inputValue()) === body, true)
   await match('raw', true)
   await key('Control+h')
   await query.fill(word)
@@ -163,6 +211,12 @@ try {
     await geometry('.mirror')
     await geometry('.paper.edit p')
     await select()
+    await page.keyboard.insertText('新👩🏽‍🔬增')
+    await geometry('.mirror')
+    await geometry('.paper.edit p')
+    await key('Control+z')
+    assert.equal((await writer.inputValue()) === body, true)
+    await select()
     await writer.evaluate((el, n) => {
       el.setSelectionRange(el.selectionStart, el.selectionStart + n)
       el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
@@ -185,6 +239,27 @@ try {
     )
     assert.equal(await page.locator('mark').count(), 1, 'one quote must have one continuous outline')
     if (process.argv.includes('--shots')) await shot('long-note')
+    // An unpaired regional indicator changes the pairings across every split.
+    const place = body.indexOf(flags) + 1
+    await writer.evaluate((el, at) => {
+      el.focus()
+      el.setSelectionRange(at, at)
+    }, place)
+    await page.keyboard.insertText('🇦')
+    for (const sel of ['.mirror > span:last-child', '.paper.edit > section:last-child p']) {
+      const intact = await page.locator(sel).evaluate((el) => {
+        const segments = new Intl.Segmenter().segment(el.textContent)
+        let at = 0
+        for (const node of el.childNodes) {
+          if (segments.containing(at)?.index !== at) return false
+          at += node.length
+        }
+        return el.childNodes.length > 1
+      })
+      assert(intact, sel + ' split a flag across text nodes')
+    }
+    await key('Control+z')
+    assert.equal((await writer.inputValue()) === body, true)
   } else {
     await page.waitForSelector('.paper.live')
     await geometry('.paper.live p')

@@ -5,6 +5,21 @@ import type { Move } from './mediaMove'
 export const textBudget = 32_000_000
 
 export type Patch = { from: number; to: number; text: string }
+
+export function changedRange(before: string, after: string) {
+  const delta = after.length - before.length
+  let start = 0,
+    end = before.length
+  while (start < before.length && before.charCodeAt(start) === after.charCodeAt(start)) start++
+  while (
+    end > start &&
+    end + delta > start &&
+    before.charCodeAt(end - 1) === after.charCodeAt(end + delta - 1)
+  )
+    end--
+  return [start, end]
+}
+
 // from/to refer to the original. end includes all preceding length changes.
 export type Span = { from: number; to: number; end: number }
 

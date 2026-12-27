@@ -20,7 +20,7 @@ import { TagEditor, type TagEntry, TagList } from './tags'
 import { textIndex, textNodes } from './content'
 import type { Block } from './markdown'
 import { projectMatches } from './searchHighlights'
-import { sourcePoint } from './scroll'
+import { sourceRange } from './scroll'
 import { layoutText } from './textRuns'
 import { Mark, Pane, uid } from './model'
 import { anchor, positionNotes } from './noteAnchors'
@@ -152,9 +152,31 @@ function MemoField({ note, onChange }: { note: Mark; onChange: () => void }) {
   )
 }
 type Point = { x: number; y: number }
-function NotePopup({ origin, ...props }: React.HTMLAttributes<HTMLDivElement> & { origin: Point }) {
+type Target = { rect: DOMRect; area: DOMRect }
+function target(el: Element, rect = el.getBoundingClientRect()): Target {
+  return { rect, area: (el.closest('.sheets') ?? el).getBoundingClientRect() }
+}
+function point({ rect, area }: Target, width = 334, height = 280) {
+  const left = area.left + 8,
+    right = area.right - width - 8
+  const top = area.top + 8,
+    bottom = area.bottom - height - 8
+  const place = (value: number, lo: number, hi: number) =>
+    lo <= hi ? Math.max(lo, Math.min(hi, value)) : (lo + hi) / 2
+  const below = rect.bottom + 6,
+    above = rect.top - height - 6
+  // A range may cross the viewport. Use space beside it before
+  // covering its first line or moving the tools into a different pane.
+  if (below > bottom && above < top) {
+    const y = place(rect.top, top, bottom)
+    if (rect.right + 8 <= right) return { x: rect.right + 8, y }
+    if (rect.left - width - 8 >= left) return { x: rect.left - width - 8, y }
+  }
+  return { x: place(rect.left, left, right), y: place(below <= bottom ? below : above, top, bottom) }
+}
+function NotePopup({ origin, ...props }: React.HTMLAttributes<HTMLDivElement> & { origin: Point | Target }) {
   const popup = useRef<HTMLDivElement>(null)
-  usePopupPosition(popup, () => origin)
+  usePopupPosition(popup, (el) => ('x' in origin ? origin : point(origin, el.offsetWidth, el.offsetHeight)))
   return <div ref={popup} {...props} />
 }
 
@@ -255,7 +277,7 @@ function MemoPopup({
     </NotePopup>
   )
 }
-type Selection = Point & {
+type Selection = Target & {
   at: number
   quote: string
   images?: HTMLElement[]
@@ -319,13 +341,34 @@ function imageAnchor(
   }
   return ref
 }
-const point = (rect: DOMRect, w = 334, h = 280) => ({
-  x: Math.min(innerWidth - w - 12, Math.max(12, rect.left)),
-  y: Math.max(8, rect.bottom + h > innerHeight ? rect.top - h - 6 : rect.bottom + 6),
-})
-export function annotate(root: HTMLElement, notes: Mark[]) {
+function sameMarks(
+  root: HTMLElement,
+  marks: HTMLElement[],
+  notes: Mark[],
+  index: ReturnType<typeof textIndex>,
+) {
+  if (marks.length !== notes.length) return false
+  const expected = new Map(notes.map((n) => [n.id, n]))
+  for (const mark of marks) {
+    const note = expected.get(mark.dataset.note!)
+    if (
+      !note ||
+      mark.childElementCount ||
+      !(mark.firstChild instanceof Text) ||
+      index.offset(mark.firstChild, 0) !== note.at ||
+      mark.textContent !== note.quote ||
+      mark.className !== note.kind ||
+      mark.style.getPropertyValue('--ink') !== note.color ||
+      (root.isContentEditable || !!mark.closest('a')) !== !!mark.dataset.tip
+    )
+      return false
+    expected.delete(note.id)
+  }
+  return true
+}
+function clearMarks(marks: HTMLElement[]) {
   const parents = new Set<Element>()
-  for (const n of root.querySelectorAll('mark')) {
+  for (const n of marks) {
     parents.add(n.parentElement!)
     n.replaceWith(...n.childNodes)
   }
@@ -333,17 +376,20 @@ export function annotate(root: HTMLElement, notes: Mark[]) {
     parent.normalize()
     layoutText(parent)
   }
+}
+export function annotate(root: HTMLElement, notes: Mark[]) {
+  const marks = [...root.querySelectorAll('mark')]
   const photos = [...root.querySelectorAll<HTMLElement>('.photo')]
   for (const img of photos) {
     delete img.dataset.note
     delete img.dataset.pen
     img.style.removeProperty('--ink')
   }
-  if (!notes.length) return
-  const nodes = textNodes(root),
-    index = textIndex(root, nodes),
+  if (!notes.length) return clearMarks(marks)
+  let nodes = textNodes(root)
+  const index = textIndex(root, nodes),
     plain = index.plain
-  const sections: { from: number; to: number; n: Mark }[] = []
+  const sections: Mark[] = []
   const groups = bySource(photos)
   positionNotes(notes, plain, index.limits)
   for (const n of notes) {
@@ -360,14 +406,19 @@ export function annotate(root: HTMLElement, notes: Mark[]) {
       n.at = found ? 0 : -1
       continue
     }
-    const at = n.at
-    if (at < 0) continue
-    sections.push({ from: at, to: at + n.quote.length, n })
+    if (n.at >= 0) sections.push(n)
+  }
+  // Unmarked edits can leave every annotation in its correct position.
+  // Only skip the DOM rebuild after locating all notes against the new text.
+  if (marks.length) {
+    if (sameMarks(root, marks, sections, index)) return
+    clearMarks(marks)
+    nodes = textNodes(root)
   }
   // Walk the note boundaries once in document order.
   const spans = sections
-    .filter((s) => s.to > s.from)
-    .map((s, order) => ({ ...s, order }))
+    .filter((n) => n.quote.length)
+    .map((n, order) => ({ from: n.at, to: n.at + n.quote.length, n, order }))
     .sort((a, b) => a.from - b.from)
   let next = 0,
     offset = 0
@@ -412,6 +463,7 @@ export function annotate(root: HTMLElement, notes: Mark[]) {
     offset = end
   }
 }
+
 export function useNotes(
   p: Pane,
   root: React.RefObject<HTMLDivElement | null>,
@@ -464,7 +516,7 @@ export function useNotes(
       if (!n) return
       cancelAttach()
       setSel(null)
-      setBubble({ ...point(el.getBoundingClientRect()), note: n })
+      setBubble({ ...point(target(el)), note: n })
     },
     [cancelAttach],
   )
@@ -473,7 +525,7 @@ export function useNotes(
     const existing = m.notes.find((n) => n.id === img.dataset.note)
     if (existing && !attach.current) return show(existing, img)
     setSel({
-      ...point(img.getBoundingClientRect(), 350, 56),
+      ...target(img),
       at: 0,
       quote: '图片 · ' + (img.querySelector('img')?.alt || '插图'),
       imagesOnly: true,
@@ -499,12 +551,9 @@ export function useNotes(
       const quote = text.plain.slice(at, text.offset(last.endContainer, last.endOffset))
       if (!quote.trim()) return setSel(null)
       const mirror = writer.parentElement!.querySelector<HTMLElement>('.mirror')!
-      const source = sourcePoint(mirror, from)
-      if (!source) return setSel(null)
-      const range = document.createRange()
-      range.setStart(source.node, source.index)
-      range.collapse(true)
-      setSel({ ...point(range.getBoundingClientRect(), 350, 56), at, quote })
+      const range = sourceRange(mirror, from, writer.selectionEnd)
+      if (!range) return setSel(null)
+      setSel({ ...target(writer, range.getBoundingClientRect()), at, quote })
       return
     }
     const sel = window.getSelection()
@@ -518,7 +567,7 @@ export function useNotes(
     const selected = photos.filter((img) => r.intersectsNode(img))
     if (!quote.trim() && !selected.length) return
     setSel({
-      ...point(r.getBoundingClientRect(), format ? 520 : 350, 56),
+      ...target(root.current, r.getBoundingClientRect()),
       at,
       quote: quote.trim() ? quote : '图片 · ' + selected.length + ' 张',
       images: selected,
@@ -565,8 +614,8 @@ export function useNotes(
           refs.every((ref, i) => resolveImage(index, groups, ref) === images[i])
         )
       })
-      setBubble({ note: existing ?? n, x: sel.x, y: sel.y, draft: !existing })
-    } else if (attach.current) setBubble({ note: n, x: sel.x, y: sel.y })
+      setBubble({ note: existing ?? n, ...point(sel), draft: !existing })
+    } else if (attach.current) setBubble({ note: n, ...point(sel) })
     else m.notes.push(n)
     cancelAttach()
     setSel(null)

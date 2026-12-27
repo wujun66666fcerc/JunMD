@@ -1793,6 +1793,9 @@ hr {
 }
 .sourceScroll {
   padding: calc(35px + var(--find-gap, 0px)) 6cqw max(110px, 22vh);
+  /* Native textarea navigation reveals the glyph box. Leave room for
+     the full active row, even in a shallow split. */
+  scroll-padding-block: min(10%, 48px);
   cursor: text;
 }
 .sourceSheet {
@@ -1819,6 +1822,9 @@ textarea.writer {
   visibility: hidden;
   pointer-events: none;
   user-select: none;
+}
+.mirror[data-lines] > span {
+  display: block;
 }
 .mirror.searching {
   visibility: visible;

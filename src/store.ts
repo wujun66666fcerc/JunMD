@@ -3,7 +3,15 @@ import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImag
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
 import type { ListExit } from './writing'
-import { displacement, extendUndo, remapEndings, reverseSpans, textBudget, type Span } from './textEdits'
+import {
+  changedRange,
+  displacement,
+  extendUndo,
+  remapEndings,
+  reverseSpans,
+  textBudget,
+  type Span,
+} from './textEdits'
 import { versionDiff } from './versionDiff'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -715,19 +723,7 @@ export function trackInsertion(d: Doc, target: Insertion, pending = true) {
     }
   }
 }
-function changedRange(before: string, after: string) {
-  const delta = after.length - before.length
-  let start = 0,
-    end = before.length
-  while (start < before.length && before.charCodeAt(start) === after.charCodeAt(start)) start++
-  while (
-    end > start &&
-    end + delta > start &&
-    before.charCodeAt(end - 1) === after.charCodeAt(end + delta - 1)
-  )
-    end--
-  return [start, end]
-}
+
 function changedSpans(before: string, after: string) {
   return versionDiff(before, after).changes.map(([a, b]) => ({ from: a.from, to: a.to, end: b.to }))
 }

@@ -1,3 +1,5 @@
+import { changedRange } from './textEdits.ts'
+
 // Alternating Latin and CJK fallback fonts can make layout of one giant
 // text node quadratic in WebView2. Adjacent text nodes keep the same inline
 // formatting context, word wrapping and source offsets.
@@ -10,9 +12,12 @@ export function needsParts(text: string) {
     !/^[\x00-\x7f\u200b]+$|^[\p{Script=Han}\u3000-\u303f\uff00-\uffef\u200b\r\n]+$/u.test(text)
   )
 }
+function clusters(text: string) {
+  return (graphemes ??= new Intl.Segmenter()).segment(text)
+}
 export function layoutParts(text: string) {
   if (!needsParts(text)) return text
-  const segments = (graphemes ??= new Intl.Segmenter()).segment(text)
+  const segments = clusters(text)
   const parts: string[] = []
   let start = 0
   while (start + 1024 < text.length) {
@@ -63,4 +68,34 @@ export function textPoint(parent: Element, index: number) {
     index -= node.length
     node = node.nextSibling
   }
+}
+
+// Let WebView2 reuse the shaped glyphs before and after a small edit.
+// Only change one plain text node. Preserve grapheme boundaries between runs
+// and rebuild when editing across a split, inline markup or a note.
+export function patchRun(parent: Element, next: string, prepare?: (el: Element) => void) {
+  const old = parent.textContent
+  if (!old || old.length < longRun || next.length < longRun) return false
+  if (old === next) return true
+  const [from, to] = changedRange(old, next)
+  const end = to + next.length - old.length
+  let start = 0
+  for (const node of parent.childNodes) {
+    const last = start + (node.textContent?.length || 0)
+    if (node instanceof Text && from >= start && to <= last) {
+      const size = node.length + next.length - old.length
+      if (!size || (size >= longRun && needsParts(next.slice(start, start + size)))) return false
+      // When a change meets an existing split, use the original segmenter.
+      if ((start > 0 && from === start) || (last < old.length && to === last)) return false
+      // One regional indicator can change how every following flag pairs.
+      const edge = start + size
+      if (edge < next.length && clusters(next).containing(edge)?.index !== edge) return false
+      prepare?.(parent)
+      node.replaceData(from - start, to - from, next.slice(from, end))
+      return true
+    }
+    if (last > from) break
+    start = last
+  }
+  return false
 }

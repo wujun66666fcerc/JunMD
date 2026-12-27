@@ -217,7 +217,7 @@ export function align(from: HTMLElement, to: HTMLElement, layout: ReturnType<typ
   }
   if (end > x) to.scrollTop = u + ((finish - u) * (y - x)) / (end - x)
 }
-export function sourcePoint(mirror: Element, at: number) {
+function sourcePoint(mirror: Element, at: number) {
   const list = mirror.children
   let lo = 0,
     hi = list.length
@@ -228,6 +228,47 @@ export function sourcePoint(mirror: Element, at: number) {
   }
   const span = list[lo - 1] as HTMLElement
   if (span) return textPoint(span, at - Number(span.dataset.from))
+}
+
+export function sourceRange(mirror: Element, at: number, end = at) {
+  const a = sourcePoint(mirror, at),
+    b = at === end ? a : sourcePoint(mirror, end)
+  if (!a || !b) return
+  const range = new Range()
+  range.setStart(a.node, a.index)
+  range.setEnd(b.node, b.index)
+  return range
+}
+// WebView2 may give an empty row's collapsed caret no box at all. Its
+// newline has a box on that row. Only extend the local measurement range.
+function sourceLine(range: Range) {
+  const { startContainer: node, startOffset: at } = range
+  if (node instanceof Text && node.data[at] === '\n') range.setEnd(node, at + 1)
+  return range
+}
+
+// A provisional replacement near the end can shrink the sheet and clamp
+// scrollTop. Reserve its height only if composition starts in view. Replacing
+// a selection starting off screen must still reveal the IME candidate.
+export function holdSourceSelection(el: HTMLTextAreaElement) {
+  const { selectionStart: at, selectionEnd: end } = el
+  if (at === end) return
+  const sheet = el.parentElement!
+  const view = sheet.parentElement!
+  const y = view.scrollTop
+  const caret = sourceRange(sheet.querySelector('.mirror')!, at)
+  const line = caret && sourceLine(caret).getBoundingClientRect()
+  const box = view.getBoundingClientRect()
+  const held = line && line.top >= box.top && line.bottom <= box.bottom
+  if (held) sheet.style.minHeight = sheet.getBoundingClientRect().height + 'px'
+  return (cancel: boolean) => {
+    if (held) sheet.style.minHeight = ''
+    else if (cancel)
+      requestAnimationFrame(() => {
+        if (document.activeElement === el && el.selectionStart === at && el.selectionEnd === end)
+          view.scrollTop = y
+      })
+  }
 }
 
 // A soft wrap may give one insertion point two visual positions.
@@ -246,7 +287,7 @@ export function hitSource(view: Element, x: number, y: number) {
     const node = range?.startContainer
     if (!range || !(node instanceof Text) || !mirror.contains(node)) return
     const base = Number(node.parentElement?.dataset.from)
-    const rect = caretRect(range, y)
+    const rect = caretRect(sourceLine(range), y)
     if (Number.isFinite(base) && rect?.height)
       return { at: base + localOffset(node, range.startOffset), rect }
   } finally {
@@ -258,12 +299,8 @@ export function hitSource(view: Element, x: number, y: number) {
 // or calling focus here would redirect typing from the search field.
 export function showSourceMatch(el: HTMLTextAreaElement, at: number, end: number) {
   const mirror = el.parentElement!.querySelector('.mirror')!
-  const a = sourcePoint(mirror, at),
-    b = sourcePoint(mirror, end)
-  if (!a || !b) return
-  const range = document.createRange()
-  range.setStart(a.node, a.index)
-  range.setEnd(b.node, b.index)
+  const range = sourceRange(mirror, at, end)
+  if (!range) return
   const highlight = new Highlight(range)
   CSS.highlights.set('source-match', highlight)
   mirror.classList.add('searching')
@@ -279,12 +316,9 @@ export function showSourceMatch(el: HTMLTextAreaElement, at: number, end: number
 export function showLine(el: HTMLTextAreaElement, at: number, reveal = false, y?: number) {
   const view = el.closest('.sourceScroll')!
   const mirror = el.parentElement!.querySelector('.mirror')!
-  const point = sourcePoint(mirror, at)
-  if (!point) return
-  const range = document.createRange()
-  range.setStart(point.node, point.index)
-  range.collapse(true)
-  const pos = range.getBoundingClientRect(),
+  const range = sourceRange(mirror, at)
+  if (!range) return
+  const pos = sourceLine(range).getBoundingClientRect(),
     rect = view.getBoundingClientRect()
   if (!pos.height) return
   const sheet = el.parentElement!

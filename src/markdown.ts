@@ -722,20 +722,26 @@ function previousTextBlock(blocks: Block[], index: number) {
   while (index >= 0 && blocks[index].type === 'math') index--
   return blocks[index]?.type
 }
+type References = Record<string, { title: string; href: string }>
+// Reuse the definitions that markdown-it actually accepted, including
+// nested and duplicate definitions. A fragment cannot modify the original.
+const contexts = new WeakMap<Block[], { references?: References; detached: boolean }>()
 export function parse(
   src: string,
   id: string,
   live = false,
   terminal = true,
-  neighbors?: { before?: string; after?: string; ordinal?: number },
+  neighbors?: { before?: string; after?: string; ordinal?: number; references?: References },
 ): Block[] {
-  const env = { id, live },
-    tokens = md.parse(src, env)
+  const env: { id: string; live: boolean; references?: References } = { id, live }
+  if (neighbors?.references) env.references = Object.create(neighbors.references)
+  const tokens = md.parse(src, env)
   const starts = [0]
   for (let i = 0; i < src.length; i++) if (src[i] === '\n') starts.push(i + 1)
   bindSource(tokens, src, starts)
   const runs: Block[] = []
   let footnoteIds: Set<string> | undefined
+  let detached = false
   let trailingDelimiter = false
   let openFence = false
   for (let i = 0; i < tokens.length;) {
@@ -770,6 +776,9 @@ export function parse(
     let code: Block['code']
     let afterImage: number[] | undefined
     for (const token of group) {
+      // A footnote rendered at the end can contain table or code offsets
+      // from before this block. They cannot all shift by the same delta.
+      if (token.map && starts[token.map[0]] < from) detached = true
       // Each generated backlink identifies a reference, even when several
       // point to the same note. Reserve both ends before assigning heading ids.
       if (token.type === 'footnote_anchor') {
@@ -921,6 +930,7 @@ export function parse(
     }
   }
   if (footnoteIds) runs.at(-1)!.footnoteIds = footnoteIds
+  if (!neighbors && (env.references || detached)) contexts.set(runs, { references: env.references, detached })
   return runs
 }
 // Keep only recent read-only render results. Absolute asset URLs depend on
@@ -1075,15 +1085,14 @@ export function liveParser(id: string, live = true) {
     cache: Block[] = []
   function incremental(src: string) {
     if (!cache.length) return
-    // markdown-it appends the footnote list to the final block, even
-    // when the definitions live before it. Its offsets span other blocks.
-    if (cache.at(-1)?.footnoteIds) return
+    const context = contexts.get(cache)
+    if (context?.detached) return
     const delta = src.length - previous.length
     let at = 0
     while (at < src.length && src.charCodeAt(at) === previous.charCodeAt(at)) at++
     const index = cache.findLastIndex((b) => b.from <= at)
     const block = cache[index]
-    if (!block) return
+    if (!block || block.footnoteIds) return
     const list = block.type === 'bullet_list_open' || block.type === 'ordered_list_open'
     if (!list && !['paragraph_open', 'heading_open', 'fence'].includes(block.type)) return
     const start = block.from,
@@ -1096,14 +1105,20 @@ export function liveParser(id: string, live = true) {
     // Adding indentation can turn a standalone paragraph or heading into
     // another paragraph of the preceding item, across a blank separator.
     if (cache[index - 1]?.type.endsWith('list_open') && /^[ \t]/.test(next)) return
+    // Changes to definitions and footnote numbering can affect any block.
+    // A fence body is literal and its delimiters are checked separately.
+    const definitionOrNote = /\]:|\[\^|\^\[/
+    if (block.type !== 'fence' && (definitionOrNote.test(old) || definitionOrNote.test(next))) return
     if (list) {
-      // Lists can merge across blank lines. Preserve the first marker, and
+      // Filling an empty last item can join the following list even when
+      // the blank rows are unchanged. Preserve the first marker, and
       // never detach a following indented block, a reference, or an opening
       // fence from its surrounding document. Keep the entire list together
       // so nested indentation and tight/loose paragraph rules are reevaluated.
+      if (cache[index + 1]?.type === block.type) return
       const prefix = old.match(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/)?.[0]
       if (!prefix || !next.startsWith(prefix) || (cache[index + 1] && /[ \t]/.test(src[end + delta]))) return
-      if (/[\[\]]|\x60{3}|~{3}|\$\$/.test(old + next)) return
+      if (/\x60{3}|~{3}|\$\$/.test(old + next)) return
     } else if (block.type === 'fence') {
       // Only the interior may change. A new early closing fence must not let
       // a reference definition inside the edited region affect remote links.
@@ -1115,9 +1130,9 @@ export function liveParser(id: string, live = true) {
         body.to + delta < body.from
       )
         return
-    } else if (/[\[\]]/.test(next + old) || next.trimEnd().includes('\n') || old.trimEnd().includes('\n'))
-      return
+    }
     const result = parse(next, id, live, !cache[index + 1], {
+      references: context?.references,
       before: previousTextBlock(cache, index - 1),
       after: cache[index + 1]?.type,
       ordinal: cache[index + 1]?.items?.[0].ordinal,
@@ -1139,6 +1154,7 @@ export function liveParser(id: string, live = true) {
           : b.html,
     })
     const out = cache.slice()
+    if (context) contexts.set(out, context)
     out[index] = shift(result[0], start)
     if (delta) for (let i = index + 1; i < out.length; i++) out[i] = shift(out[i], delta)
     return out

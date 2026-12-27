@@ -83,6 +83,9 @@ for (const live of [false, true]) {
   for (const [before, after] of [
     ['注释[^1]\n\n[^1]: 尾注\n\n最后', '注释[^1]\n\n[^1]: 尾注\n\n最后一段'],
     ['- 项目\n\n段落', '- 项目\n\n  段落'],
+    ['1. \n\n\n1. 早餐', '1. 早起\n\n\n1. 早餐'],
+    ['- \n\n\n- 看书', '- \n\n- 看书'],
+    ['- 父\n  - 子\n- \n\n    \n\n- 末', '- 父\n  - 子\n- 续\n\n- 末'],
     ['1. 项目\n\n# 标题', '1. 项目\n\n   # 标题'],
     ['- 项目\n\n段落', '- 项目\n\n 段落'],
     ['1. 项目\n\n段落', '1. 项目\n\n  段落'],
@@ -105,6 +108,69 @@ const fresh = preview('更改', 'recent')
 for (let i = 0; i < 6; i++) preview('其他篇目', 'item' + i)
 assert.notEqual(preview('更改', 'recent'), fresh)
 console.log('PASS reused preview, changed content invalidation and bounded eviction')
+
+// Reparse the same document independently after every edit. A reference
+// definition may be in another section or follow the block being edited.
+for (const live of [false, true]) {
+  const head = '## 路线\n\n'
+  const tail = '\n\n## 终点\n\n[路]: <https://example.org/route> "路程"\n\n[花]: 花.svg\n'
+  for (const [content, back = ''] of [
+    ['沿岸看[花](#山花)'],
+    ['沿岸看[[山花]]'],
+    ['沿岸看[花园][路]'],
+    ['沿岸看![园子][花]'],
+    ['沿岸看[花园][路]，下一站看[路]'],
+    ['沿岸看风景\n后面有座桥'],
+    ['沿岸看风景  \n**过桥**'],
+    ['~~~text\n沿岸的记录\n[路]: /示范\n[^甲]: 标注\n~~~'],
+    ['- 沿岸看[花园][路]\n- 过桥'],
+    ['## 沿岸看[路]'],
+    ['沿岸看[路]', '\n\n观鸟[^甲]\n\n末段\n\n[^甲]: 北面的小岛'],
+    ['沿岸看风景', '\n\n观鸟[^甲]\n\n末段\n\n[^甲]: 套在末尾的表\n\n    |列|值|\n    |--|--|\n    |甲|乙|\n'],
+  ]) {
+    const render = liveParser('local', live)
+    const text = head + content + tail + back
+    let last = render(text)
+    for (const part of ['沿岸的', '沿岸的路上', '沿岸', '沿河']) {
+      const next = text.replace('沿岸', part)
+      const result = render(next)
+      assert.deepEqual(result, parse(next, 'local', live), next)
+      assert.equal(result[0], last[0], 'reparsed an unrelated heading for ' + content)
+      last = result
+    }
+  }
+  for (const [old, next] of [
+    ['沿岸看[路]', '沿岸看[花]'],
+    ['沿岸看[图]', '沿岸看[路]'],
+    ['沿岸看[路]', '沿岸看[图]'],
+    ['沿岸看[路]', '沿岸看[路]\n\n[路]: /new'],
+    ['沿岸看[路]\n\n[路]: /new', '沿岸看[路]'],
+    ['沿岸看[路]', '[路]: /first\n沿岸看[路]'],
+    ['引言[^甲]\n\n正文', '引言[^乙]\n\n正文'],
+    ['正文', '正文^[插入的尾注]'],
+    ['沿岸看[路]\n桥', '沿岸看[路]\n---'],
+    ['沿岸看[路]\n桥', '沿岸看[路]\n# 桥'],
+    ['沿岸看[路]\n桥', '沿岸看[路]\n~~~js\n桥'],
+    ['甲\n乙', '甲\n> 乙'],
+    ['甲\n乙', '甲\n\n- 项'],
+    ['甲\n乙', '甲\n\n[^甲]: 修改'],
+    ['- [路]', '- [路]\n\n  [路]: /other'],
+  ]) {
+    const render = liveParser('global', live)
+    for (const body of [old, next, old]) {
+      const input = head + body + tail + '\n\n引用[^甲]和[^乙]及[路]\n\n[^甲]: 山\n\n[^乙]: 水'
+      assert.deepEqual(render(input), parse(input, 'global', live), input)
+    }
+  }
+  const render = liveParser('moved', live)
+  for (const value of ['初稿', '比初稿更长', '初稿']) {
+    const input = '开头[^甲]\n\n[^甲]: 表格\n\n    |列|值|\n    |--|--|\n    |甲|乙|\n\n' + value + '\n\n结束'
+    assert.deepEqual(render(input), parse(input, 'moved', live))
+  }
+}
+console.log(
+  'PASS local typing with links, soft breaks, definitions, moved footnote tables and full parse parity',
+)
 
 // Measure parsing only. Timings are diagnostic; output equivalence is mandatory.
 {

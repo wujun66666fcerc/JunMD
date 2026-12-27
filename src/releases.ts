@@ -5,6 +5,13 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.10.23',
+    {
+      优化: ['长文含有链接、加粗、手动换行或脚注时，在段落中连续输入更流畅。'],
+      修复: ['给空列表项补上文字，编辑、撤销和重做时的编号与阅读一致。'],
+    },
+  ],
+  [
     '1.10.22',
     {
       修复: [

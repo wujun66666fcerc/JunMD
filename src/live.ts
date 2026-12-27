@@ -45,13 +45,16 @@ export function projectTyping(
   }
   if (!r.collapsed || from !== to || !simple.test(text)) return false
   const run = node.parentElement
-  if (!run?.matches('p > [data-run="0"]:only-child') || run.childElementCount) return false
+  if (!run?.matches('p > [data-run]:not([data-ui])') || run.childElementCount) return false
   if (
     node.length + (composed ? 0 : text.length) >= longRun &&
     needsParts(composed ? node.data : node.data + text)
   )
     return false
-  const start = Number(run.closest('section')?.dataset.from)
+  const paragraph = run.parentElement!
+  const relative = Number(run.dataset.run)
+  const mixed = !!relative || paragraph.childElementCount > 1
+  const start = Number(run.closest('section')?.dataset.from) + relative
   const offset = from - start
   const contents = run.childNodes.length === 1 ? node.data : run.textContent!
   const local = r.startOffset
@@ -64,8 +67,18 @@ export function projectTyping(
   )
     return false
   const line = source.slice(start, start + length)
-  // A single literal paragraph only. Never infer source from rendered text.
-  if (
+  if (mixed) {
+    // Within a word the adjacent Markdown delimiters cannot change.
+    // Leave objects, nested containers and syntax boundaries to the parser.
+    if (
+      !paragraph.matches('.rendered > p:first-child') ||
+      !offset ||
+      offset >= length ||
+      !/^[\p{L}\p{N}]+$/u.test(line[offset - 1] + text + line[offset]) ||
+      paragraph.querySelector('[data-start],.expose')
+    )
+      return false
+  } else if (
     (source[start + length] && source[start + length] !== '\n') ||
     !line.trim() ||
     (!offset && text.startsWith(' ')) ||
@@ -76,11 +89,15 @@ export function projectTyping(
     // Native IME has already inserted the final conversion. Only reuse the
     // existing node if the entire run matches the expected source edit.
     if (contents !== line.slice(0, offset) + text + line.slice(offset)) return false
-    projected.add(run.parentElement!)
-    return true
+  } else if (contents !== line) return false
+  if (mixed) {
+    for (const next of paragraph.querySelectorAll<HTMLElement>('[data-run]')) {
+      const at = Number(next.dataset.run)
+      if (at > relative) next.dataset.run = String(at + text.length)
+    }
   }
-  if (contents !== line) return false
-  projected.add(run.parentElement!)
+  projected.add(paragraph)
+  if (composed) return true
   node.insertData(local, text)
   const sel = getSelection()!
   sel.collapse(node, local + text.length)

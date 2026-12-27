@@ -1,6 +1,9 @@
 param([string]$Directory)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path '.build/qa').Path
+if ($env:JUNMD_QA_BATCH -cmatch '^run-[a-zA-Z0-9]{6}/[0-9]+$') {
+    $root = (Resolve-Path -LiteralPath (Join-Path $root $env:JUNMD_QA_BATCH)).Path
+}
 $folder = (Resolve-Path -LiteralPath $Directory).Path
 if ((Split-Path $folder -Parent) -ne $root -or (Split-Path $folder -Leaf) -notmatch '^icon-[a-zA-Z0-9]{6}$') {
     throw 'Expected an isolated icon test directory'

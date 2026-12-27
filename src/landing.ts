@@ -53,6 +53,7 @@ export function readingLine(
   section: HTMLElement,
   hit?: Range | null,
   y?: number,
+  starts?: WeakMap<Text, number>,
 ): Spot['line'] {
   const box = view.getBoundingClientRect()
   const line = y ?? box.top + 58
@@ -109,17 +110,25 @@ export function readingLine(
       }
   }
   const tag = container.tagName
-  let at = offset
-  for (const text of textNodes(container)) {
-    if (text === node)
-      return {
-        tag,
-        index: Array.prototype.indexOf.call(section.getElementsByTagName(tag), container),
-        offset: at,
-        y: rect.top - box.top,
-      }
-    at += text.length
+  // Only paragraphs have a single non-nested text owner. A list item can
+  // contain several other owners with their own relative positions.
+  const cache = tag === 'P' ? starts : undefined
+  let start = container.firstChild === node ? 0 : cache?.get(node)
+  if (start === undefined) {
+    let count = 0
+    for (const text of textNodes(container)) {
+      cache?.set(text, count)
+      if (text === node) start = count
+      count += text.length
+    }
   }
+  if (start !== undefined)
+    return {
+      tag,
+      index: Array.prototype.indexOf.call(section.getElementsByTagName(tag), container),
+      offset: start + offset,
+      y: rect.top - box.top,
+    }
 }
 
 export function lineScroll(view: HTMLElement, section: HTMLElement, line: NonNullable<Spot['line']>) {

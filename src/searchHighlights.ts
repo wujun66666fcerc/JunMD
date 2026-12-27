@@ -14,7 +14,7 @@ function fragmentRange({ node, offset, start, end }: Fragment, from: number, to:
 
 // A source run can cross syntax colours and note boundaries. Conversely,
 // a single text node may span more than one source run after entity decoding.
-function fragments(block: Block, section: Element, source: string, live: boolean) {
+export function fragments(block: Block, section: Element, source: string, live: boolean) {
   const parts: Fragment[] = []
   function add(owner: Element, runs: number[]) {
     const single = owner.firstChild
@@ -79,6 +79,19 @@ function fragments(block: Block, section: Element, source: string, live: boolean
   return parts
 }
 
+// First fragment intersecting or following a source offset. A link
+// destination may have no visible characters at all.
+export function firstFragment(parts: Fragment[], at: number) {
+  let lo = 0,
+    hi = parts.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (parts[mid].end <= at) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
 // Cache only visited sections, and only for the current rendered document.
 // The cursor advances in source order even across invisible destinations.
 export function projectMatches(paper: HTMLElement, blocks: Block[], source: string, live: boolean) {
@@ -86,6 +99,8 @@ export function projectMatches(paper: HTMLElement, blocks: Block[], source: stri
   return (hits: number[], size: number, lengths?: number[]) => {
     const all = new Highlight()
     const matched: Fragment[] = []
+    let previous: StaticRange | undefined,
+      painted = -1
     const end = (i: number) => hits[i] + (lengths?.[i] ?? size)
     let i = 0
     for (let b = 0; b < blocks.length && i < hits.length; b++) {
@@ -106,18 +121,30 @@ export function projectMatches(paper: HTMLElement, blocks: Block[], source: stri
         for (let j = i; j < hits.length && hits[j] < part.end; j++) {
           const first = hits[j]
           while (end(j) < part.end && hits[j + 1] === end(j)) j++
-          all.add(fragmentRange(part, first, end(j)))
+          let range = fragmentRange(part, first, end(j))
+          if (
+            previous &&
+            painted === Math.max(first, part.start) &&
+            range.startOffset === 0 &&
+            previous.endContainer === part.node.previousSibling &&
+            previous.endOffset === (previous.endContainer as Text).length
+          ) {
+            all.delete(previous)
+            range = new StaticRange({
+              startContainer: previous.startContainer,
+              startOffset: previous.startOffset,
+              endContainer: part.node,
+              endOffset: range.endOffset,
+            })
+          }
+          all.add(range)
+          previous = range
+          painted = Math.min(end(j), part.end)
         }
       }
     }
     function current(hit: number) {
-      let lo = 0,
-        hi = matched.length
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1
-        if (matched[mid].end <= hits[hit]) lo = mid + 1
-        else hi = mid
-      }
+      const lo = firstFragment(matched, hits[hit])
       const ranges: StaticRange[] = []
       for (let j = lo; j < matched.length && matched[j].start < end(hit); j++)
         ranges.push(fragmentRange(matched[j], hits[hit], end(hit)))

@@ -15,7 +15,7 @@ import { formatCode, formatRange } from './codeBlock'
 import { resizeDrag, trimResizeEnd } from './resizeDrag'
 import { zoomKey, zoomDrag, restoreZoom } from './codeZoom'
 import { ClipboardPaste, Code, Link2, Sigma, ListTree, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
-import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
 import { Arrow, Btn, drag, Sidebar, Welcome } from './common'
@@ -71,7 +71,8 @@ import {
 } from './store'
 
 import { AutoPairs, pairKey } from './pairInput'
-import { align, Rail, showLine } from './scroll'
+import { align, Rail, showLine, hitSource, passage, projectedGlyph, documentLayout } from './scroll'
+import { layoutParts, layoutText, longRun } from './textRuns'
 import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
 import { dragMedia, mediaItem } from './mediaDrag'
@@ -169,7 +170,11 @@ const Output = memo(function Output({ html }: { html: string }) {
       const next = document.createElement('template')
       next.innerHTML = html
       const first = next.content.firstChild
-      if (first && paragraph.isEqualNode(first)) {
+      // Joining runs on the actual paragraph would discard the active caret.
+      const sample =
+        paragraph.firstElementChild?.childNodes.length === 1 ? paragraph : paragraph.cloneNode(true)
+      if (sample !== paragraph) sample.normalize()
+      if (first && sample.isEqualNode(first)) {
         first.remove()
         while (paragraph.nextSibling) paragraph.nextSibling.remove()
         root.append(next.content)
@@ -177,6 +182,7 @@ const Output = memo(function Output({ html }: { html: string }) {
       }
     }
     if (!updateMedia(root, html)) root.innerHTML = html
+    if (html.length >= longRun) layoutText(root)
   }
   return <div className="rendered" ref={render} />
 })
@@ -237,7 +243,10 @@ const SourceMirror = memo(function SourceMirror({ blocks, text }: { blocks: Bloc
     <div className="mirror" aria-hidden="true">
       {blocks.map((b, i) => (
         <span key={i} data-from={b.from}>
-          {text.slice(b.from, blocks[i + 1]?.from ?? text.length) + (i === blocks.length - 1 ? '\u200b' : '')}
+          {layoutParts(
+            text.slice(b.from, blocks[i + 1]?.from ?? text.length) +
+              (i === blocks.length - 1 ? '\u200b' : ''),
+          )}
         </span>
       ))}
     </div>
@@ -500,6 +509,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   const releaseLine = useRef<(() => void) | null>(null)
   const sync = useRef(new WeakMap<HTMLElement, number>())
   const scrollLeader = useRef<HTMLElement | null>(null)
+  const columnWidth = useRef(0)
+  function rewrapping() {
+    return !!sourceView.current && !!scroll.current && scroll.current.clientWidth !== columnWidth.current
+  }
   // A blank-area double click has no reading row to preserve. Reveal the
   // insertion point instead of restoring the old scroll offset after mounting.
   const targetSpot = useRef<
@@ -509,6 +522,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         y: number
         line?: ReturnType<typeof readingLine>
         lineY?: number
+        sourceY?: number
         row?: number
         anchor?: ReturnType<typeof readAnchor>
       }
@@ -681,21 +695,31 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   function section(at: number) {
     return nearest(at)
   }
+  // Match the annotation effect below. A range can acquire new text nodes
+  // even when the Markdown has not changed.
+  const noteKey = JSON.stringify(
+    notes.visible.map((n) => [n.id, n.color, n.kind, n.at, n.quote, n.pictures, n.imagesOnly]),
+  )
+  const layout = useMemo(
+    () => documentLayout(blocks, d.text, raw, live),
+    [blocks, d.text, raw, live, noteKey, p.mode, s.prefs.theme, revision],
+  )
+  const alignColumns = useEffectEvent((from: HTMLElement, to: HTMLElement) => align(from, to, layout))
   function couple(view: HTMLDivElement) {
     const sc = scroll.current,
       source = sourceView.current
-    if (!sc || !source || restoring.current) return
+    if (!sc || !source || restoring.current || rewrapping()) return
     const expected = sync.current.get(view)
     sync.current.delete(view)
     if (expected === view.scrollTop) return
     scrollLeader.current = view
     const other = view === sc ? source : sc
-    align(view, other)
+    align(view, other, layout)
     sync.current.set(other, other.scrollTop)
   }
   function capture() {
     const sc = scroll.current
-    if (!sc || restoring.current || p.doc !== d.id || restoredHere(sc)) return
+    if (!sc || restoring.current || p.doc !== d.id || restoredHere(sc) || rewrapping()) return
     applied.current = null
     const y = sc.scrollTop,
       ratio = y / Math.max(1, sc.scrollHeight - sc.clientHeight)
@@ -708,7 +732,13 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (raw) p.spot.rawProgress = p.spot.dy / n.offsetHeight
       if (!isEdit && n.firstElementChild?.firstElementChild?.classList.contains('codebox'))
         p.spot.codeProgress = p.spot.dy / n.offsetHeight
-      else if (!isEdit && n.offsetHeight > 58) p.spot.line = readingLine(sc, n)
+      else if (!live && !raw && n.offsetHeight > 58) {
+        const y =
+          sourceView.current && n.offsetHeight > sc.clientHeight * 2
+            ? sc.getBoundingClientRect().top + sc.clientHeight * 0.32
+            : undefined
+        p.spot.line = readingLine(sc, n, undefined, y, layout.lines)
+      }
     }
     setOffset(p.spot.offset)
     schedule()
@@ -724,6 +754,21 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         sync.current.set(sc, sc.scrollTop)
       }
       return
+    }
+    const pin = targetSpot.current
+    if (pin?.sourceY !== undefined && input.current) {
+      showLine(input.current, pin.at, true, pin.sourceY)
+      if (raw) return
+    }
+    if (pin?.sourceY !== undefined && !pin.line && !isEdit) {
+      const item = section(pin.at)
+      const block = item && blocks[Number(item.dataset.block)]
+      const point = block && projectedGlyph(block, item, d.text, pin.at)
+      const rect = point && point.getBoundingClientRect()
+      if (point && rect?.height) {
+        const line = readingLine(sc, item, point, rect.top + rect.height / 2)
+        if (line) pin.line = { ...line, y: pin.sourceY }
+      }
     }
     if (targetSpot.current && !raw) {
       const { at, y, row, lineY, line } = targetSpot.current
@@ -763,7 +808,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       if (!isEdit && spot.codeProgress !== undefined) dy = spot.codeProgress * n.offsetHeight
       else if (dy > n.offsetHeight) dy = Math.max(0, n.offsetHeight - sc.clientHeight * 0.65)
     }
-    const line = !isEdit && n && spot.line ? lineScroll(sc, n, spot.line) : undefined
+    const line = !live && !raw && n && spot.line ? lineScroll(sc, n, spot.line) : undefined
     const target = spot.y === 0 ? 0 : (line ?? (n ? blockTop(n) + dy : spot.y))
     sc.scrollTop = target
     // Keep the requested section through *all* intermediate layouts, even
@@ -773,7 +818,16 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       !isEdit && !code && spot.y > 0 && spot.rawProgress === undefined ? { spot, y: sc.scrollTop } : null
     setOffset(spot.offset)
   }
-  function finish(switchingToRead = false) {
+  function finish(switchingToRead?: boolean) {
+    const view = scroll.current
+    if (switchingToRead !== undefined && !live && !targetSpot.current && view && view.scrollTop > 0) {
+      const item = nearest(view.scrollTop + view.clientHeight * 0.32, true)
+      const block = item && blocks.findLast((b) => b.from <= Number(item.dataset.from))
+      if (item && block) {
+        const point = passage(view, item, block, raw, d.text, !isEdit ? lastSelection.current?.at : undefined)
+        if (point) targetSpot.current = point
+      }
+    }
     // Ctrl+E has no click. Prefer the caret only while it is in view.
     if (switchingToRead && live && !targetSpot.current && scroll.current && paper.current) {
       const sc = scroll.current
@@ -1407,7 +1461,13 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   })
   useLayoutEffect(() => {
     if ((!input.current && !live) || d.missing || s.active !== p.id) return
-    caret.current ??= lastSelection.current ?? { at: p.spot.offset, end: p.spot.offset }
+    const point = targetSpot.current
+    const at = point && point !== 'end' && point.sourceY !== undefined ? point.at : undefined
+    const prior = lastSelection.current
+    caret.current ??=
+      at !== undefined && at !== prior?.at
+        ? { at, end: at }
+        : (prior ?? { at: p.spot.offset, end: p.spot.offset })
     applyCaret()
   }, [p.mode, p.doc, d.missing, live])
   useLayoutEffect(() => {
@@ -1433,11 +1493,6 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     }
   }, [p.mode, d.missing, live])
 
-  // Reattaching a lost quote can change only its offset. An identical quote
-  // at two positions must still redraw as soon as the reader chooses one.
-  const noteKey = JSON.stringify(
-    notes.visible.map((n) => [n.id, n.color, n.kind, n.at, n.quote, n.pictures, n.imagesOnly]),
-  )
   const hadAnnotations = useRef(false)
   useLayoutEffect(() => {
     if (!paper.current || raw) return
@@ -1500,6 +1555,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     restoring.current = true
     applied.current = null
     scrollLeader.current = null
+    columnWidth.current = el.clientWidth
     restore()
     // The new layout may still be measuring notes, pictures or diagrams.
     // Until the reader acts, keep the clicked line instead of replacing it
@@ -1606,8 +1662,15 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       // Late images and diagrams can resize the preview without either pane
       // emitting scroll. Focus may still be in the textarea after a wheel scroll.
       const source = sourceView.current
-      if (source && scrollLeader.current === source) {
-        align(source, el)
+      if (source && rewrapping()) {
+        columnWidth.current = el.clientWidth
+        restore()
+        applied.current = { spot: p.spot, y: el.scrollTop }
+        alignColumns(el, source)
+        sync.current.set(el, el.scrollTop)
+        sync.current.set(source, source.scrollTop)
+      } else if (source && scrollLeader.current === source) {
+        alignColumns(source, el)
         sync.current.set(el, el.scrollTop)
       } else if (
         (scrollLeader.current === el || !input.current || document.activeElement !== input.current) &&
@@ -1616,7 +1679,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         restore()
     })
     if (paper.current) observer.observe(paper.current)
-    if (!isEdit) observer.observe(el)
+    if (!isEdit || sourceView.current) observer.observe(el)
     const initialY = el.scrollTop
     let settled = 0
     const id = requestAnimationFrame(() => {
@@ -2742,8 +2805,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     searching,
     flash: !find && !isEdit && s.active === p.id ? flash : undefined,
     text: d.text,
-    // Rebuild the projection whenever the DOM or note ranges have changed.
-    layout: useMemo(() => ({ blocks, raw, live }), [blocks, noteKey, p.mode, live, s.prefs.theme, revision]),
+    layout,
     paper,
     scroll,
     input,
@@ -2769,22 +2831,14 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       y = e.clientY
     const box = view.getBoundingClientRect()
     if (view.classList.contains('sourceScroll')) {
-      const mirror = view.querySelector<HTMLElement>('.mirror')!
-      mirror.classList.add('hit')
-      const pos = document.caretRangeFromPoint(x, y)
-      mirror.classList.remove('hit')
-      if (pos && mirror.contains(pos.startContainer)) {
-        const span = pos.startContainer.parentElement!
-        const at = Number(span.dataset.from) + pos.startOffset
-        const line = pos.getBoundingClientRect()
-        if (Number.isFinite(at))
-          return {
-            at: Math.min(d.text.length, atLine(d.text, at)),
-            y: line.top,
-            x: box.left,
-            width: box.width,
-          }
-      }
+      const hit = hitSource(view, x, y)
+      if (hit)
+        return {
+          at: Math.min(d.text.length, atLine(d.text, hit.at)),
+          y: hit.rect.top,
+          x: box.left,
+          width: box.width,
+        }
     } else {
       const node = nearest(y - box.top + view.scrollTop, true)
       const block = blocks[Number(node?.dataset.block)]

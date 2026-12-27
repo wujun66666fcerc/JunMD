@@ -84,10 +84,33 @@ try {
     await page.keyboard.insertText(prefix)
     await page.waitForFunction((n) => window.log.length >= n, ++changes, { timeout: 10000 })
     const marks = await page
-      .locator('.paper.edit mark')
-      .evaluateAll((nodes) =>
-        nodes.map((el) => [el.dataset.note, el.previousSibling?.textContent.slice(-12), el.textContent]),
-      )
+      .locator('.paper.edit p')
+      .first()
+      .evaluate((el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        const matches = new Map()
+        let offset = 0
+        while (walker.nextNode()) {
+          const node = walker.currentNode,
+            id = node.parentElement.closest('mark')?.dataset.note
+          if (id) {
+            let match = matches.get(id)
+            if (!match) {
+              match = { id, start: offset, content: '' }
+              matches.set(id, match)
+            }
+            if (match.start + match.content.length !== offset) throw Error('discontiguous single-word mark')
+            match.content += node.data
+          }
+          offset += node.length
+        }
+        const plain = el.textContent
+        return [...matches.values()].map(({ id, start, content }) => [
+          id,
+          plain.slice(start - 12, start),
+          content,
+        ])
+      })
     assert.equal(marks.length, count)
     for (const [id, before, content] of marks) {
       assert.equal(content, word)

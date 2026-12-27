@@ -17,6 +17,7 @@ import { cellText, tableGap, type Command } from './table'
 import { enter, erase, imageList, listErase, quoteErase, type Edit } from './writing'
 import { emit, projectionPending, toast } from './store'
 import { flushSync } from 'react-dom'
+import { localOffset, longRun, needsParts } from './textRuns'
 
 // An ordinary insertion changes neither the start of this paragraph nor
 // any Markdown delimiters. A later action can use other sections, so refresh
@@ -35,15 +36,22 @@ export function projectTyping(
   const node = r?.startContainer
   if (!r?.collapsed || !(node instanceof Text)) return false
   const run = node.parentElement
-  if (!run?.matches('p > [data-run="0"]:only-child') || run.childNodes.length !== 1) return false
+  if (!run?.matches('p > [data-run="0"]:only-child') || run.childElementCount) return false
+  if (
+    node.length + (composed ? 0 : text.length) >= longRun &&
+    needsParts(composed ? node.data : node.data + text)
+  )
+    return false
   const start = Number(run.closest('section')?.dataset.from)
   const offset = from - start
-  const length = node.length - (composed ? text.length : 0)
+  const contents = run.childNodes.length === 1 ? node.data : run.textContent!
+  const local = r.startOffset
+  const length = contents.length - (composed ? text.length : 0)
   if (
     !Number.isInteger(start) ||
     offset < 0 ||
     offset > length ||
-    r.startOffset !== offset + (composed ? text.length : 0)
+    localOffset(node, local) !== offset + (composed ? text.length : 0)
   )
     return false
   const line = source.slice(start, start + length)
@@ -58,15 +66,15 @@ export function projectTyping(
   if (composed) {
     // Native IME has already inserted the final conversion. Only reuse the
     // existing node if the entire run matches the expected source edit.
-    if (node.data !== line.slice(0, offset) + text + line.slice(offset)) return false
+    if (contents !== line.slice(0, offset) + text + line.slice(offset)) return false
     projected.add(run.parentElement!)
     return true
   }
-  if (node.data !== line) return false
+  if (contents !== line) return false
   projected.add(run.parentElement!)
-  node.insertData(offset, text)
+  node.insertData(local, text)
   const sel = getSelection()!
-  sel.collapse(node, offset + text.length)
+  sel.collapse(node, local + text.length)
   revealCaret(root, sel.getRangeAt(0))
   return true
 }

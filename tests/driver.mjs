@@ -4,7 +4,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-export const root = path.resolve('.build', 'qa')
+import { reportProfile } from './qaProfiles.mjs'
+const qa = path.resolve('.build', 'qa')
+const batch = process.send && process.env.JUNMD_QA_BATCH
+export const root = batch && /^run-[a-zA-Z0-9]{6}\/\d+$/.test(batch) ? path.join(qa, batch) : qa
+const owned = new Set()
 const isolate = process.platform === 'win32' && process.env.JUNMD_TEST_ISOLATE !== '0'
 fs.mkdirSync(root, { recursive: true })
 // Simulate another editor on an existing file. Windows can deny opening
@@ -83,12 +87,14 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
   // name, contents or clipboard. Survives abrupt termination of Node itself.
   const phase = (event) =>
     fs.appendFileSync(
-      path.join(root, 'sessions.log'),
+      path.join(qa, 'sessions.log'),
       [new Date().toISOString(), path.basename(process.argv[1] || 'node'), process.pid, event].join(' ') +
         '\n',
     )
   phase('launch ' + process.version + ' libuv ' + process.versions.uv)
   const home = path.join(root, profile)
+  const folder = path.join(home, 'WebView')
+  if (root !== qa && !process.env.JUNMD_QA_KEEP_WEBVIEW && !fs.existsSync(folder)) owned.add(folder)
   // Unrelated scenarios start with onboarding already seen, like a returning reader.
   const marker = path.join(home, 'tour-version')
   if (!tour && !fs.existsSync(marker)) {
@@ -126,6 +132,7 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
       if (url && url !== previous) {
         phase('connecting to WebView')
         const connected = await chromium.connectOverCDP(url, { timeout: 8000 })
+        if (owned.has(folder)) process.send(await reportProfile(connected, folder))
         previous = url
         phase('connected to WebView')
         return connected
@@ -173,7 +180,7 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
       )
     const shot = async (name) => {
       await delay(350)
-      await page.screenshot({ path: path.join(root, name + '.png') })
+      await page.screenshot({ path: path.join(qa, name + '.png') })
     }
     const quit = async (crash = false) => {
       phase(crash ? 'simulate interruption' : 'test cleanup')

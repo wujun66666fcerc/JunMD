@@ -4,6 +4,7 @@ import { edgeVelocity } from './dragScroll'
 import { pictureSpan } from './sourceMap'
 import type { Block } from './markdown'
 import { atLine, moveFormula, moveMedia } from './mediaMove'
+import { hitSource, caretRect } from './scroll'
 
 type Item = {
   index: number
@@ -72,11 +73,7 @@ function textPoint(node: Text, offset: number, x: number, y: number, resolve: Of
   const r = document.createRange()
   r.setStart(node, offset)
   r.collapse(true)
-  // At a soft wrap a single source offset has two visual caret positions.
-  let box: DOMRect | undefined
-  for (const rect of r.getClientRects()) {
-    if (!box || Math.abs(rect.top + rect.height / 2 - y) < Math.abs(box.top + box.height / 2 - y)) box = rect
-  }
+  const box = caretRect(r, y)
   if (!box?.height) return
   const code = node.parentElement!.closest('code')
   if (code) {
@@ -163,19 +160,9 @@ function hitLine(el: Element, x: number, y: number, text: string, resolve: Offse
 }
 
 function mirrorPoint(view: HTMLElement, x: number, y: number, text: string) {
-  const mirror = view.querySelector<HTMLElement>('.mirror')!
-  mirror.classList.add('hit')
-  try {
-    const pos = document.caretRangeFromPoint(x, y)
-    if (!pos || !mirror.contains(pos.startContainer)) return
-    const span = pos.startContainer.parentElement!
-    const at = Number(span.dataset.from) + pos.startOffset
-    if (Number.isFinite(at)) return bar(Math.min(text.length, at), pos.getBoundingClientRect())
-  } finally {
-    mirror.classList.remove('hit')
-  }
+  const hit = hitSource(view, x, y)
+  if (hit) return bar(Math.min(text.length, hit.at), hit.rect)
 }
-
 function destination(
   view: HTMLElement,
   x: number,

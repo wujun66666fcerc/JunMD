@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 
 const dir = fs.mkdtempSync(path.join(root, 'dense-')),
   file = path.join(dir, '长文.md')
-const text = 'A'.repeat(48000) + 'b\n\n' + '甲'.repeat(15000) + '\n'
+const mixed = '季7'.repeat(6000)
+const text = 'A'.repeat(48000) + 'b\n\n' + '甲'.repeat(15000) + '\n\n' + mixed + '\n'
 fs.writeFileSync(file, text)
 const { page, quit, errors } = await launch([file], path.basename(dir) + '/data')
 const key = (k) => page.keyboard.press(k)
@@ -14,6 +15,18 @@ const count = page.locator('.find small')
 try {
   await page.waitForSelector('.paper.read')
   await key('Control+f')
+  await query.fill('季7')
+  assert.equal(await count.innerText(), '1/6000')
+  const dense = await page.evaluate(() => {
+    const ranges = [...CSS.highlights.get('find-matches')]
+    const r = new Range()
+    const [first] = ranges
+    r.setStart(first.startContainer, first.startOffset)
+    r.setEnd(first.endContainer, first.endOffset)
+    return { size: ranges.length, content: r.toString(), split: first.startContainer !== first.endContainer }
+  })
+  assert.equal(dense.size, 1, 'one background across adjacent text nodes')
+  assert(dense.split && dense.content === mixed)
   const start = Date.now()
   await query.fill('a')
   assert.equal(await count.innerText(), '1/48000')

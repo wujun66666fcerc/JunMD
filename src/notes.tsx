@@ -20,6 +20,8 @@ import { TagEditor, type TagEntry, TagList } from './tags'
 import { textIndex, textNodes } from './content'
 import type { Block } from './markdown'
 import { projectMatches } from './searchHighlights'
+import { sourcePoint } from './scroll'
+import { layoutText } from './textRuns'
 import { Mark, Pane, uid } from './model'
 import { anchor, positionNotes } from './noteAnchors'
 import { actions, ask, change, emit, managed, meta, mode, push, s, toast, ui } from './store'
@@ -322,8 +324,15 @@ const point = (rect: DOMRect, w = 334, h = 280) => ({
   y: Math.max(8, rect.bottom + h > innerHeight ? rect.top - h - 6 : rect.bottom + 6),
 })
 export function annotate(root: HTMLElement, notes: Mark[]) {
-  root.querySelectorAll('mark').forEach((n) => n.replaceWith(...n.childNodes))
-  root.normalize()
+  const parents = new Set<Element>()
+  for (const n of root.querySelectorAll('mark')) {
+    parents.add(n.parentElement!)
+    n.replaceWith(...n.childNodes)
+  }
+  for (const parent of parents) {
+    parent.normalize()
+    layoutText(parent)
+  }
   const photos = [...root.querySelectorAll<HTMLElement>('.photo')]
   for (const img of photos) {
     delete img.dataset.note
@@ -387,7 +396,16 @@ export function annotate(root: HTMLElement, notes: Mark[]) {
         tag.append(part)
         part = tag
       }
-      fragment.append(part)
+      // Keep one continuous outline across adjacent layout text nodes.
+      const before = at === offset && node.previousSibling
+      if (
+        part instanceof HTMLElement &&
+        before instanceof HTMLElement &&
+        before.tagName === 'MARK' &&
+        before.dataset.note === part.dataset.note
+      )
+        before.append(...part.childNodes)
+      else fragment.append(part)
       at = until
     }
     if (fragment) node.replaceWith(fragment)
@@ -481,12 +499,10 @@ export function useNotes(
       const quote = text.plain.slice(at, text.offset(last.endContainer, last.endOffset))
       if (!quote.trim()) return setSel(null)
       const mirror = writer.parentElement!.querySelector<HTMLElement>('.mirror')!
-      const spans = [...mirror.querySelectorAll<HTMLElement>('[data-from]')]
-      const index = spans.findLastIndex((el) => Number(el.dataset.from) <= from)
-      if (index < 0) return setSel(null)
-      const local = from - Number(spans[index].dataset.from)
+      const source = sourcePoint(mirror, from)
+      if (!source) return setSel(null)
       const range = document.createRange()
-      range.setStart(spans[index].firstChild!, local)
+      range.setStart(source.node, source.index)
       range.collapse(true)
       setSel({ ...point(range.getBoundingClientRect(), 350, 56), at, quote })
       return

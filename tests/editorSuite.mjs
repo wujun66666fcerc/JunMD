@@ -91,6 +91,8 @@ const checks = [
   'linkWindow',
   'footnoteLinks',
   'editSafety',
+  'taskClicks',
+  'taskClicks --compare',
   'findKeys',
   'findLong',
   'findVisibility',

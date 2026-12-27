@@ -1131,6 +1131,9 @@ button[aria-haspopup='true'][aria-expanded='true'] {
   list-style: none;
 }
 .rendered input[type='checkbox'] {
+  margin-left: 0;
+}
+.rendered :is(li, li > p:first-child) > input[type='checkbox'] {
   margin-left: -1.5em;
 }
 .paper:not(.edit) .rendered input {

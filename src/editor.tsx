@@ -2699,6 +2699,23 @@ function Reader({
       if (act === 'formatCode') return prettyCode(tool)
       return
     }
+    // A checkbox can receive a click without collapsing a text selection.
+    // Commit the Markdown edit before the general selection guard below.
+    if (el.matches('input[type=checkbox]')) {
+      e.preventDefault()
+      const index = Number(el.dataset.start)
+      if (!isEdit || raw || !Number.isInteger(index) || !/^\[[ xX]\]$/.test(d.text.slice(index, index + 3)))
+        return
+      const from = index + 1,
+        to = index + 2
+      const text = d.text[from] === ' ' ? 'x' : ' '
+      const [undoCaret, undoEnd] = live && selection() ? range() : []
+      // In comparison mode a preview selection must not replace the
+      // writer's caret or undo range.
+      if (input.current && selection()) window.getSelection()?.removeAllRanges()
+      commit({ from, to, text, undoCaret, undoEnd }, false, input.current ? { from, to } : undefined)
+      return
+    }
     if (a) e.preventDefault()
     const sc = scroll.current
     const section = el.closest('section')
@@ -2796,16 +2813,6 @@ function Reader({
     if (a && (!live || e.ctrlKey))
       return follow(a.dataset.href || a.getAttribute('href') || '', p, !!a.dataset.wiki)
     if (!isEdit || raw) return
-    if (el.matches('input[type=checkbox]')) {
-      const index = Number(el.dataset.start)
-      if (Number.isInteger(index) && /^\[[ xX]\]$/.test(d.text.slice(index, index + 3))) {
-        const from = index + 1,
-          to = index + 2
-        const text = d.text[from] === ' ' ? 'x' : ' '
-        commit({ from, to, text }, false, input.current ? { from, to } : undefined)
-      }
-      return
-    }
     if (live) {
       const empty = el.closest('pre')?.querySelector<HTMLElement>('.stop')
       if (empty) return begin(Number(section!.dataset.from) + Number(empty.dataset.run))

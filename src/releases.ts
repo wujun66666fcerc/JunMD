@@ -5,6 +5,15 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.10.24',
+    {
+      修复: [
+        '选中文字后勾选或取消待办，保存时保留新的状态，撤销能恢复原来的内容。',
+        '源码对照栏里，独立待办的复选框不再被分隔条挡住。',
+      ],
+    },
+  ],
+  [
     '1.10.23',
     {
       优化: ['长文含有链接、加粗、手动换行或脚注时，在段落中连续输入更流畅。'],

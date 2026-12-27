@@ -120,11 +120,64 @@ try {
   await btn('写心得').click()
   assert.equal(await page.locator('.bubble textarea').inputValue(), '原有内容')
   assert.equal(await page.locator('mark[data-note]').count(), 1)
+  const id = await page.locator('mark[data-note]').getAttribute('data-note')
+  await btn('天蓝').click()
+  await page.locator('.bubble input').fill('同文')
+  const relocate = btn('重新关联')
+  assert.equal(await relocate.count(), 1, '已有心得应能主动更换原句')
+  await app.shot('note-move')
+  await relocate.click()
+  await page.keyboard.press('Escape')
+  await select(1)
+  assert.equal(await btn('关联到此处').count(), 0)
+  await page.keyboard.press('Escape')
+  const marked = page.locator('mark.pen')
+  assert.equal(await page.locator('.paper p').nth(3).locator('mark.pen').count(), 1)
+  await marked.click()
+  await btn('移除标签 同文').waitFor()
+  await relocate.focus()
+  await page.keyboard.press('Enter')
+  await select(1)
+  await btn('关联到此处').click()
+  assert.equal(await page.locator('.paper p').nth(1).locator('mark.pen').count(), 1)
+  assert.equal(await page.locator('.paper p').nth(3).locator('mark.pen').count(), 0)
+  assert.equal(await marked.getAttribute('data-note'), id)
+  assert.equal(await page.locator('.bubble textarea').inputValue(), '原有内容')
+  assert.equal(await btn('天蓝').getAttribute('aria-pressed'), 'true')
+  await btn('移除标签 同文').waitFor()
   await btn('完成').click()
+  await delay(480)
+  const saved = JSON.parse(fs.readFileSync(path.join(root, profile, 'workspace.json')))
+  const note = Object.values(saved.records)
+    .flatMap((r) => r.notes)
+    .find((n) => n.id === id)
+  assert.deepEqual(note.tags, ['同文'])
+  assert.equal(note.memo, '原有内容')
+  assert.equal(note.kind, 'pen')
+  assert.equal(
+    note.at,
+    await marked.evaluate((el) => el.closest('.paper').textContent.indexOf(el.textContent)),
+  )
+  assert.equal(note.repeat.index, 0)
+  assert.equal(fs.readFileSync(file, 'utf8').split(repeated).length, 3)
+  console.log(
+    'PASS move an existing note by keyboard, preserving memo, pen, color, tags and original on cancel',
+  )
   assert.deepEqual(errors, [])
   console.log(
     'PASS disambiguate repeated images, orphan safety, cancel/restore annotation, undo Markdown independently',
   )
 } finally {
   await app.quit()
+}
+
+const again = await launch([file], profile)
+try {
+  const target = again.page.locator('.paper p').nth(1).locator('mark.pen')
+  await target.click()
+  assert.equal(await again.page.locator('.bubble textarea').inputValue(), '原有内容')
+  assert.equal(await again.page.getByRole('button', { name: '移除标签 同文' }).count(), 1)
+  assert.deepEqual(again.errors, [])
+} finally {
+  await again.quit()
 }

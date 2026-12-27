@@ -98,7 +98,8 @@ dialog.tourWindow[open] {
   z-index: 900;
 }
 .practicing [data-lesson='search'] .global header {
-  margin-bottom: 54px;
+  /* Leave room for both the cue and its 6px entrance below the input. */
+  margin-bottom: 62px;
 }
 .practicing [data-lesson='export'] .exportChoices > p {
   color: var(--accent);

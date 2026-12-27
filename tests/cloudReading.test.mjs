@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import {
   parsePoint,
   parseStudy,
+  serializeStudy,
   annotationValues,
   mergeStudy,
   applyStudy,
@@ -39,6 +40,28 @@ const note = {
 const local = (memo = '心得', tags = ['待读']) =>
   annotationValues({ tags, notes: memo ? [{ ...note, memo }] : [] })
 const begin = mergeStudy(a, [], [], local()).base
+test('unlinked annotations can sync and reattach without blocking other notes or tags', () => {
+  const loose = { ...note, at: -1, id: 'unlinked', memo: '原句已删除' }
+  const doc = { notes: [loose, note], tags: ['待读'] }
+  const initial = mergeStudy(a, [], [], annotationValues(doc)).writes
+  const json = serializeStudy(a, { [id]: initial })
+  const wire = JSON.parse(json).docs[id].find((row) => row.key === 'n:unlinked').value
+  assert(wire.at >= 0 && wire.at <= 1e9)
+  const page = parseStudy(a, json)[id]
+  const peer = { notes: [], tags: [] }
+  applyStudy(peer, page)
+  assert.equal(peer.notes[0].at, -1)
+  assert.equal(peer.notes[0].memo, loose.memo)
+  assert.equal(peer.notes[1].at, note.at)
+  assert.deepEqual(peer.tags, doc.tags)
+  assert.equal(mergeStudy(b, [page], page, annotationValues(peer)).writes.length, 0)
+  peer.notes[0].at = 4
+  const update = mergeStudy(b, [page], page, annotationValues(peer)).writes
+  assert.equal(update.length, 1)
+  assert.equal(update[0].value.at, 4)
+  for (const at of [-2, -0.5, 1.1, NaN, Infinity])
+    assert.throws(() => annotationValues({ tags: [], notes: [{ ...note, at }] }))
+})
 test('document tags and notes propagate, no machine settings, idempotent', () => {
   const doc = { tags: [], notes: [] }
   const { base, writes } = mergeStudy(b, [begin], [], annotationValues(doc))
@@ -50,6 +73,33 @@ test('document tags and notes propagate, no machine settings, idempotent', () =>
   doc.notes[0].tags.push('补充')
   assert.equal(mergeStudy(b, [begin], base, annotationValues(doc)).writes.length, 1)
   assert.equal(mergeStudy(a, [begin], begin, local()).writes.length, 0)
+})
+test('duplicate quote hints survive v1 sync without becoming independent memo edits', () => {
+  const repeat = { copies: 2, index: 1, shared: 2 }
+  const original = { ...note, at: -1, before: '前文', after: '后文', repeat: { ...repeat, private: 'omit' } }
+  const values = annotationValues({ notes: [original], tags: [] })
+  const sent = mergeStudy(a, [], [], values).writes
+  const json = serializeStudy(a, { [id]: sent })
+  assert(!json.includes('omit'))
+  const page = parseStudy(a, json)[id]
+  const doc = { notes: [], tags: [] }
+  applyStudy(doc, page)
+  assert.deepEqual(doc.notes[0].repeat, repeat)
+  const legacy = structuredClone(page)
+  delete legacy[0].value.repeat
+  const update = mergeStudy(b, [legacy], page, values)
+  assert.equal(update.writes.length, 0)
+  applyStudy(doc, update.base)
+  assert.deepEqual(doc.notes[0].repeat, repeat)
+  assert.equal(mergeStudy(b, [page], legacy, new Map([['n:first', legacy[0].value]])).writes.length, 0)
+  for (const bad of [{ index: 2 }, { copies: 0 }, { shared: 5 }, { index: -1 }, { shared: 1.5 }]) {
+    const wire = JSON.parse(json)
+    Object.assign(wire.docs[id][0].value.repeat, bad)
+    assert.throws(() => parseStudy(a, JSON.stringify(wire)))
+  }
+  const altered = structuredClone(legacy)
+  altered[0].value.memo = '无版本记录的变更'
+  assert.throws(() => mergeStudy(b, [altered], page, values), /版本不符/)
 })
 test('independent tag and note edits merge, deletes survive a stale device', () => {
   const edits = mergeStudy(b, [begin], begin, local('乙', [])).writes

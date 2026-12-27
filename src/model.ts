@@ -6,6 +6,7 @@ export type Mark = {
   at: number
   before: string
   after: string
+  repeat?: { copies: number; index: number; shared: number }
   kind: 'highlight' | 'pen'
   color: string
   memo: string
@@ -314,41 +315,7 @@ export function relative(file: string, folder: string) {
   return [...a.map(() => '..'), ...b].join('/')
 }
 export const imgUrl = (src: string) => (web(src) ? src : 'https://img.junmd.test/?' + encodeURIComponent(src))
-export function anchor(n: Mark, text: string, at: number) {
-  n.at = at
-  n.before = text.slice(Math.max(0, at - 40), at)
-  n.after = text.slice(at + n.quote.length, at + n.quote.length + 40)
-}
-export function locate(n: Mark, text: string) {
-  if (!n.quote) return -1
-  // Partial workspace records can lack one or both context strings.
-  // In that case require a unique best match, even at the recorded offset.
-  const before = n.before ?? '',
-    after = n.after ?? ''
-  if (
-    n.before != null &&
-    n.after != null &&
-    n.at >= 0 &&
-    text.slice(n.at, n.at + n.quote.length) === n.quote &&
-    text.slice(Math.max(0, n.at - n.before.length), n.at) === n.before &&
-    text.slice(n.at + n.quote.length, n.at + n.quote.length + n.after.length) === n.after
-  )
-    return n.at
-  let best = -1,
-    result = -1
-  for (let i = text.indexOf(n.quote); i >= 0; i = text.indexOf(n.quote, i + 1)) {
-    let l = 0,
-      r = 0
-    while (l < before.length && text[i - l - 1] === before.at(-1 - l)) l++
-    while (r < after.length && text[i + n.quote.length + r] === after[r]) r++
-    const score = l + r
-    if (score > best) {
-      best = score
-      result = i
-    } else if (score === best) result = -1
-  }
-  return result
-}
+
 export const tags = (s: string) =>
   Array.from(
     new Set(

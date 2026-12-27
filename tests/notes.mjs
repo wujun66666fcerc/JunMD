@@ -219,7 +219,8 @@ try {
   await bubble().waitFor({ state: 'detached' })
   await mark.click()
   assert.deepEqual(await states(), ['记号笔', '天蓝'])
-  assert.deepEqual(await bubble().locator('footer button').allTextContents(), ['删除心得'])
+  assert.deepEqual(await bubble().locator('footer button').allTextContents(), ['重新关联', '删除心得'])
+  assert.deepEqual(await bubble().locator('footer [data-danger]').allTextContents(), ['删除心得'])
   await btn('删除心得', bubble()).click()
   await page.getByRole('dialog').getByText('取消').click()
   assert.equal(await bubble().locator('textarea').inputValue(), '需要复查的思路')
@@ -319,6 +320,11 @@ try {
   await tag().fill(long)
   await tag().press('Enter')
   await app.shot('note-tags-small')
+  await btn('重新关联', bubble()).scrollIntoViewIfNeeded()
+  const left = await btn('重新关联', bubble()).boundingBox()
+  const right = await btn('删除心得', bubble()).boundingBox()
+  assert(left.x + left.width < right.x && Math.abs(left.y - right.y) < 1 && right.y + right.height <= 320)
+  await app.shot('note-footer-dark')
   assert(
     await bubble().evaluate((el) => {
       const r = el.getBoundingClientRect()

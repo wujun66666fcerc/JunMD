@@ -185,16 +185,25 @@ await run(async ({ page, shot, delay }, frame) => {
   await delay(180)
   await f('.notelist>button').click()
   await step('search')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await press('Control+Shift+f')
   await f('.global input').fill('骑行')
   await f('.results button').waitFor()
   await frame.getByText('搜「骑行」，点结果或关闭继续').waitFor()
-  const cue = await f('.tourCue').boundingBox(),
-    filters = await f('.filters').boundingBox()
-  assert(cue.y + cue.height < filters.y)
+  // Check the entire entrance, even when a fast run happens to skip the first frame.
+  const gap = await f('.tourCue').evaluate((cue) => {
+    const rise = cue.getAnimations().find((a) => a.animationName === 'tourRise')
+    const filters = document.querySelector('.filters')
+    const measure = () => filters.getBoundingClientRect().top - cue.getBoundingClientRect().bottom
+    if (!rise) return measure()
+    rise.currentTime = 0
+    const first = measure()
+    rise.finish()
+    return Math.min(first, measure())
+  })
+  assert(gap > 0, 'search guidance crossed into the filters by ' + -gap + 'px')
   await f('.global [aria-label="关闭"]').click()
   await step('split')
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await f('[aria-label="左右分栏"]').click()
   await step('choose')
   await pack.click()

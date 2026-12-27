@@ -2629,12 +2629,15 @@ footer button {
 }
 .bubble footer {
   margin-top: 10px;
+  justify-content: space-between;
 }
 .bubble footer button {
   padding: 5px 8px;
+}
+.bubble footer button[data-danger] {
   color: var(--red);
 }
-.bubble footer button:hover {
+.bubble footer button[data-danger]:hover {
   background: color-mix(in srgb, var(--red) 9%, transparent);
 }
 @media (max-height: 360px) {

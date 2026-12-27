@@ -34,7 +34,17 @@ export async function cloudReading({
     memo: '第一条心得',
     tags: ['重要'],
   }
-  const initial = { id: 'original', path: source, name, tags: ['旅行'], notes: [note], assets: [] }
+  const missing = {
+    ...note,
+    id: 'missing',
+    quote: '第 9 段',
+    before: '已删除',
+    after: ' 后附',
+    at: -1,
+    memo: '待补原句',
+    repeat: { copies: 2, index: 1, shared: 1 },
+  }
+  const initial = { id: 'original', path: source, name, tags: ['旅行'], notes: [note, missing], assets: [] }
   fs.writeFileSync(
     state('reader'),
     JSON.stringify({
@@ -66,6 +76,7 @@ export async function cloudReading({
   await a.shot('cloud-reading')
   const index = () => [...files.keys()].find((k) => k.includes('junmd-notes-'))
   assert(files.get(index()).toString().includes('第一条心得'))
+  assert(files.get(index()).toString().includes(missing.memo))
   assert(!files.get(index()).toString().includes(dir))
   const readKey = () => [...files.keys()].find((k) => k.startsWith(base + 'junmd-read-'))
   assert(readKey())
@@ -111,10 +122,14 @@ export async function cloudReading({
   assert.deepEqual(copy.tags, ['旅行'])
   assert.deepEqual(copy.notes[0].tags, ['重要'])
   assert.equal(copy.notes[0].memo, '第一条心得')
+  assert.equal(copy.notes[1].memo, missing.memo)
+  assert.equal(copy.notes[1].at, -1)
+  assert.deepEqual(copy.notes[1].repeat, missing.repeat)
   assert.equal(read('receiver').prefs.theme, 'warm')
   assert.equal(read('receiver').layout.pane.doc, copy.id)
   await close(q)
   await q.locator('.paper.read').waitFor()
+  assert.equal(await q.locator('mark[data-note="missing"]').count(), 0)
   await delay(350)
   assert(Math.abs((await pos(q)) - 3600) < 8, 'reading anchor was not restored')
   assert.deepEqual(await quick(q), [['PROPFIND', base]], 'no echo of remote progress or notes')
@@ -128,6 +143,7 @@ export async function cloudReading({
   assert(!annotationCalls.some(([, url]) => url.endsWith('.md')))
   await quick(p)
   assert.equal(read('reader').records.original.notes[0].memo, '来自另一台电脑的笔记')
+  assert.equal(read('reader').records.original.notes[1].at, -1)
   assert(Math.abs((await pos(p)) - 3600) < 8, 'a refresh must not move the current reader')
   await scroll(p, 4800)
   await p

@@ -5,13 +5,13 @@ export function escapePattern(word: string) {
 // V8 rejects very long regexp literals. For long single-line selections,
 // reuse matching prefixes (KMP) and let /iu decide character equivalence.
 // This also bounds the work when nearly identical prefixes overlap.
-function* longMatches(text: string, word: string) {
+function* longMatches(text: string, word: string, exactOverlap = false) {
   const chars = Array.from(word)
   const prefix = new Uint32Array(chars.length)
   const patterns = new Map<string, RegExp>()
   function accepts(a: string, b: string) {
     if (a === b) return true
-    if (!/\p{Cased}/u.test(a)) return false
+    if (exactOverlap || !/\p{Cased}/u.test(a)) return false
     let pattern = patterns.get(a)
     if (!pattern) patterns.set(a, (pattern = new RegExp(escapePattern(a), 'iu')))
     return pattern.test(b)
@@ -31,8 +31,23 @@ function* longMatches(text: string, word: string) {
     n = step(n, char)
     if (n === chars.length) {
       yield end - word.length
-      n = 0
+      n = exactOverlap ? prefix[n - 1] : 0
     }
+  }
+}
+
+// A reader can select the second "aa" in "aaa". Unlike replacement, a
+// quote lookup needs overlapping exact matches, even for long selections.
+export function* quoteOffsets(text: string, word: string) {
+  if (!word) return
+  let last = -word.length
+  for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) {
+    if (word.length > 128 && i < last + word.length) {
+      for (const offset of longMatches(text.slice(i), word, true)) yield i + offset
+      return
+    }
+    yield i
+    last = i
   }
 }
 

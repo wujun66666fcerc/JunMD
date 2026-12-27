@@ -6,6 +6,7 @@ import {
   Check,
   GripHorizontal,
   Highlighter,
+  Link2,
   PenLine,
   MessageSquarePlus,
   StickyNote,
@@ -16,9 +17,12 @@ import React, { useRef, useState, useEffect } from 'react'
 import { Btn, trackPointer, usePopupPosition } from './common'
 import { firstMatch } from './search'
 import { TagEditor, type TagEntry, TagList } from './tags'
-import { cleanText, textIndex, textNodes } from './content'
-import { anchor, locate, Mark, Pane, uid } from './model'
-import { actions, ask, change, emit, managed, meta, mode, push, toast, ui } from './store'
+import { textIndex, textNodes } from './content'
+import type { Block } from './markdown'
+import { projectMatches } from './searchHighlights'
+import { Mark, Pane, uid } from './model'
+import { anchor, positionNotes } from './noteAnchors'
+import { actions, ask, change, emit, managed, meta, mode, push, s, toast, ui } from './store'
 
 const colors = ['#ffcf46', '#66cd9a', '#66b6ff', '#f899b2', '#b7a0ff']
 const attachHint = '请重新选择文字或图片，点击「关联到此处」。按 Esc 取消'
@@ -332,6 +336,7 @@ export function annotate(root: HTMLElement, notes: Mark[]) {
     plain = index.plain
   const sections: { from: number; to: number; n: Mark }[] = []
   const groups = bySource(photos)
+  positionNotes(notes, plain, index.limits)
   for (const n of notes) {
     let found = false
     for (const ref of n.pictures || []) {
@@ -346,12 +351,8 @@ export function annotate(root: HTMLElement, notes: Mark[]) {
       n.at = found ? 0 : -1
       continue
     }
-    const at = locate(n, plain)
-    if (at < 0) {
-      n.at = -1
-      continue
-    }
-    anchor(n, plain, at)
+    const at = n.at
+    if (at < 0) continue
     sections.push({ from: at, to: at + n.quote.length, n })
   }
   // Walk the note boundaries once in document order.
@@ -396,6 +397,7 @@ export function annotate(root: HTMLElement, notes: Mark[]) {
 export function useNotes(
   p: Pane,
   root: React.RefObject<HTMLDivElement | null>,
+  blocks: Block[],
   finishBlock: () => void,
   format?: (mark: string) => void,
 ) {
@@ -420,6 +422,11 @@ export function useNotes(
     return result
   }
   const attach = useRef<Mark | null>(null)
+  function beginAttach(note: Mark) {
+    attach.current = note
+    window.getSelection()?.removeAllRanges()
+    toast(attachHint)
+  }
   const cancelAttach = React.useCallback(() => {
     if (!attach.current) return
     attach.current = null
@@ -459,18 +466,25 @@ export function useNotes(
     if (p.mode === 'raw' || !root.current) return
     const writer = root.current.closest('.sheets')?.querySelector<HTMLTextAreaElement>('textarea:focus')
     if (writer && writer.selectionStart !== writer.selectionEnd) {
-      const quote = writer.value.slice(writer.selectionStart, writer.selectionEnd)
+      const from = writer.selectionStart
+      const parts = projectMatches(
+        root.current,
+        blocks,
+        writer.value,
+        false,
+      )([from], writer.selectionEnd - from).current(0)
+      const first = parts[0],
+        last = parts.at(-1)
+      if (!first || !last) return setSel(null)
+      const text = textIndex(root.current)
+      const at = text.offset(first.startContainer, first.startOffset)
+      const quote = text.plain.slice(at, text.offset(last.endContainer, last.endOffset))
+      if (!quote.trim()) return setSel(null)
       const mirror = writer.parentElement!.querySelector<HTMLElement>('.mirror')!
       const spans = [...mirror.querySelectorAll<HTMLElement>('[data-from]')]
-      const index = spans.findLastIndex((el) => Number(el.dataset.from) <= writer.selectionStart)
-      const rendered = root.current.children[index] as HTMLElement
-      if (!rendered || !quote.trim()) return
-      const text = cleanText(rendered)
-      const local = writer.selectionStart - Number(spans[index].dataset.from)
-      const start =
-        text.indexOf(quote) === text.lastIndexOf(quote) ? text.indexOf(quote) : text.lastIndexOf(quote, local)
-      if (start < 0) return
-      const at = textIndex(root.current).offset(rendered, 0) + start
+      const index = spans.findLastIndex((el) => Number(el.dataset.from) <= from)
+      if (index < 0) return setSel(null)
+      const local = from - Number(spans[index].dataset.from)
       const range = document.createRange()
       range.setStart(spans[index].firstChild!, local)
       range.collapse(true)
@@ -497,7 +511,15 @@ export function useNotes(
   }
   function mark(kind: Mark['kind'], write = false) {
     if (!sel || !root.current) return
-    const n: Mark = attach.current || {
+    // Sync can replace a note while the user is picking a new passage.
+    const target = attach.current
+    const prior = target && m.notes.find((item) => item.id === target.id)
+    if (target && !prior) {
+      cancelAttach()
+      setSel(null)
+      return toast('这条笔记已移除')
+    }
+    const n: Mark = prior || {
       id: uid(),
       memo: '',
       tags: [],
@@ -515,7 +537,7 @@ export function useNotes(
     const groups = bySource(images.length ? [...root.current.querySelectorAll<HTMLElement>('.photo')] : [])
     n.pictures = images.map((img) => imageAnchor(index, groups, img))
     n.imagesOnly = sel.imagesOnly
-    anchor(n, index.plain, sel.at)
+    anchor(n, index.plain, sel.at, index.limits)
     if (write) {
       const existing = m.notes.findLast((item) => {
         if (!!item.imagesOnly !== !!n.imagesOnly) return false
@@ -632,6 +654,16 @@ export function useNotes(
           {!bubble.draft && (
             <footer>
               <button
+                onClick={() => {
+                  dismiss()
+                  beginAttach(n)
+                }}
+              >
+                <Link2 aria-hidden />
+                重新关联
+              </button>
+              <button
+                data-danger
                 onClick={async () => {
                   if (
                     await ask(
@@ -657,20 +689,29 @@ export function useNotes(
       )}
     </>
   )
+  const preview = ui.notes && s.active === p.id && p.mode === 'raw'
+  const listed = React.useMemo(() => {
+    if (!preview || !m.notes.length) return m.notes
+    const content = document.createElement('template')
+    content.innerHTML = '<div>' + blocks.map((b) => '<section>' + b.html + '</section>').join('') + '</div>'
+    const copies = m.notes.map((n) => ({ ...n }))
+    annotate(content.content.firstElementChild as HTMLElement, copies)
+    return copies
+  }, [preview, m.notes, blocks])
   const drawer = ui.notes && p.doc && (
     <NoteList
-      notes={m.notes}
-      open={(n) => {
+      notes={listed}
+      open={(item) => {
+        const n = m.notes.find((n) => n.id === item.id)
+        if (!n) return
         cancelAttach()
         dismiss()
         ui.notes = false
         push(p)
         mode(p, 'read')
         emit()
-        if (n.at === -1) {
-          attach.current = n
-          toast(attachHint)
-        } else requestAnimationFrame(() => actions[p.id]?.jump({ note: n.id }))
+        if (item.at === -1) beginAttach(n)
+        else requestAnimationFrame(() => actions[p.id]?.jump({ note: n.id }))
       }}
     />
   )

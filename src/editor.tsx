@@ -566,7 +566,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       ? !r.collapsed && sel?.anchorNode === r.endContainer && sel.anchorOffset === r.endOffset
       : !!lastSelection.current?.backward
   }
-  const notes = useNotes(p, paper, () => setPhoto(null), live ? toggleStyle : undefined)
+  const notes = useNotes(p, paper, blocks, () => setPhoto(null), live ? toggleStyle : undefined)
   const [pairs] = useState(() => new AutoPairs())
   function tryPair(at: number, key: string | null, composed = false) {
     const block = !live && blocks.findLast((b) => b.from <= at)

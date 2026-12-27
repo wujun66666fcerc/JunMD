@@ -5,6 +5,8 @@ import {
   applyStudy,
   mergeStudy,
   parseStudy,
+  serializeStudy,
+  sameStudyValue,
   parsePoint,
   readingStyle,
   type Options,
@@ -104,7 +106,7 @@ export function studyChanged() {
     if (!m.notes.length && !m.tags.length && !prior.length) continue
     const values = annotationValues(m)
     if (
-      prior.some((c) => !same(c.value, values.get(c.key) ?? null)) ||
+      prior.some((c) => !sameStudyValue(c.value, values.get(c.key) ?? null)) ||
       prior.filter((c) => c.value).length !== values.size
     ) {
       cloudChanged(m)
@@ -154,7 +156,7 @@ export async function reconcileNotes(raw: Record<string, string>, files: Meta[],
     if (writes.length || !same(prior, base)) plans.push({ m, link, base, before })
   }
   if (publish) {
-    const json = JSON.stringify({ version: 1, writer, docs: own })
+    const json = serializeStudy(writer, own)
     parseStudy(writer, json)
     await host('cloudPublish', { space, kind: 'notes', json })
   }

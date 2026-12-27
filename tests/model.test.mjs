@@ -1,8 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { anchor, locate } from '../src/noteAnchors.ts'
 import {
-  anchor,
-  locate,
   resolve,
   relative,
   image,
@@ -127,6 +126,37 @@ test('incomplete context still locates a unique quote but never guesses between 
   const n = { quote: '湖边', at: 0 }
   assert.equal(locate(n, '湖边'), 0)
   assert.equal(locate(n, '湖边和湖边'), -1)
+})
+test('deleting a duplicate does not redirect the annotation or corrupt undo', () => {
+  const first = '北京，带伞，坐地铁。',
+    second = '杭州，带伞，步行。'
+  for (const [kept, removed, source] of [
+    [first, second, first + second],
+    [second, first, first + second],
+  ]) {
+    const n = { quote: '带伞' }
+    const at = source.indexOf(kept) + kept.indexOf(n.quote)
+    anchor(n, source, at)
+    assert.equal(locate(n, removed), -1)
+    assert.equal(locate({ ...n, at: -1 }, source), at)
+    assert.equal(locate(n, kept), kept.indexOf(n.quote))
+    assert.equal(locate(n, '开篇' + source), at + 2)
+  }
+})
+test('identical surroundings use occurrence order only when unambiguous', () => {
+  const n = { quote: '🌙' }
+  const p = '月色'.repeat(22) + n.quote + '山河'.repeat(22)
+  const source = p + p
+  for (const at of [source.indexOf(n.quote), source.lastIndexOf(n.quote)]) {
+    anchor(n, source, at)
+    assert.equal(locate(n, '序' + source), at + 1)
+    assert.equal(locate(n, '🌙无关' + source), at + 4)
+    assert.equal(locate(n, p), -1)
+    assert.equal(locate({ ...n, at: -1 }, source), at)
+    assert.equal(locate(n, source + p), -1)
+  }
+  anchor(n, p, p.indexOf(n.quote))
+  assert.equal(n.repeat, undefined)
 })
 test('split removal keeps the other side and its state', () => {
   const a = pane(),

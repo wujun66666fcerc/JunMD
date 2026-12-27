@@ -59,6 +59,15 @@ export function readingStyle({ theme, size, line, width }: NonNullable<Point['st
   return { theme, size, line, width }
 }
 
+// Older v1 readers require a nonnegative offset. Use their upper bound,
+// beyond the largest WebView string, for a detached mark on the wire.
+const detached = 1_000_000_000
+export function serializeStudy(writer: string, docs: Study) {
+  return JSON.stringify({ version: 1, writer, docs }, (key, value) =>
+    key === 'at' && value === -1 ? detached : value,
+  )
+}
+
 // Serialize known anchor fields only. Margin bubble geometry is per display.
 function mark(n: Mark) {
   check(
@@ -66,7 +75,8 @@ function mark(n: Mark) {
       text(n.id) &&
       noteId.test(n.id) &&
       text(n.quote) &&
-      number(n.at) &&
+      Number.isSafeInteger(n.at) &&
+      number(n.at, -1, detached) &&
       [n.before, n.after, n.memo].every(text) &&
       text(n.color) &&
       /^#[0-9a-f]{6}$/i.test(n.color) &&
@@ -77,6 +87,18 @@ function mark(n: Mark) {
       (n.imagesOnly === undefined || typeof n.imagesOnly === 'boolean'),
   )
   const { id, quote, at, before, after, memo, color, kind, tags, imagesOnly } = n
+  let repeat
+  if (n.repeat !== undefined) {
+    check(n.repeat)
+    const { copies, index, shared } = n.repeat
+    check(
+      [copies, index, shared].every(Number.isSafeInteger) &&
+        number(copies, 2) &&
+        number(index, 0, copies - 1) &&
+        number(shared, 0, Math.min(80, before.length + after.length)),
+    )
+    repeat = { copies, index, shared }
+  }
   const pictures = n.pictures?.map((p) => {
     check(
       p &&
@@ -87,7 +109,20 @@ function mark(n: Mark) {
     const { src, before, after, alt, copies, index } = p
     return { src, before, after, alt, copies, index }
   })
-  return { id, quote, at, before, after, memo, color, kind, tags, pictures, imagesOnly }
+  return {
+    id,
+    quote,
+    at: at === detached ? -1 : at,
+    before,
+    after,
+    memo,
+    color,
+    kind,
+    tags,
+    pictures,
+    imagesOnly,
+    repeat,
+  }
 }
 
 export function parseStudy(writer: string, json: string): Study {
@@ -133,7 +168,16 @@ export function annotationValues(m: Pick<Meta, 'tags' | 'notes'>) {
   for (const n of m.notes) values.set('n:' + n.id, mark(n))
   return values
 }
-const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+// An older v1 writer can omit a repeat hint when republishing an unrelated
+// note. This must not create a conflict or trigger another upload.
+export function sameStudyValue(a: Cell['value'], b: Cell['value']) {
+  if (!a || !b || a === true || b === true) return a === b
+  if (!a.repeat || !b.repeat) {
+    if (a.repeat) a = { ...a, repeat: undefined }
+    if (b.repeat) b = { ...b, repeat: undefined }
+  }
+  return JSON.stringify(a) === JSON.stringify(b)
+}
 
 // Independent clocks let unrelated notes and tag edits merge without touching
 // the Markdown revision. A deletion never wins over a concurrent annotation.
@@ -150,7 +194,7 @@ export function mergeStudy(
       const heads = groups.get(row.key) || []
       const top = heads.find((x) => covers(x.clock, row.clock))
       if (top) {
-        check(!covers(row.clock, top.clock) || equal(top.value, row.value))
+        check(!covers(row.clock, top.clock) || sameStudyValue(top.value, row.value))
         continue
       }
       groups.set(row.key, [...heads.filter((x) => !covers(row.clock, x.clock)), row])
@@ -166,27 +210,29 @@ export function mergeStudy(
       before &&
       rows.some(
         (r) =>
-          covers(r.clock, before.clock) && covers(before.clock, r.clock) && !equal(r.value, before.value),
+          covers(r.clock, before.clock) &&
+          covers(before.clock, r.clock) &&
+          !sameStudyValue(r.value, before.value),
       )
     )
       throw Error('云端笔记内容与版本不符，已保留本机记录')
     const value = local.get(key) ?? null
-    const changed = !equal(before?.value ?? null, value)
+    const changed = !sameStudyValue(before?.value ?? null, value)
     const values: Cell['value'][] = []
     const add = (v: Cell['value']) => {
-      if (v && !values.some((x) => equal(x, v))) values.push(v)
+      if (v && !values.some((x) => sameStudyValue(x, v))) values.push(v)
     }
     if (changed) add(value)
     for (const c of rows) if (!changed || !before || !covers(before.clock, c.clock)) add(c.value)
     const result = values[0] ?? null
-    const publish = rows.length === 0 || rows.some((c) => !equal(c.value, result))
+    const publish = rows.length === 0 || rows.some((c) => !sameStudyValue(c.value, result))
     const cell = { key, value: result, clock: publish ? advance(writer, rows) : clock }
     base.push(cell)
     if (publish) writes.push(cell)
     for (const other of values.slice(1)) {
       if (!other || other === true) continue
       // Concurrent reconciliations must derive the same id for a saved copy.
-      const c = rows.find((x) => equal(x.value, other))!
+      const c = rows.find((x) => sameStudyValue(x.value, other))!
       const owner =
         Object.keys(c.clock)
           .sort()
@@ -210,7 +256,11 @@ export function applyStudy(m: Meta, base: Cell[]) {
     if (value === true) tags.push(key.slice(2))
     else if (value) {
       const n = old.get(value.id)
-      notes.push(n && equal(mark(n), value) ? n : { ...structuredClone(value), margin: n?.margin })
+      notes.push(
+        n && (!value.repeat || n.repeat) && sameStudyValue(mark(n), value)
+          ? n
+          : { ...structuredClone(value), margin: n?.margin },
+      )
     }
   }
   m.tags = tags

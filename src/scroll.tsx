@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { trackPointer } from './common'
 import { localOffset, textPoint } from './textRuns'
-import { runOffset } from './cursor'
+import { paperBlocks, runOffset } from './cursor'
 import type { Block } from './markdown'
 import { fragments, firstFragment } from './searchHighlights'
 import { readingLine, readingOffset } from './landing'
@@ -129,9 +129,10 @@ export function documentLayout(blocks: Block[], source: string, raw: boolean, li
 // Vertical coordinates of source and output often differ by many pages
 // (e.g. a large image). Interpolate within corresponding Markdown blocks.
 export function align(from: HTMLElement, to: HTMLElement, layout: ReturnType<typeof documentLayout>) {
-  const a = from.querySelector('.mirror,.paper')?.children
-  const b = to.querySelector('.mirror,.paper')?.children
-  if (!a?.length || a.length !== b?.length) return
+  const items = (view: HTMLElement) => view.querySelector('.mirror')?.children ?? paperBlocks(view)
+  const a = items(from)
+  const b = items(to)
+  if (!a.length || a.length !== b.length) return
   const max = from.scrollHeight - from.clientHeight
   const y = from.scrollTop
   if (y <= 0 || y >= max) {

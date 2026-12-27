@@ -26,7 +26,8 @@
   outline: none;
   caret-color: var(--accent);
 }
-.live [data-run] {
+.live [data-run],
+.paper p[data-run] {
   white-space: pre-wrap;
 }
 .live pre [data-run] {
@@ -88,7 +89,11 @@
   /* Leave the insertion point inside the box even after the final glyph. */
   padding-inline-end: 1px;
 }
-.live section:only-child .rendered > .mdLine:only-child:has(> .stop:only-child)::before {
+.live
+  .paperGroup:only-child
+  section:only-child
+  .rendered
+  > .mdLine:only-child:has(> .stop:only-child)::before {
   position: absolute;
   color: var(--muted);
   pointer-events: none;

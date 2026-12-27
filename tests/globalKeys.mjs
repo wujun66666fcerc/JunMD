@@ -79,7 +79,7 @@ const selected = () =>
 try {
   await page.waitForSelector('.paper.read')
   await key('Control+e')
-  const run = page.locator('.live p [data-run]').last()
+  const run = page.locator('.live :is(p[data-run], p [data-run])').last()
   await run.waitFor()
   await run.evaluate((el) => {
     el.closest('.live').focus()

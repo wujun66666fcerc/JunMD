@@ -10,7 +10,7 @@ const { page, delay, quit, errors } = await launch([file], path.basename(dir) + 
 try {
   await page.waitForSelector('.paper.read')
   await page.keyboard.press('Control+e')
-  const run = page.locator('.live p [data-run]').last()
+  const run = page.locator('.live :is(p[data-run], p [data-run])').last()
   await run.waitFor()
   const bad = []
   for (let i = 0; i < 20; i++) {

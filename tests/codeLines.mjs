@@ -127,6 +127,22 @@ try {
   await key('ArrowRight')
   await key('k')
   await saved('前\n\nk后\n\n' + wrap(''))
+  for (const [arrow, end] of [
+    ['Right', true],
+    ['Left', false],
+  ]) {
+    await reset('前面\n\n\n后方')
+    await live
+      .locator('p')
+      .nth(end ? 0 : 1)
+      .click()
+    await key(end ? 'End' : 'Home')
+    for (let i = 0; i < 4; i++) await key('Shift+Arrow' + arrow)
+    await page.keyboard.insertText('-')
+    await saved(end ? '前面-方' : '前-后方')
+    await key('Control+z')
+    await saved('前面\n\n\n后方')
+  }
   console.log('PASS horizontal motion and shift-selection across empty code and prose rows')
   await reset(wrap('const x = 1'))
   await pre.click()

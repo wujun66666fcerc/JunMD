@@ -154,7 +154,7 @@ try {
       await page.setViewportSize({ width, height: 704 })
       for (let i = 0; i < shapes.length; i++) {
         await geometry(
-          '.paper.read>section:nth-child(' + (i + 2) + ') ' + (i === shapes.length - 1 ? 'pre' : 'p'),
+          '.paper.read section[data-block="' + (i + 1) + '"] ' + (i === shapes.length - 1 ? 'pre' : 'p'),
         )
       }
     }
@@ -246,7 +246,10 @@ try {
       el.setSelectionRange(at, at)
     }, place)
     await page.keyboard.insertText('🇦')
-    for (const sel of ['.mirror > span:last-child', '.paper.edit > section:last-child p']) {
+    for (const sel of [
+      '.mirror > span:last-child',
+      '.paper.edit .paperGroup:last-child > section:last-child p',
+    ]) {
       const intact = await page.locator(sel).evaluate((el) => {
         const segments = new Intl.Segmenter().segment(el.textContent)
         let at = 0

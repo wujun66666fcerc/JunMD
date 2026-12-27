@@ -78,7 +78,7 @@ try {
     const offset = target.length + 3
     await p.evaluate((el, offset) => {
       el.scrollIntoView({ block: 'center' })
-      const text = el.querySelector('[data-run]').firstChild
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
       el.closest('.paper').focus({ preventScroll: true })
       getSelection().collapse(text, offset)
       window.activeRun = text

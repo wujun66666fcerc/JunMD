@@ -132,6 +132,8 @@ const checks = [
   'readingReturn',
   'editGeometry',
   'toggleViewport',
+  'paragraphSwitch',
+  'landing',
   'nestedLanding',
   'typingLatency',
   'panes',

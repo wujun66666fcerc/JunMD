@@ -7,6 +7,7 @@ import {
   elementOf,
   expose,
   adjacentImage,
+  adjacentSection,
   selectedBlockEdge,
   showObjectEdge,
   selected,
@@ -20,18 +21,13 @@ import { flushSync } from 'react-dom'
 import { localOffset, longRun, needsParts, textPoint } from './textRuns'
 import { cellPlain, continuingCell, projectCell } from './tableProjection'
 
+export const projectedParagraphs = new WeakSet<Element>()
+
 // An ordinary insertion changes neither the start of this paragraph nor
 // any Markdown delimiters. A later action can use other sections, so refresh
 // their offsets before the browser moves focus, selection or starts an IME.
 const simple = /^[\p{L}\p{N}\p{M}\u3000-\u303f，。；：！？、 ]+$/u
-export function projectTyping(
-  root: HTMLElement,
-  source: string,
-  op: Edit,
-  composed: boolean,
-  projected: WeakSet<Element>,
-  rowY?: number,
-) {
+export function projectTyping(root: HTMLElement, source: string, op: Edit, composed: boolean, rowY?: number) {
   const { from, to, text } = op
   const r = selected(root)
   const node = r?.startContainer
@@ -45,13 +41,13 @@ export function projectTyping(
   }
   if (!r.collapsed || from !== to || !simple.test(text)) return false
   const run = node.parentElement
-  if (!run?.matches('p > [data-run]:not([data-ui])') || run.childElementCount) return false
+  if (!run?.matches('p[data-run],p > [data-run]:not([data-ui])') || run.childElementCount) return false
   if (
     node.length + (composed ? 0 : text.length) >= longRun &&
     needsParts(composed ? node.data : node.data + text)
   )
     return false
-  const paragraph = run.parentElement!
+  const paragraph = run.tagName === 'P' ? run : run.parentElement!
   const relative = Number(run.dataset.run)
   const mixed = !!relative || paragraph.childElementCount > 1
   const start = Number(run.closest('section')?.dataset.from) + relative
@@ -96,7 +92,7 @@ export function projectTyping(
       if (at > relative) next.dataset.run = String(at + text.length)
     }
   }
-  projected.add(paragraph)
+  projectedParagraphs.add(paragraph)
   if (composed) return true
   node.insertData(local, text)
   const sel = getSelection()!
@@ -106,12 +102,7 @@ export function projectTyping(
 }
 // Mirror a verified plain insertion in another read-only view. A link,
 // annotation or different projection needs the regular parser instead.
-export function projectReading(
-  section: HTMLElement | undefined,
-  source: string,
-  op: Edit,
-  projected: WeakSet<Element>,
-) {
+export function projectReading(section: HTMLElement | undefined, source: string, op: Edit) {
   const { from: at, to, text } = op
   if (!section) return false
   const p = section.firstElementChild?.firstElementChild
@@ -129,7 +120,7 @@ export function projectReading(
   if (source.slice(start, end) !== content || (source[end] && source[end] !== '\n')) return false
   const point = textPoint(p, at - start)
   if (!point || needsParts(point.node.data + text)) return false
-  projected.add(p)
+  projectedParagraphs.add(p)
   point.node.insertData(point.index, text)
   return true
 }
@@ -242,7 +233,7 @@ function edgeKey(c: Context, r: Range, block: Block, at: number, key: string) {
   if (back ? c.doc.text[dest] !== '\n' : c.doc.text[at] !== '\n') return false
   const section = elementOf(r.startContainer)?.closest('section')
   if (!section) return false
-  const neighbour = back ? section.previousElementSibling : section.nextElementSibling
+  const neighbour = adjacentSection(section, back)
   const near = back && dest >= block.from ? block : neighbour && c.block(neighbour)
   if (near?.objectLength && dest === near.from + (back ? near.objectLength : 0)) {
     const adjacent = c.doc.text[back ? at : at - 1]
@@ -308,7 +299,13 @@ function nav(c: Context, e: KeyboardEvent, cell: HTMLTableCellElement) {
 // wrapping, graphemes and extended selection direction.
 function leaveStop(left: boolean, extend: boolean) {
   const selection = getSelection()!
-  const node = selection.focusNode
+  // Extending forward can leave focus on the empty row itself. Its
+  // placeholder must not cost a second keystroke for one source newline.
+  const focus = selection.focusNode
+  const node =
+    focus instanceof Element && focus.matches('.mdLine')
+      ? focus.querySelector(':scope > .stop:only-child')?.firstChild
+      : focus
   if (!(node instanceof Text)) return
   let stop = node
   if (!node.parentElement?.matches('.stop,.codeStop')) {
@@ -508,7 +505,7 @@ function before(c: Context, e: InputEvent) {
     const text = c.doc.text
     if (!cell && text[cut.from] === '\n' && cut.to < text.length) {
       const section = elementOf(r.startContainer)?.closest('section')
-      const owner = block?.type === 'table_open' ? section : section?.previousElementSibling
+      const owner = block?.type === 'table_open' ? section : section && adjacentSection(section, true)
       const table = owner && c.block(owner)
       const rowEnd = table?.to === cut.from + 1
       const next = cut.to + Number(rowEnd && text[cut.to] === '\n')

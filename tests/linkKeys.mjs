@@ -26,7 +26,7 @@ const select = async () => {
     .locator('p')
     .first()
     .evaluate((p) => {
-      const n = p.querySelector('[data-run]').firstChild
+      const n = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode()
       getSelection().setBaseAndExtent(n, 6, n, 2)
     })
   await frame()

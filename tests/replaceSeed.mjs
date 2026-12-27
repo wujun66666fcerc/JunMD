@@ -29,7 +29,7 @@ try {
     await writer.focus()
     await writer.evaluate((el) => el.setSelectionRange(1, 3, 'backward'))
   } else {
-    const el = page.locator(mode === 'live' ? '.live p [data-run]' : '.read p').first()
+    const el = page.locator(mode === 'live' ? '.live :is(p[data-run], p [data-run])' : '.read p').first()
     await el.evaluate((e) => {
       const node = e.firstChild
       getSelection().setBaseAndExtent(node, 3, node, 1)

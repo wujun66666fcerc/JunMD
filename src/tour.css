@@ -118,7 +118,7 @@ dialog.tourWindow[open] {
 .practicing
   :is([data-lesson='copy'], [data-lesson='paste'], [data-lesson='result'])
   .paper
-  section:first-child
+  section[data-block='0']
   h1 {
   margin-bottom: 82px;
 }

@@ -345,7 +345,7 @@ try {
   console.log(
     'PASS quoted image, nested multiline paste, Markdown and HTML code in quote/list, exact BOM/CRLF',
   )
-  const list = page.locator('.live > section ol[start]').last()
+  const list = page.locator('.live section[data-block] ol[start]').last()
   for (const marker of ['3.', '3', '9)', '999999999.']) {
     await key('Control+End')
     await type(marker)

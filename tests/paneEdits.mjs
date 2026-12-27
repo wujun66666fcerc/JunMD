@@ -63,7 +63,7 @@ try {
         if (!p) return
         watch.disconnect()
         p.scrollIntoView({ block: 'center' })
-        const n = p.querySelector('[data-run]').firstChild
+        const n = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode()
         const at = n.data.indexOf(word)
         getSelection().setBaseAndExtent(n, at + word.length, n, at)
         host.dataset.firstY = String(p.getBoundingClientRect().top)

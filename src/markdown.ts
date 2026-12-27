@@ -32,6 +32,7 @@ import { decode, imgUrl, key, resolve } from './model'
 import { draftMarker, flow, line, stop } from './flow'
 import { itemStops, requiresSeparator, type ListItem } from './writing'
 import { bindReading, bindSource } from './sourceMap'
+import { longRun } from './textRuns'
 import { docs, folder } from './store'
 hl.registerLanguage('python', python)
 hl.registerLanguage('cpp', cpp)
@@ -662,6 +663,7 @@ export type Block = {
   from: number
   to: number
   html: string
+  plain?: 'live' | 'read'
   hasOffsets?: boolean
   hasDiagram?: boolean
   listGap?: 'separator' | 'suffix' | 'rows' | 'tail'
@@ -850,9 +852,24 @@ export function parse(
     }
     const origin = live ? undefined : bindReading(group, src, starts, from, md.utils.unescapeAll)
     const words = wordCount(group)
-    let html = live
-      ? flow(md, group, src, starts, from, to, env, highlight)
-      : md.renderer.render(group, md.options, env)
+    // A literal paragraph and its single empty row have the same text and
+    // box boundaries in both modes. The live view adds only caret anchors.
+    const inline =
+      t.type === 'paragraph_open' && listGap === 'rows' && group.length === 3 && group[1].children
+    const literal =
+      inline && inline.length === 1 && inline[0].type === 'text' && !inline[0].meta && inline[0].content
+    const next = tokens[i]?.map
+    const plain =
+      !!literal &&
+      literal.length < longRun &&
+      !/  |\t/.test(literal) &&
+      src[to] === '\n' &&
+      literal === src.slice(from, to - 1) &&
+      (next ? starts[next[0]] === to + 1 : !terminal && to + 1 === src.length)
+    let html =
+      live && !plain
+        ? flow(md, group, src, starts, from, to, env, highlight)
+        : md.renderer.render(group, md.options, env)
     const objectLength =
       t.type === 'math' || t.type === 'code_block' || (t.type === 'fence' && t.meta?.closed)
         ? to - from - Number(src[to - 1] === '\n')
@@ -867,6 +884,7 @@ export function parse(
       to,
       html,
       hasOffsets: html.includes(' data-start="'),
+      plain: plain ? (live ? 'live' : 'read') : undefined,
       hasDiagram: html.includes('<div class="diagram">'),
       listGap,
       listParagraphs,
@@ -917,7 +935,7 @@ export function parse(
         block.html += line(
           pos - block.from,
           src.slice(pos, end),
-          live,
+          live && !block.plain,
           !block.listGap && pos === start && block.type !== 'empty' && block.type !== 'math',
         )
       pos = end + 1

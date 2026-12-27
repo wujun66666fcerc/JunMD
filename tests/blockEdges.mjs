@@ -261,6 +261,44 @@ try {
     .evaluate((el) => el.getBoundingClientRect().top + parseFloat(getComputedStyle(el, '::after').top))
   assert.ok(line > viewBox.y && line < viewBox.y + viewBox.height)
   console.log('PASS code toolbar, indented block, quick insertion and tall block caret')
+  // The next physical line can be in a different rendering group.
+  const journey = Array.from({ length: 320 }, (_, i) => '第' + i + '站')
+  journey[127] = code
+  journey[191] = '| 甲 | 乙 |\n|---|---|\n| 一 | 二 |'
+  journey[256] = math
+  journey[287] = '地名 | 天气\n---|---\n山顶 | 晴'
+  const distant = journey.map((s, i) => (i === 0 ? '' : i === 128 || i === 256 ? '\n' : '\n\n') + s).join('')
+  await reset(distant)
+  for (const [i, home, arrow, remove, token] of [
+    [128, 'Home', 'ArrowLeft', 'Backspace', code],
+    [255, 'End', 'ArrowRight', 'Delete', math],
+  ]) {
+    const at = live.locator('p').filter({ hasText: journey[i] })
+    await at.evaluate((p) => p.scrollIntoView({ block: 'center' }))
+    await at.click()
+    await key(home)
+    await key(arrow)
+    await key(remove)
+    assert.equal(await save(), distant.replace(token, ''))
+    await key('Control+z')
+    assert.equal(await save(), distant)
+  }
+  // At the start of prose, Backspace must not turn the following
+  // paragraph into part of a table, even without a closing pipe.
+  for (const [i, word, action] of [
+    [192, '二', 'Backspace'],
+    [288, '晴', 'Control+Backspace'],
+  ]) {
+    const p = live.getByText(journey[i], { exact: true })
+    await p.click()
+    await key('Home')
+    await key(action)
+    assert.equal(await save(), distant)
+    await page.keyboard.insertText('风')
+    assert.equal(await save(), distant.replace(word, word + '风'))
+    await key('Control+z')
+    assert.equal(await save(), distant)
+  }
   await reset('')
   await key('Control+/')
   await paste('~~~\nprint(1)\n~~~', html)

@@ -16,7 +16,7 @@ import { formatCode, formatRange } from './codeBlock'
 import { resizeDrag, trimResizeEnd } from './resizeDrag'
 import { zoomKey, zoomDrag, restoreZoom } from './codeZoom'
 import { ClipboardPaste, Code, Link2, Sigma, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
-import React, { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
 import { Btn, drag, Welcome } from './common'
@@ -38,6 +38,7 @@ import {
 import { Library, fileMenu } from './library'
 import { DocumentTitle } from './documentTitle'
 import { Block, diagrams, imageSources, liveParser, retryPhoto } from './markdown'
+import { RenderedBlocks, SourceMirror, rememberTableScroll, usePaperLayout } from './documentBlocks'
 import { image, imgUrl, markdown, Pane, panes, web } from './model'
 import { annotate, useNotes } from './notes'
 import { MarginNotes } from './marginNotes'
@@ -85,10 +86,9 @@ import {
   projectedGlyph,
   documentLayout,
 } from './scroll'
-import { layoutParts, layoutText, longRun, patchRun } from './textRuns'
 import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
-import { changedRange, mappedOffset, mappedSelection } from './textEdits'
+import { mappedOffset, mappedSelection } from './textEdits'
 import { dragMedia, mediaItem } from './mediaDrag'
 import { excessivePadding, guardCell, tableEdit, tableCommands, tableGap, type Command } from './table'
 import { ObjectCopy, objectText, copyFeedback } from './objectCopy'
@@ -104,9 +104,10 @@ import {
 } from './landing'
 import { Insert, blockTemplates, type BlockKind } from './insert'
 import { TableTools } from './tableTools'
-import { acceptTable, holdColumns, continuingCell } from './tableProjection'
+import { holdColumns, continuingCell } from './tableProjection'
 import {
   runOffset,
+  paperBlocks,
   pointAt,
   setLiveRange,
   selected,
@@ -144,195 +145,6 @@ import {
 import { indentLines, styleLines } from './lineCommands'
 import { hint, resolveKey, bindings, type Action } from './shortcuts'
 type Items = Parameters<typeof menu>[2]
-const projectedParagraphs = new WeakSet<Element>()
-const tableScroll = new WeakMap<Element, number>()
-// Rebuilding a decoded image or a complete diagram even for one frame
-// shortens the page. At the top/bottom no scroll correction can make up
-// that difference. Reuse the visual only, never its editing coordinates.
-function updateMedia(root: HTMLElement, html: string) {
-  if (!root.firstChild || (!html.includes('class="photo"') && !html.includes('class="diagram"'))) return false
-  const selector = '.photo img, .diagram'
-  const old = root.querySelectorAll<HTMLElement>(selector)
-  if (!old.length) return false
-  const next = document.createElement('template')
-  next.innerHTML = html
-  const items = next.content.querySelectorAll<HTMLElement>(selector)
-  const reuse = new Map<HTMLElement, HTMLElement>()
-  items.forEach((el, index) => {
-    const previous = old[index]
-    if (previous instanceof HTMLImageElement && el instanceof HTMLImageElement) {
-      if (
-        (!previous.complete || previous.naturalWidth) &&
-        previous.getAttribute('src') === el.getAttribute('src') &&
-        previous.alt === el.alt
-      ) {
-        // Activating a template with src still set starts another download.
-        el.removeAttribute('src')
-        reuse.set(el, previous)
-      }
-    } else if (
-      previous?.matches('.diagram') &&
-      el.matches('.diagram') &&
-      previous.dataset.source === el.textContent &&
-      previous.querySelector('svg')
-    ) {
-      reuse.set(el, previous)
-    }
-  })
-  // Moving a loaded image into the inert document would discard its decoder.
-  const fragment = document.adoptNode(next.content)
-  for (const [placeholder, visual] of reuse) placeholder.replaceWith(visual)
-  root.replaceChildren(fragment)
-  return true
-}
-const Output = memo(function Output({ html }: { html: string }) {
-  const previous = useRef('')
-  function render(root: HTMLDivElement | null) {
-    if (!root) return
-    const old = previous.current
-    previous.current = html
-    if (old && acceptTable(root, old, html)) return
-    const paragraph = root.firstElementChild
-    if (paragraph && projectedParagraphs.delete(paragraph)) {
-      // A click can flush pending offsets during pointerdown. Replacing its
-      // target would leave the caret at the previous typing position.
-      const next = document.createElement('template')
-      next.innerHTML = html
-      const first = next.content.firstChild
-      // Joining runs on the actual paragraph would discard the active caret.
-      const sample =
-        paragraph.firstElementChild?.childNodes.length === 1 ? paragraph : paragraph.cloneNode(true)
-      if (sample !== paragraph) sample.normalize()
-      if (first && sample.isEqualNode(first)) {
-        first.remove()
-        while (paragraph.nextSibling) paragraph.nextSibling.remove()
-        root.append(next.content)
-        return
-      }
-    }
-    // Only update text when both Markdown renders are literal paragraphs.
-    // The annotation pass still checks every quote against the new text.
-    if (paragraph?.tagName === 'P' && html.length >= longRun && old.length >= longRun) {
-      const plain = /^<p>([^<&]*)<\/p>\n$/
-      const next = plain.exec(html)
-      if (next && plain.test(old) && patchRun(paragraph, next[1])) return
-    }
-    // The table owns its horizontal viewport. Reading and editing use
-    // different markup for the same block, even on a double click.
-    const left = paragraph && tableScroll.get(paragraph)
-    if (!updateMedia(root, html)) root.innerHTML = html
-    if (left && root.firstElementChild?.classList.contains('wide')) {
-      tableScroll.set(root.firstElementChild, left)
-      root.firstElementChild.scrollLeft = left
-    }
-    if (html.length >= longRun) layoutText(root)
-  }
-  return <div className="rendered" ref={render} />
-})
-// Selecting a pane or opening its menu should not reconcile thousands of
-// unchanged Markdown sections. Only content and rendering inputs matter.
-// Reconcile a small group only if its rendered content changed. An insertion
-// usually shifts every following offset but leaves the HTML untouched.
-type Repair = { index: number; generation: number }
-const BlockGroup = memo(
-  function BlockGroup({ blocks, first, repair }: { blocks: Block[]; first: number; repair?: Repair }) {
-    return blocks.map((b, i) => (
-      <section key={i} data-block={first + i} data-from={b.from}>
-        <Output key={repair?.index === first + i ? repair.generation : 0} html={b.html} />
-      </section>
-    ))
-  },
-  (a, b) =>
-    a.first === b.first &&
-    a.repair === b.repair &&
-    a.blocks.length === b.blocks.length &&
-    a.blocks.every((item, i) => item.html === b.blocks[i].html),
-)
-const RenderedBlocks = memo(function RenderedBlocks({
-  blocks,
-  theme,
-  revision,
-  paper,
-}: {
-  blocks: Block[]
-  theme: string
-  revision: Repair
-  paper: React.RefObject<HTMLDivElement | null>
-}) {
-  const last = useRef<Block[]>([])
-  useLayoutEffect(() => {
-    const old = last.current
-    const nodes = paper.current?.children
-    if (nodes && old.length)
-      for (let i = 0; i < blocks.length; i++) {
-        if (blocks[i].from !== old[i]?.from) nodes[i].setAttribute('data-from', String(blocks[i].from))
-      }
-    last.current = blocks
-  }, [blocks, paper])
-  const groups = []
-  for (let i = 0; i < blocks.length; i += 64)
-    groups.push(
-      <BlockGroup
-        key={i + '-' + theme}
-        repair={revision.index >= i && revision.index < i + 64 ? revision : undefined}
-        first={i}
-        blocks={blocks.slice(i, i + 64)}
-      />,
-    )
-  return groups
-})
-const SourceMirror = memo(function SourceMirror({
-  blocks,
-  text,
-  preedit,
-}: {
-  blocks: Block[]
-  text: string
-  preedit: string | null
-}) {
-  // A pending style update prevents WebView2 reusing shaped text.
-  // Resolve it once before a small edit. A second read between mirror
-  // and preview would force layout of the whole updated mirror.
-  let prepared = false
-  function prepare(el: Element) {
-    if (prepared) return
-    void getComputedStyle(el).display
-    prepared = true
-  }
-  function render(el: HTMLSpanElement | null, value: string) {
-    if (!el || patchRun(el, value, prepare)) return
-    const parts = layoutParts(value)
-    if (typeof parts === 'string') el.textContent = parts
-    else el.replaceChildren(...parts)
-  }
-  // Composition changes only the textarea. Shift its following line starts
-  // so each keystroke leaves the other blocks' text intact. A selection
-  // spanning lines may still require one continuous wrapping context.
-  const shown = preedit ?? text
-  const delta = shown.length - text.length
-  const [from, to] = delta ? changedRange(text, shown) : [text.length, text.length]
-  function start(i: number) {
-    if (i === blocks.length) return shown.length
-    const at = blocks[i].from
-    return at <= from ? at : Math.max(at, to) + delta
-  }
-  const separate = blocks.every((_, i) => !start(i) || shown[start(i) - 1] === '\n')
-  return (
-    <div className="mirror" data-lines={separate || undefined} aria-hidden="true">
-      {blocks.map((_, i) => {
-        const at = start(i)
-        const value = shown.slice(at, start(i + 1)) + (i === blocks.length - 1 ? '\u200b' : '')
-        return value.length >= longRun ? (
-          <span key={'long' + i} data-from={at} ref={(el) => render(el, value)} />
-        ) : (
-          <span key={i} data-from={at}>
-            {value}
-          </span>
-        )
-      })}
-    </div>
-  )
-})
 
 export function PaneView({ p }: { p: Pane }) {
   const m = meta(p.doc),
@@ -456,6 +268,7 @@ function Reader({
   function rewrapping() {
     return !!sourceView.current && !!scroll.current && scroll.current.clientWidth !== columnWidth.current
   }
+  usePaperLayout(paper, raw || d.missing ? 0 : blocks.length, s.prefs)
   // A blank-area double click has no reading row to preserve. Reveal the
   // insertion point instead of restoring the old scroll offset after mounting.
   const targetSpot = useRef<
@@ -482,7 +295,7 @@ function Reader({
   const caret = useRef<
     (EditorRange & { moved?: boolean; background?: boolean; previewDiagram?: boolean }) | null
   >(null)
-  const [revision, refresh] = useState<Repair>({ index: -1, generation: 0 })
+  const [revision, refresh] = useState({ index: -1, generation: 0 })
   const [linkTarget, setLinkTarget] = useState<{
     from: number
     to: number
@@ -600,7 +413,7 @@ function Reader({
       !photo &&
       !composing.current &&
       paper.current &&
-      projectTyping(paper.current, d.text, op, composed, projectedParagraphs, rowY)
+      projectTyping(paper.current, d.text, op, composed, rowY)
     )
   }
   useLive(live, paper, {
@@ -647,12 +460,12 @@ function Reader({
   }
   // Sections stay in source and layout order. Avoid walking every paragraph on scroll.
   function blockTop(item: HTMLElement) {
-    return item.offsetTop + (raw ? input.current!.parentElement!.offsetTop : 0)
+    return item.offsetTop + (raw ? input.current!.parentElement!.offsetTop : item.parentElement!.offsetTop)
   }
   function nearest(value: number, byHeight = false) {
     const list = raw
       ? input.current?.parentElement?.querySelector('.mirror')?.children
-      : paper.current?.children
+      : paper.current && paperBlocks(paper.current)
     if (!list?.length) return
     let lo = 0,
       hi = list.length
@@ -1265,7 +1078,7 @@ function Reader({
       ? r.getRangeAt(0)
       : null
   }
-  function offsetFor(node: Node, offset: number) {
+  function offsetFor(node: Node, offset: number, edge?: 'start' | 'end') {
     if (live) {
       // A range ending on the table wrapper is outside the cells. The
       // first/last cell run omits the pipes and alignment row.
@@ -1282,12 +1095,18 @@ function Reader({
     }
     const element = node instanceof Element ? node : node.parentElement
     if (element && element === paper.current)
-      return Number((element.children[offset] as HTMLElement)?.dataset.from ?? d.text.length)
+      return Number(element.children[offset]?.firstElementChild?.getAttribute('data-from') ?? d.text.length)
+    if (element?.classList.contains('paperGroup'))
+      return Number(
+        (element.children[offset] ?? element.nextElementSibling?.firstElementChild)?.getAttribute(
+          'data-from',
+        ) ?? d.text.length,
+      )
     const el = element?.closest<HTMLElement>('td[data-start],th[data-start],section')
     if (!el) return 0
     if (!live && (el.tagName === 'SECTION' || el.dataset.origin)) {
       const section = el.closest<HTMLElement>('section')!
-      const at = readingOffset(node, offset, section, blocks[Number(section.dataset.block)]?.origin)
+      const at = readingOffset(node, offset, section, blocks[Number(section.dataset.block)]?.origin, edge)
       if (at !== undefined) return at
     }
     const from = Number(el.dataset.start ?? el.dataset.from)
@@ -1309,7 +1128,11 @@ function Reader({
   function range() {
     const r = live && paper.current ? selected(paper.current) : selection()
     if (r && wholePaper(r)) return [0, d.text.length]
-    if (r) return [offsetFor(r.startContainer, r.startOffset), offsetFor(r.endContainer, r.endOffset)]
+    if (r)
+      return [
+        offsetFor(r.startContainer, r.startOffset, 'start'),
+        offsetFor(r.endContainer, r.endOffset, 'end'),
+      ]
     const el = input.current
     if (el) return [el.selectionStart, el.selectionEnd]
     const pic = photo && pictureMatch(photo)
@@ -1516,12 +1339,7 @@ function Reader({
             !find &&
             !flash &&
             spans.length === 1 &&
-            projectReading(
-              section(from),
-              d.text,
-              { from, to, text: next.slice(from, end) },
-              projectedParagraphs,
-            )
+            projectReading(section(from), d.text, { from, to, text: next.slice(from, end) })
           )
         }
         const [at, end] = range()
@@ -3274,13 +3092,7 @@ function Reader({
                 suppressContentEditableWarning
                 spellCheck={false}
                 ref={paper}
-                onScrollCapture={(e) => {
-                  // Reading scrollLeft while replacing all the tables
-                  // would force layout of the outgoing projection.
-                  const el = e.target
-                  if (el instanceof Element && el.classList.contains('wide'))
-                    tableScroll.set(el, el.scrollLeft)
-                }}
+                onScrollCapture={rememberTableScroll}
                 onErrorCapture={async (e) => {
                   const i = e.target as HTMLImageElement,
                     el = i.closest<HTMLElement>('.photo')

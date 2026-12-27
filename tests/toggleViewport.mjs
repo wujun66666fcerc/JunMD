@@ -43,6 +43,14 @@ const text = [
   ...Array.from({ length: 7 }, (_, i) => '![湖面' + i + '](湖.svg)'),
   '普通落点',
   '分行\n\n'.repeat(15),
+  '---',
+  '连续分隔线',
+  '***\n___',
+  '> 书摘\n>\n> ---\n>\n> 下篇',
+  '> ***',
+  '- 条目\n\n  ***\n\n  后记',
+  '雨后',
+  '下节\n\n'.repeat(14),
   '$$\n\\begin{aligned}\n' +
     Array.from({ length: 65 }, (_, i) => 'x_{' + i + '} &= ' + i + '+1').join('\\\\\n') +
     '\n\\end{aligned}\n$$',
@@ -84,7 +92,7 @@ try {
     const x = rect.x + (edge ? rect.width + 7 : 35)
     const y = rect.y + rect.height / 2
     await page.evaluate(() => {
-      const select = '.paper p,.paper .codebox pre,.paper .photo img,.paper .diagram'
+      const select = '.paper p,.paper hr,.paper .codebox pre,.paper .photo img,.paper .diagram'
       const viewport = document.querySelector('.paper').closest('.scroll')
       const bounds = viewport.getBoundingClientRect()
       const first = [...document.querySelectorAll(select)]
@@ -126,7 +134,8 @@ try {
   const code = await exercise('code', '.paper p:has-text("记录段落第11条")', 0, 630)
   const photo = await exercise('photo', '.paper .photo', 1, 360, true)
   const prose = await exercise('prose', '.paper p:has-text("普通落点")', 0, 390)
-  for (const item of [top, code, photo, prose]) {
+  const rules = await exercise('rules', '.paper p:has-text("连续分隔线")', 0, 205)
+  for (const item of [top, code, photo, prose, rules]) {
     assert(item.frames > 5)
     assert(item.scroll <= 1.1 && item.max <= 1.1 && item.lost === 0, JSON.stringify(item))
   }

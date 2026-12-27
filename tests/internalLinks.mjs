@@ -157,7 +157,7 @@ try {
     .locator('.live p')
     .filter({ hasText: '选择这里' })
     .evaluate((el) => {
-      const node = el.querySelector('[data-run]').firstChild
+      const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
       getSelection().setBaseAndExtent(node, 0, node, 4)
     })
   await key('Control+k')

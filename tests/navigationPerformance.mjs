@@ -58,7 +58,7 @@ async function measure(count, repeats) {
         times.push(Math.round(performance.now() - start))
         await new Promise((ok) => setTimeout(ok, 180))
       }
-      return { times, double, blocks: document.querySelector('.paper').children.length }
+      return { times, double, blocks: document.querySelectorAll('.paper section[data-block]').length }
     })
     console.log(
       count + ' files. Click to layout (ms), samples with two highlights, blocks',

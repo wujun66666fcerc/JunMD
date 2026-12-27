@@ -44,7 +44,7 @@ try {
   await page.waitForSelector('.writer')
   await page.locator('.paper .diagram svg').first().waitFor({ state: 'attached', timeout: 5000 })
   const section = (source, label) =>
-    page.locator((source ? '.mirror' : '.paper') + ' > [data-from="' + text.indexOf('# ' + label) + '"]')
+    page.locator((source ? '.mirror' : '.paper') + ' [data-from="' + text.indexOf('# ' + label) + '"]')
   const position = (source, label, scroll = false) =>
     section(source, label).evaluate((el, scroll) => {
       const view = el.closest('.scroller')

@@ -18,7 +18,7 @@ export function textExtent(
   pos: number,
   text: string,
   decode: (value: string) => string,
-  add?: (at: number, length: number) => void,
+  add?: (at: number, length: number, sourceLength?: number) => void,
 ) {
   if (raw.startsWith(text, pos) && !text.includes('&') && !text.includes('\\')) {
     add?.(pos, text.length)
@@ -30,9 +30,11 @@ export function textExtent(
     if (raw[pos] === '&' || raw[pos] === '\\') {
       const token = raw.slice(pos).match(/^(?:\\[!-~]|&(?:#x?[\da-f]+|\w+);)/i)?.[0]
       if (token) {
-        const value = decode(token)
+        // markdown-it renders invalid numeric references as U+FFFD
+        // while unescapeAll leaves their source spelling untouched.
+        const value = token.startsWith('&#') && text[i] === '\uFFFD' ? text[i] : decode(token)
         if (value !== token && text.startsWith(value, i)) {
-          add?.(pos, value.length)
+          add?.(pos, value.length, token.length)
           pos += token.length
           i += value.length
           continue
@@ -132,8 +134,13 @@ function inlineRanges(
     return pos >= 0
   }
   if (!nextLine()) return
-  function add(at: number, length: number) {
-    if (length) spans.push(starts[first + row] - base + at, length)
+  function add(at: number, length: number, sourceLength = length) {
+    if (!length) return
+    const start = starts[first + row] - base + at
+    spans.push(start, length)
+    // The next visible run may be in another node, after a delimiter, or
+    // missing altogether. Record the source end without adding a glyph.
+    if (sourceLength !== length) spans.push(start + sourceLength, 0)
   }
   for (const child of children) {
     const kind = child.type

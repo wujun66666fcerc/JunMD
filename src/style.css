@@ -1078,6 +1078,18 @@ button[aria-haspopup='true'][aria-expanded='true'] {
 .paper.raw {
   cursor: text;
 }
+.paperGroup {
+  position: relative;
+  contain-intrinsic-block-size: auto none;
+  overflow-clip-margin: 4em;
+}
+/* Keep the document ends for native Home/End, and the hovered group for
+   clicks that arrive before the first paint after a scrollbar jump. */
+@supports (contain-intrinsic-block-size: auto none) {
+  .paper[data-measured] .paperGroup[data-plain]:not(:first-child, :last-child, :hover, :active) {
+    content-visibility: auto;
+  }
+}
 .paper section {
   display: flow-root;
   min-width: 0;
@@ -1169,7 +1181,7 @@ button[aria-haspopup='true'][aria-expanded='true'] {
 .rendered h6 {
   font-size: 0.95em;
 }
-.paper section:first-child h1 {
+.paper section[data-block='0'] h1 {
   margin-top: 0;
 }
 .rendered blockquote {
@@ -1192,8 +1204,14 @@ hr {
   border: 0;
   border-top: 1px solid var(--edge);
 }
-.rendered hr {
+/* In the editing view the wrapper is the first or last child. Apply
+   paragraph and quote spacing there, just as on a standalone rule. */
+.rendered hr,
+.rendered :where(.mdBlock:has(> .expression:not(.expose) > .result > hr)) {
   margin: 1.4em 0 2em;
+}
+.rendered .mdBlock hr {
+  margin: 0;
 }
 .rendered .wide,
 .katex-display {

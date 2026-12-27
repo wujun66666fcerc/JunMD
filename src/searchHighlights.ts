@@ -1,3 +1,4 @@
+import { paperBlocks } from './cursor'
 import { readingText } from './landing'
 import type { Block } from './markdown'
 
@@ -99,10 +100,11 @@ export function firstFragment(parts: Fragment[], at: number) {
 // Cache only visited sections, and only for the current rendered document.
 export function projectMatches(paper: HTMLElement, blocks: Block[], source: string, live: boolean) {
   const cache = new Map<number, Fragment[]>()
+  const sections = paperBlocks(paper)
   function section(i: number) {
     let parts = cache.get(i)
     if (!parts) {
-      parts = fragments(blocks[i], paper.children[i], source, live)
+      parts = fragments(blocks[i], sections[i], source, live)
       cache.set(i, parts)
     }
     return parts
@@ -175,7 +177,7 @@ export function projectMatches(paper: HTMLElement, blocks: Block[], source: stri
         const at = bottom ? hits[i] : end(i) - 1
         const b = blockAt(at)
         if (b >= blocks.length) return false
-        const box = paper.children[b].getBoundingClientRect()
+        const box = sections[b].getBoundingClientRect()
         if (box.bottom < y) return true
         if (box.top > y) return false
         // Bound a single long paragraph too. Tables and positioned content

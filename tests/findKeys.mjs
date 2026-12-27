@@ -101,7 +101,7 @@ try {
   await key('Control+/')
   await page.waitForSelector('.paper.read')
   await key('Control+e')
-  const run = page.locator('.live p [data-run]').first()
+  const run = page.locator('.live :is(p[data-run], p [data-run])').first()
   await select(run)
   await key('Control+f')
   await checkSelection('任务\\[3\\]')

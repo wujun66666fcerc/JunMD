@@ -1,4 +1,16 @@
 export type Point = { node: Node; offset: number }
+// Only top-level source blocks belong to the index. Rendered footnotes
+// can contain other sections, and the paper's direct children are groups.
+export function paperBlocks(paper: Element) {
+  return paper.getElementsByClassName('paperBlock')
+}
+// Rendering groups are invisible to editing and navigation.
+export function adjacentSection(section: Element, back: boolean) {
+  const group = section.parentElement
+  return back
+    ? (section.previousElementSibling ?? group?.previousElementSibling?.lastElementChild)
+    : (section.nextElementSibling ?? group?.nextElementSibling?.firstElementChild)
+}
 export function elementOf(node: Node | null) {
   return node instanceof Element ? node : node?.parentElement
 }

@@ -100,7 +100,7 @@ try {
     await saved(first + '\n' + fence)
     assert.equal(fs.readFileSync(file, 'utf8'), first + '\r\n~~~\r\n\r\n~~~')
     const result = await live.evaluate((el) => ({
-      blank: el.querySelectorAll('section:first-child .mdLine').length,
+      blank: el.querySelectorAll('section[data-block="0"] .mdLine').length,
       gap:
         el.querySelector('.codebox').getBoundingClientRect().top -
         el.querySelector('p').getBoundingClientRect().bottom,

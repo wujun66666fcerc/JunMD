@@ -189,7 +189,13 @@ export function readingText(owner: Element) {
     },
   })
 }
-export function readingOffset(node: Node, offset: number, section: HTMLElement, origin?: number[]) {
+export function readingOffset(
+  node: Node,
+  offset: number,
+  section: HTMLElement,
+  origin?: number[],
+  edge?: 'start' | 'end',
+) {
   if (!(node instanceof Text)) return
   const owner = node.parentElement?.closest<HTMLElement>('li,p,h1,h2,h3,h4,h5,h6,td,th,pre')
   const runs = origin ?? owner?.dataset.origin?.split(',').map(Number)
@@ -200,8 +206,16 @@ export function readingOffset(node: Node, offset: number, section: HTMLElement, 
   if (walker.currentNode !== node) return
   for (let i = 0; i < runs.length; i += 2) {
     const length = runs[i + 1]
-    if (count < length || (count === length && (offset === node.length || i + 2 === runs.length)))
-      return Number(section.dataset.from) + runs[i] + count
+    if (count < length || (count === length && (offset === node.length || i + 2 === runs.length))) {
+      // A zero-length boundary after a decoded entity or escape holds
+      // its actual source end. Never put a caret inside the spelling.
+      const base = Number(section.dataset.from)
+      if (runs[i + 3] !== 0) return base + runs[i] + count
+      // A click picks the closer side. A nonempty selection touching
+      // either letter of e.g. &fjlig; must include the entire reference.
+      const left = count === 0 || (count < length && (edge ? edge === 'start' : 2 * count < length))
+      return base + (left ? runs[i] : runs[i + 2])
+    }
     count -= length
   }
 }

@@ -6,6 +6,26 @@ import path from 'node:path'
 const dir = fs.mkdtempSync(path.join(root, 'landing-'))
 const file = path.join(dir, '混排光标.md')
 const long = '中英混排的自动折行内容'.repeat(12)
+// Right edges of decoded symbols can precede a closing marker, a soft
+// break or the end of a block. The original spelling must remain intact.
+const symbols = [
+  ['页尾 &', '页尾 &amp;'],
+  ['星光 *', '星光 \\*'],
+  ['晴天 🌿', '晴天 &#x1F33F;'],
+  ['题名 ©', '题名 &copy;'],
+  ['海岸 &', '海岸 &amp;'],
+  ['海岸 &&', '海岸 &amp;&amp;'],
+  ['光影 >', '光影 &gt;'],
+  ['山水 <', '山水 &lt;'],
+  ['木桥 _', '木桥 \\_'],
+  ['云层 &', '云层 &amp;'],
+  ['竖线 |', '竖线 \\|'],
+  ['春林 <', '春林 &#60;'],
+  ['格内 |', '格内 \\|'],
+  ['中间 f', '中间 &fjlig;'],
+  ['无效 \uFFFD', '无效 &#0;'],
+  ['字面 &amp;', '字面 &amp;'],
+]
 const original = [
   '## 章节标题',
   '',
@@ -46,6 +66,36 @@ const original = [
   '',
   '尾声。',
   '',
+  '页尾 &amp;',
+  '',
+  '星光 \\*',
+  '',
+  '晴天 &#x1F33F;',
+  '',
+  '## 题名 &copy;',
+  '',
+  '海岸 &amp;&amp;',
+  '紧接上行',
+  '',
+  '**光影 &gt;**',
+  '',
+  '> 山水 &lt;',
+  '',
+  '- 木桥 \\_',
+  '',
+  '云层 &amp;**后文**',
+  '',
+  '| 甲 | 乙 |',
+  '|---|---|',
+  '| 竖线 \\| | 春林 &#60; |',
+  '| `格内 \\|` | 末 |',
+  '',
+  '中间 &fjlig;',
+  '',
+  '无效 &#0;',
+  '',
+  '行内 `字面 &amp;`',
+  '',
   ...Array.from({ length: 120 }, (_, i) => '- 项目 ' + i + '\n     ' + '汉'.repeat(44) + '\n  **细节位置**'),
   '- 末尾测量\n  继续补充。',
   '',
@@ -75,13 +125,13 @@ async function position(needle, index, occurrence) {
         const v = root.closest('.scroll'),
           r = new Range()
         const after = index === needle.length
-        const i = start + index - Number(after)
+        const i = start + index - (after ? Array.from(needle).at(-1).length : 0)
         r.setStart(node, i)
-        r.setEnd(node, i + 1)
+        r.setEnd(node, after ? start + index : i + 1)
         v.scrollTop += r.getBoundingClientRect().top - v.getBoundingClientRect().top - v.clientHeight / 2
         await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok())))
         const b = r.getBoundingClientRect()
-        const x = after ? b.right - 1.5 : b.left + 1.5,
+        const x = after ? b.right - Math.min(1.5, b.width / 6) : b.left + 1.5,
           y = b.top + b.height / 2
         const target = document.caretRangeFromPoint(x, y)
         if (target.startContainer !== node || target.startOffset !== start + index)
@@ -96,11 +146,13 @@ async function position(needle, index, occurrence) {
   )
 }
 async function check(compare, needle, index = 1, occurrence = 0, sourceOccurrence = occurrence) {
-  const xy = await position(needle, index, occurrence)
   let at = -1
   for (let i = 0; i <= sourceOccurrence; i++) at = original.indexOf(needle, at + 1)
   assert.ok(at >= 0)
-  at += index
+  return checkPosition(compare, needle, index, at + index, occurrence)
+}
+async function checkPosition(compare, needle, index, at, occurrence = 0) {
+  const xy = await position(needle, index, occurrence)
   await page.mouse.dblclick(xy.x, xy.y)
   await page.locator(compare ? '.writer' : '.paper.live').waitFor()
   await settle()
@@ -162,6 +214,8 @@ const cases = [
   ['目标文字', 1, 0, 1],
   ['公式之后'],
   ['实体之后'],
+  ['竖线 ', 3],
+  ['后文', 0],
   ['尾声', 2],
   ['末尾测量'],
 ]
@@ -178,6 +232,18 @@ try {
       await check(compare, ...entry)
       await finish()
     }
+    for (const [rendered, raw] of symbols) {
+      const start = original.indexOf(raw)
+      assert.ok(start >= 0)
+      const edge = await checkPosition(compare, rendered, rendered.length, start + raw.length)
+      await page.keyboard.insertText('试')
+      await page.keyboard.press('Control+s')
+      await page.waitForFunction(() => document.querySelector('.filename')?.dataset.saveState === 'saved')
+      assert.equal(fs.readFileSync(file, 'utf8'), disk(original.slice(0, edge) + '试' + original.slice(edge)))
+      await page.keyboard.press('Control+z')
+      await finish()
+      assert.equal(fs.readFileSync(file, 'utf8'), disk(original))
+    }
     assert.equal(fs.readFileSync(file, 'utf8'), disk(original))
     const at = await check(compare, '环境缺失', 2)
     await page.keyboard.insertText('实测')
@@ -187,7 +253,9 @@ try {
       'PASS',
       compare ? 'comparison' : 'inline',
       cases.length,
-      'positions, insertion, exact CRLF save',
+      'positions,',
+      symbols.length,
+      'symbol edges, insertion, undo and exact CRLF save',
     )
     if (!compare) {
       const xy = await position('环境实测缺失', 4, 0)

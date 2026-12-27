@@ -32,7 +32,7 @@ try {
       .locator('p')
       .first()
       .evaluate((el) => {
-        const n = el.querySelector('[data-run]').firstChild
+        const n = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
         getSelection().setBaseAndExtent(n, 5, n, 1)
         el.closest('.live').dispatchEvent(
           new KeyboardEvent('keydown', {

@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { connectPractice } from './bridge'
 import { transfer } from './content'
+import { adjacentSection } from './cursor'
 import { zoomKey } from './codeZoom'
 import { openExport } from './exportDialog'
 import { mediaItem } from './mediaDrag'
@@ -77,8 +78,9 @@ function mixedSelection() {
 }
 function selectExample() {
   const section = q('.paper .photo')?.closest('section')
-  const start = section?.previousElementSibling,
-    end = section?.nextElementSibling
+  if (!section) return
+  const start = adjacentSection(section, true),
+    end = adjacentSection(section, false)
   if (start instanceof HTMLElement && end instanceof HTMLElement) selectText(start, end)
 }
 

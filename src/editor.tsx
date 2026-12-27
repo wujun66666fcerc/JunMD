@@ -2895,14 +2895,28 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const pictures = listPictures(d.text, blocks, pos, pos, str)
     write(pos, pos, pictures ?? (pos && d.text[pos - 1] !== '\n' ? '\n\n' : '') + str + '\n\n')
   }
-  const error = d.error
+  const error = d.copyError ? '另存失败。' + d.copyError : d.error
   return (
     <>
       {error && (
         <div className="problem">
           <TriangleAlert />
           <span title={error}>{error}</span>
-          {d.missing ? (
+          {d.copyError ? (
+            <>
+              <button disabled={d.busy} onClick={() => save(p.doc, true, true)}>
+                重新另存
+              </button>
+              <button
+                onClick={() => {
+                  delete d.copyError
+                  emit()
+                }}
+              >
+                关闭提示
+              </button>
+            </>
+          ) : d.missing ? (
             <button onClick={() => relink(p.doc)}>重新定位</button>
           ) : (
             <>

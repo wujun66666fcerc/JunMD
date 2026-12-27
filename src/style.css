@@ -2099,16 +2099,154 @@ footer button {
   display: flex;
   gap: 16px;
 }
-.compare label,
-.compare textarea {
-  display: block;
+.compare section {
   flex: 1;
-  width: 100%;
+  min-width: 0;
+  --version-color: var(--accent);
+  display: flex;
+  flex-direction: column;
 }
-.compare textarea {
-  height: 57vh;
-  margin-top: 9px;
-  resize: none;
+.compare section + section {
+  --version-color: #99620b;
+}
+:root[data-theme='dark'] .compare section + section {
+  --version-color: #efbf68;
+}
+.versionHeading,
+.versionNav,
+.recoveryFile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.versionHeading {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  margin-bottom: 8px;
+}
+.versionHeading span {
+  color: var(--version-color);
+  font-size: 12px;
+}
+.versionHeading small {
+  margin-left: auto;
+}
+.versionNav {
+  position: absolute;
+  right: 62px;
+  top: 18px;
+  gap: 3px;
+  height: 32px;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+.versionNav span {
+  margin-right: 6px;
+}
+.compare pre {
+  position: relative;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  flex: 1 1 auto;
+  min-height: min(140px, 22vh);
+  max-height: clamp(110px, 100vh - 258px, 57vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 12px 14px;
+  font:
+    14px/1.75 'Cascadia Mono',
+    Consolas,
+    'Microsoft YaHei UI',
+    monospace;
+  tab-size: 4;
+  background: var(--bg);
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.compare pre[data-empty]::after {
+  content: attr(data-empty);
+  color: var(--muted);
+}
+.compare pre:has([aria-current='true'])::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  top: var(--current-line);
+  transform: translateY(-50%);
+  inset-inline: 0;
+  height: 1lh;
+  background: color-mix(in srgb, var(--version-color) 7%, transparent);
+  border-left: 3px solid var(--version-color);
+}
+.compare mark {
+  background: color-mix(in srgb, var(--version-color) 13%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.compare mark[aria-current='true'] {
+  background: color-mix(in srgb, var(--version-color) 24%, transparent);
+  border-bottom: 2px solid var(--version-color);
+}
+.compare mark[data-gap] {
+  border-left: 3px solid var(--version-color);
+}
+.recoveryFile {
+  margin: 4px 0;
+  justify-content: space-between;
+}
+.recoveryFile span {
+  flex-shrink: 0;
+  color: var(--soft);
+}
+.recoveryPath {
+  color: var(--soft);
+  font-size: 12px;
+  max-height: 4.7em;
+  overflow: auto;
+  margin-bottom: 14px;
+  user-select: text;
+}
+.previewDraft {
+  margin-right: auto;
+  color: var(--accent);
+}
+.discardDraft:hover {
+  color: var(--red);
+}
+@media (max-width: 760px) {
+  dialog.large:has(.compare) {
+    width: 95vw;
+  }
+  .compare {
+    gap: 10px;
+  }
+  .versionHeading small {
+    width: 100%;
+  }
+  .compare pre {
+    padding: 8px;
+  }
+}
+@media (max-width: 510px) {
+  .versionNav {
+    position: static;
+    margin-bottom: 6px;
+  }
+  .compare {
+    flex-direction: column;
+  }
+  .compare pre {
+    min-height: 80px;
+    max-height: max(80px, 50vh - 162px);
+  }
+  .versionHeading small {
+    width: auto;
+  }
+  dialog:has(.compare, .previewDraft) footer button {
+    padding-inline: 7px;
+  }
 }
 .toast {
   position: fixed;

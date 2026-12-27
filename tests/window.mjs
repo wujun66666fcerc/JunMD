@@ -375,9 +375,10 @@ try {
   await shot('conflict')
   check(read(f3).includes('完全不同') && (await count('.problem')) === 1, '09 conflict blocked')
   await click('对比版本')
+  await page.locator('.compare [aria-label="磁盘版本"]').filter({ hasText: '完全不同' }).waitFor()
   check(
-    (await page.locator('.compare textarea').first().inputValue()).includes('本地修改') &&
-      (await page.locator('.compare textarea').last().inputValue()).includes('完全不同'),
+    (await page.locator('.compare [aria-label="当前修改"]').textContent()).includes('本地修改') &&
+      (await page.locator('.compare [aria-label="磁盘版本"]').textContent()).includes('完全不同'),
     '09 compare both versions',
   )
   await click('采用磁盘版本')

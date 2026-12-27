@@ -49,8 +49,9 @@ export type Doc = FileData & {
   id: string
   eol: string
   endings?: string[]
-  clean: string
+  clean: string | null
   error: string
+  copyError?: string
   missing: boolean
   busy: boolean
   undo: Snapshot[]
@@ -85,7 +86,7 @@ type Session = {
   dir: string
   started: boolean
 }
-type Draft = FileData & { eol: string; endings?: string[]; clean: string }
+type Draft = FileData & { eol: string; endings?: string[] }
 type Question = {
   title: string
   message?: string
@@ -200,6 +201,7 @@ let drafts = '',
   version = 0,
   changes = 0,
   writeTimer = 0,
+  writeDeadline = 0,
   toastTimer = 0
 const listeners = new Set<() => void>()
 export const subscribe = (fn: () => void) => {
@@ -225,8 +227,11 @@ export function emit() {
   listeners.forEach((fn) => fn())
 }
 export function schedule() {
+  // Continuous typing or scrolling must not postpone recovery indefinitely.
+  const write = () => persist().catch(warn)
+  writeDeadline ||= window.setTimeout(write, 5000)
   clearTimeout(writeTimer)
-  writeTimer = window.setTimeout(() => persist().catch(warn), 380)
+  writeTimer = window.setTimeout(write, 380)
 }
 export function change() {
   changes++
@@ -272,10 +277,13 @@ export function ask(title: string, message = '', initial?: string, options?: str
   })
 }
 const pending: Record<string, Draft> = {}
+export const recoveryDraft = (id: string): Readonly<Draft> => pending[id]
 export const dirty = (d: Doc) => !!d && (d.text !== d.clean || (!meta(d.id).path && !!d.text))
 export async function persist() {
-  if (!ui.loaded) return
   clearTimeout(writeTimer)
+  clearTimeout(writeDeadline)
+  writeDeadline = 0
+  if (!ui.loaded) return
   try {
     studyChanged()
   } catch (e) {
@@ -290,7 +298,6 @@ export async function persist() {
         text: d.text,
         encoding: d.encoding,
         hash: d.hash,
-        clean: d.clean,
         eol: d.eol,
         endings: d.endings,
       }
@@ -322,8 +329,7 @@ export function record(path = '') {
   const match = path && known(path)
   return match || newRecord(path)
 }
-function newRecord(path: string) {
-  const id = uid()
+function newRecord(path: string, id = uid()) {
   return (s.records[id] = {
     id,
     path,
@@ -456,8 +462,9 @@ function applyRefresh(d: Doc, data: FileData, views: Pane[]) {
   const disk = normalize(data)
   if (disk.text === d.text) {
     // A BOM or EOL-only change still determines the next save.
-    Object.assign(d, disk, { missing: false, error: '' })
-    emit()
+    cancelAutosave(d)
+    Object.assign(d, disk, { clean: disk.text, missing: false, changed: 0, error: '' })
+    change()
     return
   }
   const [from, to] = changedRange(d.text, disk.text)
@@ -499,9 +506,12 @@ export async function adoptDisk(d: Doc, shown: FileData) {
     data.hash !== shown.hash
   )
     return toast('版本已变化，请重新对比后再选择')
-  const next = hydrate(d.id, data)
-  next.undo.push({ text, caret: 0, endings: d.endings })
-  change()
+  stamps.delete(d)
+  applyRefresh(
+    d,
+    data,
+    panes(s.layout).filter((p) => p.doc === d.id),
+  )
 }
 export async function relink(id: string) {
   const m = meta(id),
@@ -707,6 +717,12 @@ export function edit(d: Doc, text: string, op: Change) {
   cancelAutosave(d)
   if (op.disk) {
     Object.assign(d, op.disk, { clean: text, changed: 0, missing: false, error: '' })
+  } else if (!d.busy && text === d.clean) {
+    // A failed write must not keep autosave disabled after the user
+    // undoes that change. New edits still go through the disk hash check.
+    d.error = ''
+    d.changed = 0
+    d.last = undefined
   } else {
     d.changed ||= now
     scheduleAutosave(d, now)
@@ -763,6 +779,7 @@ async function commit(id: string, as: boolean) {
     d = docs[id]
   let path = m.path,
     hash = d.hash
+  if (path && !as && !hash) throw Error('缺少原文件的版本记录，请对比后另存')
   if (!path || as) {
     const dest = await host('destination', { path: dir(path) || s.dir, name: as ? '副本-' + m.name : m.name })
     if (!dest) return false
@@ -779,6 +796,9 @@ async function commit(id: string, as: boolean) {
   }
   const firstSave = !m.path || as
   const snap = d.text
+  // Typing after this snapshot belongs to a separate undo group, including
+  // keystrokes received before the disk acknowledges the write.
+  d.last = undefined
   const endings = d.endings
   const staged = !m.path ? m.assets.slice() : []
   const copied: Asset[] = []
@@ -882,25 +902,33 @@ export async function save(id: string, manual = false, as = false): Promise<bool
   if (d?.missing) return false
   if (!d || (!as && !dirty(d) && (!manual || m.path))) return true
   if (!manual && (!m.path || d.error)) return false
+  const resume = as && timers.has(d)
   cancelAutosave(d)
   d.busy = true
   emit()
   const task = commit(id, as).catch((e) => {
-    d.error = e.message
-    warn(e)
+    if (as) d.copyError = e.message
+    else d.error = dirty(d) ? e.message : ''
+    if (!as || active().doc !== id) warn(e)
     return false
   })
   ongoing.set(id, task)
   const ok = await task
   ongoing.delete(id)
   d.busy = false
+  if (ok || !as) delete d.copyError
+  // Cancelling the picker leaves the original document and its save policy
+  // intact. A failed destination gets its own retry action.
+  if (!ok && resume && !d.copyError && dirty(d) && !timers.has(d)) scheduleAutosave(d, Date.now())
   change()
   return ok
 }
 async function flush(p: Pane) {
   const d = docs[p.doc]
   while (d?.busy) await ongoing.get(d.id)
-  if (!d || !dirty(d)) return true
+  // Opening the next recovery candidate (or closing during the prompts)
+  // isn't consent to write the previous draft before it can be reviewed.
+  if (!d || !dirty(d) || ui.recovery.length) return true
   if (!meta(d.id).path && !(await save(d.id, true))) return false
   while (docs[d.id] === d && dirty(d)) {
     if (await save(d.id)) continue
@@ -1304,12 +1332,23 @@ export async function recover(id: string, yes: boolean) {
     const d = docs[id]
     if (d.missing || d.text !== draft.text) {
       const conflict = d.hash !== draft.hash && meta(id).path
-      // The old clean value may itself be the user's last undo. Compare to the
-      // current disk text, keeping the draft hash to prevent a blind overwrite.
-      Object.assign(d, draft, {
-        clean: d.missing ? draft.clean : d.text,
+      // Only a file we can actually read can prove the draft is clean. Keep
+      // the draft hash to protect against a replacement when the file returns.
+      Object.assign(d, {
+        text: draft.text,
+        encoding: draft.encoding || d.encoding,
+        eol: draft.eol || d.eol,
+        endings: draft.endings,
+        // An older draft without a hash must never inherit the identity
+        // of the new file we just read for comparison.
+        hash: draft.hash || '',
+        clean: d.missing ? null : d.text,
         missing: false,
-        error: conflict ? '外部版本已更改，恢复稿未覆盖磁盘' : '',
+        error: d.missing
+          ? '暂时无法读取原文件，已保留恢复稿。请重试或另存。'
+          : conflict
+            ? '外部版本已更改，恢复稿未覆盖磁盘'
+            : '',
       })
     }
     if (!panes(s.layout).some((p) => p.doc === id)) await open(id)
@@ -1535,6 +1574,9 @@ export async function boot() {
     s.prefs = { ...defaults, ...s.prefs }
     delete (s.prefs as Partial<Record<'wrap', boolean>>).wrap
     Object.assign(pending, unsaved)
+    // Preserve readable drafts even if a partial workspace lost their
+    // record. Only an explicit destination may give them a path again.
+    for (const id of Object.keys(pending)) if (!meta(id)) newRecord('', id)
     const opened = [...new Set(panes(s.layout).map((p) => p.doc))].filter(Boolean)
     await Promise.all(opened.map((id) => load(id)))
     // Pre-fix workspaces may have Home but no entry for the visible linked file.

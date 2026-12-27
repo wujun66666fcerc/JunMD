@@ -52,8 +52,9 @@ try {
   assert.equal(fs.readFileSync(conflict, 'utf8'), '不同内容')
   assert.equal(fs.existsSync(dest), false)
   fs.renameSync(conflict, path.join(targetDir, '原有.png'))
-  await key('Control+Shift+s')
+  await page.getByRole('button', { name: '重新另存' }).click()
   await page.locator('.filename').filter({ hasText: '副本.md' }).waitFor()
+  assert.equal(await page.locator('.problem').count(), 0)
   const copy = fs.readFileSync(dest, 'utf8')
   assert.equal(copy.split('~~~')[1], expected.split('~~~')[1])
   assert.equal(copy, expected)
@@ -62,6 +63,23 @@ try {
     fs.readFileSync(path.join(path.dirname(dest), 'img', asset)),
     fs.readFileSync(path.join(dir, 'img', asset)),
   )
+  // Dismissing the destination picker should leave the normal save timer armed.
+  await page.evaluate(() => {
+    const send = chrome.webview.postMessage.bind(chrome.webview)
+    chrome.webview.postMessage = (m) => {
+      if (m.op !== 'destination') return send(m)
+      window.cancelled = true
+      chrome.webview.dispatchEvent(new MessageEvent('message', { data: { id: m.id, result: null } }))
+    }
+  })
+  await writer.focus()
+  await key('Control+End')
+  await page.keyboard.insertText('继续输入')
+  await key('Control+Shift+s')
+  await page.waitForFunction(() => window.cancelled)
+  await page.waitForSelector('.filename[data-save-state="saved"]', { timeout: 4500 })
+  assert.equal(fs.readFileSync(dest, 'utf8'), copy + '继续输入')
+  assert.equal(fs.readFileSync(source, 'utf8'), expected)
   assert.deepEqual(errors, [])
   console.log('PASS Save As retains image links and literal filenames')
 } finally {

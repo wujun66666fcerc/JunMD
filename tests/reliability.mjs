@@ -111,7 +111,7 @@ try {
   const compare = async (text) => {
     await button('对比版本').click()
     await page.waitForFunction(
-      (text) => document.querySelectorAll('dialog textarea')[1]?.value === text,
+      (text) => document.querySelector('.compare [aria-label="磁盘版本"]')?.textContent === text,
       text,
     )
   }
@@ -156,6 +156,9 @@ for (const damaged of [
   '{"version":1,"tree":[{"id":"junmd-home","children":null}]}',
   '{"version":1,"layout":{"pane":null}}',
   '{"version":1,"records":{"a":null}}',
+  '{"version":1,"unsaved":{"a":{"text":42}}}',
+  '{"version":1,"unsaved":{"a":{"text":"草稿","eol":"x"}}}',
+  '{"version":1,"unsaved":{"a":{"text":"草稿","endings":["xx"]}}}',
 ]) {
   const folder = fs.mkdtempSync(path.join(root, 'backup-'))
   const primary = path.join(folder, 'workspace.json')
@@ -183,7 +186,7 @@ for (const damaged of [
     await restored.quit()
   }
 }
-console.log('PASS seven damaged workspace variants recover from backup and preserve both originals')
+console.log('PASS malformed workspace and draft variants recover from backup and preserve both originals')
 
 const future = fs.mkdtempSync(path.join(root, 'future-'))
 const newer = path.join(future, 'workspace.json')

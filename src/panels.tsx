@@ -21,7 +21,6 @@ import { editTags, tagIndex, TagList, TagManager } from './tags'
 import { base, defaults, flatten, image, imgUrl, markdown, Prefs, web } from './model'
 import {
   active,
-  ask,
   change,
   checkUpdates,
   cancelDownload,
@@ -30,16 +29,12 @@ import {
   docs,
   emit,
   files,
-  adoptDisk,
-  type FileData,
   menu,
   meta,
   normalize,
   open,
-  recover,
   relink,
   s,
-  save,
   toast,
   ui,
   warn,
@@ -801,75 +796,6 @@ export function GlobalSearch() {
         />
       )}
     </div>
-  )
-}
-export function Compare() {
-  const id = ui.compare,
-    d = docs[id],
-    [disk, setDisk] = useState<FileData>(),
-    [problem, setProblem] = useState('')
-  useEffect(() => {
-    host<FileData>('read', { path: meta(id).path })
-      .then(setDisk)
-      .catch((e) => setProblem(e.message))
-  }, [id])
-  const close = () => {
-    ui.compare = ''
-    emit()
-  }
-  return (
-    <Modal title="对比版本" close={close} wide>
-      <div className="compare">
-        <label>
-          当前修改
-          <textarea readOnly value={d.text} />
-        </label>
-        <label>
-          磁盘版本
-          <textarea readOnly value={disk?.text ?? ''} placeholder={problem || '正在读取…'} />
-        </label>
-      </div>
-      <footer>
-        <button onClick={close}>保留编辑</button>
-        <button
-          disabled={!disk}
-          onClick={async () => {
-            if (!disk) return
-            close()
-            if (await ask('使用磁盘版本？', '当前编辑将被替换，可在编辑模式中撤销。')) {
-              await adoptDisk(d, disk).catch(warn)
-            }
-          }}
-        >
-          采用磁盘版本
-        </button>
-        <button
-          className="primary"
-          onClick={async () => {
-            if (await save(id, true, true)) close()
-          }}
-        >
-          另存当前修改
-        </button>
-      </footer>
-    </Modal>
-  )
-}
-export function Recovery() {
-  const id = ui.recovery[0]
-  return (
-    <Modal key={id} title="发现未保存的草稿">
-      <p>
-        {meta(id)?.path || meta(id)?.name}{' '}
-        有尚未写入的修改。请选择恢复或放弃草稿。恢复后可核对内容，磁盘原件会保留。
-      </p>
-      <footer>
-        <button className="primary" onClick={() => recover(id, true)}>
-          恢复编辑
-        </button>
-        <button onClick={() => recover(id, false)}>放弃草稿</button>
-      </footer>
-    </Modal>
   )
 }
 const centered = { scale: 1, x: 0, y: 0 }

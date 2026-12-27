@@ -64,6 +64,19 @@ static class Disk
                pane.ContainsKey("past") && Rows(pane["past"], v => true) &&
                pane.ContainsKey("future") && Rows(pane["future"], v => true);
     }
+    static bool LineEnding(object value)
+    {
+        string text = value as string;
+        return text == "\n" || text == "\r\n" || text == "\r";
+    }
+    static bool ValidDraft(Map entry)
+    {
+        if (!entry.ContainsKey("text") || !(entry["text"] is string)) return false;
+        if (entry.ContainsKey("eol") && !LineEnding(entry["eol"])) return false;
+        if (!entry.ContainsKey("endings") || entry["endings"] == null) return true;
+        var endings = entry["endings"] as System.Collections.IList;
+        return endings != null && endings.Cast<object>().All(LineEnding);
+    }
     static bool ValidWorkspace(Map workspace)
     {
         if (workspace == null || !workspace.ContainsKey("version")) return false;
@@ -79,6 +92,7 @@ static class Disk
             {
                 var entry = value as Map;
                 if (entry == null) return false;
+                if (key == "unsaved" && !ValidDraft(entry)) return false;
                 if (entry.ContainsKey("notes") && entry["notes"] != null &&
                     !Rows(entry["notes"], note => true)) return false;
             }

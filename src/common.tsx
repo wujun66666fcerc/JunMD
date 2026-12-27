@@ -80,12 +80,14 @@ export function Modal({
   heading,
   children,
   close,
+  onEscape = close,
   wide = false,
 }: {
   title: string
   heading?: React.ReactNode
   children: React.ReactNode
   close?: () => void
+  onEscape?: () => void
   wide?: boolean
 }) {
   const el = useRef<HTMLDialogElement>(null)
@@ -98,9 +100,18 @@ export function Modal({
   return (
     <dialog
       aria-label={title}
+      closedby={close ? undefined : 'none'}
       className={wide ? 'large' : ''}
       ref={el}
       onKeyDown={(e) => {
+        // A second native close request can be non-cancelable. Keep a
+        // required choice open even on WebViews predating closedby.
+        if (e.key === 'Escape' && !close && !e.defaultPrevented && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!e.repeat) onEscape?.()
+          return
+        }
         // The page's Tab boundaries are inert while a native dialog is
         // open. Otherwise WebView2 hands the next Tab back to WinForms.
         if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.altKey) return
@@ -121,7 +132,7 @@ export function Modal({
       onCancel={(e) => {
         e.stopPropagation()
         e.preventDefault()
-        close?.()
+        onEscape?.()
       }}
       onMouseDown={(e) => {
         if (e.target === el.current) close?.()

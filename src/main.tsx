@@ -26,7 +26,8 @@ import { DocumentTitle } from './documentTitle'
 import { ExportDialog, openExport } from './exportDialog'
 import { DeleteDialog, Library, fileMenu } from './library'
 import { Layout, imgUrl, panes } from './model'
-import { Compare, GlobalSearch, Recovery, ReadingPreferences, Viewer, UpdateNotice } from './panels'
+import { GlobalSearch, ReadingPreferences, Viewer, UpdateNotice } from './panels'
+import { Compare, Recovery } from './versions'
 import {
   actions,
   active,
@@ -400,9 +401,9 @@ function App() {
       <GlobalSearch />
       {ui.tagEditor && <TagDialog {...ui.tagEditor} />}
       {ui.lightbox && <Viewer />}
-      {ui.compare && <Compare />}
+      {ui.compare && <Compare key={ui.compare} />}
       {ui.deleting.length > 0 && <DeleteDialog />}
-      {ui.recovery.length > 0 && <Recovery />}
+      {ui.recovery.length > 0 && <Recovery key={ui.recovery[0]} />}
       {ui.menu && <Menu />}
       {ui.question && <Question />}
       {ui.toast && (

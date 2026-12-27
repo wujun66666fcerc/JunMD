@@ -38,7 +38,7 @@ function FindPanel({ onClose, children }: { onClose: () => void; children: React
 
 type Props = {
   searching: boolean
-  flash: string
+  flash?: { word: string; offset: number }
   text: string
   layout: { blocks: Block[]; raw: boolean; live: boolean }
   paper: React.RefObject<HTMLDivElement | null>
@@ -70,13 +70,15 @@ export function useDocumentFind({
   const queryInput = useRef<HTMLInputElement>(null)
   const [exact, setExact] = useState(false),
     [regex, setRegex] = useState(false)
-  const needle = searching ? q : flash
-  const { hits, lengths, message } = useMatches(
-    needle ? text : '',
-    needle,
-    searching && exact,
-    searching && regex,
-  )
+  const needle = searching ? q : (flash?.word ?? '')
+  const {
+    hits: matches,
+    lengths,
+    message,
+  } = useMatches(searching && q ? text : '', searching ? q : '', searching && exact, searching && regex)
+  // Global search has already resolved a specific source offset. Avoid
+  // matching and painting the rest of a long document a second time.
+  const hits = useMemo(() => (flash ? [flash.offset] : matches), [matches, flash])
   const hit = useMemo(() => {
     const i = hits.findIndex((offset) => offset >= hitOffset)
     return i < 0 ? 0 : i
@@ -90,7 +92,7 @@ export function useDocumentFind({
     activateAgain((n) => n + 1)
   }
   const currentMatch = hits[hit]
-  const matchEnd = currentMatch + (lengths?.[hit] ?? q.length)
+  const matchEnd = currentMatch + (lengths?.[hit] ?? needle.length)
   const removed = useMemo(
     () => (lengths ? lengths.reduce((sum, n) => sum + n, 0) : hits.length * needle.length),
     [hits.length, lengths, needle.length],
@@ -116,6 +118,7 @@ export function useDocumentFind({
   }, [searching, layout, currentMatch, matchEnd, text])
   const projection = useRef<ReturnType<typeof projectMatches> | undefined>(undefined)
   const visible = useRef<((hit: number) => StaticRange[]) | undefined>(undefined)
+  const revealed = useRef<Props['flash']>(undefined)
   const showing = searching || !!needle
   useLayoutEffect(() => {
     projection.current =
@@ -127,11 +130,18 @@ export function useDocumentFind({
     visible.current = current
     const name = searching ? 'find-matches' : 'find-current'
     CSS.highlights.set(name, all)
+    // The CSS highlight follows the active pane. Reapplying it must not
+    // move a reader who already scrolled away from this search result.
+    if (flash && revealed.current !== flash && scroll.current) {
+      revealed.current = flash
+      const range = current(0)[0]
+      if (range) revealMatch(scroll.current, range)
+    }
     return () => {
       visible.current = undefined
       if (CSS.highlights.get(name) === all) CSS.highlights.delete(name)
     }
-  }, [hits, searching, layout])
+  }, [hits, searching, layout, needle.length, flash])
   useLayoutEffect(() => {
     if (!searching || currentMatch === undefined) return
     const ranges = visible.current?.(hit) ?? []

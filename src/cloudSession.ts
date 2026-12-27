@@ -204,7 +204,9 @@ export async function continueReading(point: Point, safe: () => boolean = () => 
   try {
     if (point.style && options()?.style) Object.assign(s.prefs, readingStyle(point.style))
     push(p)
-    if (!(await open(m.id, p, undefined, { doc: m.id, mode: 'read', spot: point.spot, fold: [] })))
+    if (
+      !(await open(m.id, p, undefined, { restore: { doc: m.id, mode: 'read', spot: point.spot, fold: [] } }))
+    )
       return false
     cloud.resume = null
     const o = options()!

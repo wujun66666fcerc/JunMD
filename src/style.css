@@ -685,6 +685,10 @@ div.filename {
 .results button:hover {
   background: var(--hover);
 }
+.results button[aria-selected='true'] {
+  background: var(--tint);
+  color: var(--accent);
+}
 .treeRow.current,
 .treeRow.chosen,
 .heading.current {
@@ -2430,6 +2434,21 @@ footer button {
 }
 .filters small {
   margin-left: auto;
+}
+.results {
+  scrollbar-gutter: stable;
+}
+.searchExcerpt {
+  display: flex;
+}
+.searchExcerpt > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.searchExcerpt mark {
+  flex: none;
+  max-width: 75%;
 }
 .results button,
 .notelist > button {

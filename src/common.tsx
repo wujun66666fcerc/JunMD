@@ -75,6 +75,23 @@ export function Welcome({ p }: { p: Pane }) {
     </div>
   )
 }
+// Keep WebView2 from handing focus to the host window or controls
+// underneath the active dialog when the user reaches either Tab boundary.
+export function containTab(e: React.KeyboardEvent<HTMLElement>) {
+  if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.altKey) return
+  const controls = Array.from(
+    e.currentTarget.querySelectorAll<HTMLElement>(
+      'button,input,select,textarea,a[href],summary,[tabindex],[contenteditable=true]',
+    ),
+  ).filter(
+    (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.checkVisibility({ visibilityProperty: true }),
+  )
+  if (e.shiftKey) controls.reverse()
+  if (!controls.length || document.activeElement === controls.at(-1)) {
+    e.preventDefault()
+    controls[0]?.focus()
+  }
+}
 export function Modal({
   title,
   heading,
@@ -112,22 +129,7 @@ export function Modal({
           if (!e.repeat) onEscape?.()
           return
         }
-        // The page's Tab boundaries are inert while a native dialog is
-        // open. Otherwise WebView2 hands the next Tab back to WinForms.
-        if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.altKey) return
-        const controls = Array.from(
-          e.currentTarget.querySelectorAll<HTMLElement>(
-            'button,input,select,textarea,a[href],summary,[tabindex],[contenteditable=true]',
-          ),
-        ).filter(
-          (el) =>
-            el.tabIndex >= 0 && !el.matches(':disabled') && el.checkVisibility({ visibilityProperty: true }),
-        )
-        if (e.shiftKey) controls.reverse()
-        if (!controls.length || document.activeElement === controls.at(-1)) {
-          e.preventDefault()
-          controls[0]?.focus()
-        }
+        containTab(e)
       }}
       onCancel={(e) => {
         e.stopPropagation()

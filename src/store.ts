@@ -113,6 +113,7 @@ export type Jump = {
 }
 export type Actions = {
   capture: () => void
+  resumeEditor: () => void
   composing: () => boolean
   beforeRefresh: (map: (offset: number, left?: boolean) => number) => void
   commitTags: () => void
@@ -1077,21 +1078,27 @@ function readyToLeave(p: Pane) {
   leaving.set(d, result)
   return result
 }
-export async function open(id: string, p = active(), jump?: Jump, restore?: View, batch?: Meta[]) {
+type OpenOptions = { restore?: View; batch?: Meta[]; refresh?: boolean; wanted?: () => boolean }
+export async function open(
+  id: string,
+  p = active(),
+  jump?: Jump,
+  { restore, batch, refresh, wanted }: OpenOptions = {},
+) {
   if (id && !meta(id)) return false
   if (waitForInsertion(p)) return false
   const requested = navigationRequest(p),
     selectedPane = s.active
   const current = () => requested() && (!id || !!meta(id))
-  if (id && (!docs[id] || docs[id].missing || batch)) {
-    await load(id, !!batch)
-    if (!current() || !docs[id]) return false
+  if (id && (!docs[id] || docs[id].missing || batch || refresh)) {
+    await load(id, !!batch || refresh)
+    if (!current() || !docs[id] || (wanted && !wanted())) return false
   }
   if (batch?.length === 1 && p.doc === id && !docs[id]?.missing) return true
   if (p.doc && id !== p.doc && (docs[p.doc]?.busy || dirty(docs[p.doc]))) {
     if (!(await readyToLeave(p)) || !current()) return false
   }
-  if (waitForInsertion(p)) return false
+  if ((wanted && !wanted()) || waitForInsertion(p)) return false
   if (id && p.doc === id && p.mode !== 'read' && (restore?.mode ?? 'read') === 'read') mode(p, 'read')
   const focus = s.active === selectedPane || s.active === p.id
   if (s.active === p.id) actions[p.id]?.finish()
@@ -1170,7 +1177,7 @@ export async function travel(p: Pane, forward = false) {
   if (!item) return
   actions[p.id]?.capture()
   const origin = view(p)
-  if (await open(item.doc, p, undefined, item)) {
+  if (await open(item.doc, p, undefined, { restore: item })) {
     from.pop()
     to.push(origin)
     change()
@@ -1326,7 +1333,7 @@ export async function files(paths: string[], p = active()) {
   if (!ok.length) return toast('请打开 Markdown 文件')
   enrollRecords(ok)
   const id = ok.at(-1)!.id
-  if (!(await open(id, p, undefined, undefined, ok)) || active() !== p || p.doc !== id) return
+  if (!(await open(id, p, undefined, { batch: ok })) || active() !== p || p.doc !== id) return
   locateEntry(p.doc)
   if (ok.length > 1) toast('文档库已定位 · ' + ok.length + ' 篇')
 }

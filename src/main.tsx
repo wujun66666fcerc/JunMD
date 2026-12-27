@@ -26,7 +26,8 @@ import { DocumentTitle } from './documentTitle'
 import { ExportDialog, openExport } from './exportDialog'
 import { DeleteDialog, Library, fileMenu } from './library'
 import { Layout, imgUrl, panes } from './model'
-import { GlobalSearch, ReadingPreferences, Viewer, UpdateNotice } from './panels'
+import { ReadingPreferences, Viewer, UpdateNotice } from './panels'
+import { GlobalSearch } from './globalSearch'
 import { Compare, Recovery } from './versions'
 import {
   actions,
@@ -492,18 +493,23 @@ window.addEventListener('keydown', (e) => {
     input = ui.search || (e.target as HTMLElement)?.matches('input,select,textarea:not(.writer)')
   if (k === 'escape') {
     if (ui.lightbox) ui.lightbox = null
-    else if (ui.search || ui.notes || ui.prefs) return hide()
+    else if (ui.search || ui.notes || ui.prefs || ui.menu) return hide()
     else if (actions[p.id]?.closeNote()) {
       e.preventDefault()
       return
     } else if (ui.focus) focus()
-    else return hide()
+    else return
     emit()
     return
   }
   if (ui.lightbox) return
   const id = resolveKey(e, s.shortcuts)
   if (!id) return
+  if (ui.search && (id === 'search' || id === 'find')) {
+    e.preventDefault()
+    document.querySelector<HTMLInputElement>('.global header input')?.select()
+    return
+  }
   if (
     input &&
     !['find', 'search', 'save', 'saveAs', 'settings', 'focus'].includes(id) &&

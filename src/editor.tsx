@@ -536,8 +536,9 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   }, [picker, d.text, p.mode, s.active, live, revision, s.prefs.theme])
   const [ratio, setRatio] = useState(0.48)
   const [find, setFind] = useState(false)
-  const [flash, setFlash] = useState(''),
+  const [flash, setFlash] = useState<{ word: string; offset: number }>(),
     [photo, setPhoto] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => setFlash(undefined), [p.mode, d.text])
   const restoring = useRef(false),
     composing = useRef(false)
   const refreshed = useRef(false)
@@ -645,14 +646,17 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   const searching = find && s.active === p.id
   function closeFind() {
     setFind(false)
-    setFlash('')
+    setFlash(undefined)
+    resumeEditor(true)
+  }
+  function resumeEditor(reveal = false) {
     if (s.active !== p.id || !isEdit) return
     if (input.current) {
       input.current.focus({ preventScroll: true })
-      showLine(input.current, input.current.selectionStart, true)
+      if (reveal) showLine(input.current, input.current.selectionStart, true)
     } else if (live && lastSelection.current) {
       caret.current = lastSelection.current
-      applyCaret()
+      applyCaret(reveal)
     }
   }
   // Sections stay in source and layout order. Avoid walking every paragraph on scroll.
@@ -1328,7 +1332,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       gap = hint.gap
     } else {
       n = section(j.offset || 0)
-      if (j.word) setFlash(j.word)
+      if (j.word) {
+        setFind(false)
+        setFlash({ word: j.word, offset: j.offset ?? 0 })
+      }
     }
     if (raw && input.current) {
       if (j.remember) {
@@ -1361,6 +1368,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   useLayoutEffect(() => {
     actions[p.id] = {
       capture,
+      resumeEditor,
       composing: () => composing.current,
       beforeRefresh: (map) => {
         releaseLine.current?.()
@@ -1386,7 +1394,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       find: (replace = false) => {
         const [start, end] =
           selection() || (input.current && document.activeElement === input.current) ? range() : [0, 0]
-        search.activate(replace, d.text.slice(start, end), start)
+        if (start === end && flash && !find) {
+          const { offset, word } = flash
+          search.activate(replace, d.text.slice(offset, offset + word.length), offset)
+        } else search.activate(replace, d.text.slice(start, end), start)
         setFind(true)
       },
     }
@@ -1476,6 +1487,9 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         }
       }
     }
+    // A shortcut can arrive in the same task as a selection change. The
+    // search input takes focus before the queued selectionchange event.
+    if (ui.search && live && document.activeElement === paper.current) remember()
     document.addEventListener('selectionchange', remember)
     return () => document.removeEventListener('selectionchange', remember)
   })
@@ -1746,7 +1760,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
         const at = live ? range()[1] : undefined
         finish()
         setFind(false)
-        setFlash('')
+        setFlash(undefined)
         if (at !== undefined && !ui.lightbox) begin(at)
       }
       if (isEdit && photo?.isConnected && ['Delete', 'Backspace'].includes(e.key)) {
@@ -2726,7 +2740,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   }
   const search = useDocumentFind({
     searching,
-    flash: !find && s.active === p.id ? flash : '',
+    flash: !find && !isEdit && s.active === p.id ? flash : undefined,
     text: d.text,
     // Rebuild the projection whenever the DOM or note ranges have changed.
     layout: useMemo(() => ({ blocks, raw, live }), [blocks, noteKey, p.mode, live, s.prefs.theme, revision]),

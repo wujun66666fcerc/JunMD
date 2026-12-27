@@ -104,6 +104,7 @@ type Question = {
 }
 type MenuItem = [string, () => unknown, string?, (() => boolean)?, LucideIcon?, boolean?] | null
 export type Jump = {
+  focus?: boolean
   remember?: boolean
   offset?: number
   word?: string
@@ -115,6 +116,7 @@ export type Jump = {
 export type Actions = {
   capture: () => void
   resumeEditor: () => void
+  toggleOutline: (keyboard: boolean) => void
   composing: () => boolean
   beforeRefresh: (spans: Span[], next: string, move?: Move, projected?: boolean) => boolean
   commitTags: () => void

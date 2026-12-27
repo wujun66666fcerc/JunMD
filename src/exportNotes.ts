@@ -1,4 +1,5 @@
 import { annotate } from './notes'
+import { wikiCaption } from './markdown'
 import type { Mark } from './model'
 
 export const noteText = (n: Mark) =>
@@ -22,6 +23,15 @@ export function exportMarks(root: HTMLElement, source: Mark[], html: boolean) {
   let loose: HTMLElement | undefined
   for (const n of notes) {
     const ref = first.get(n.id)
+    // A picture-only note can outlive the image. Strip the implicit Wiki
+    // path from its generated excerpt even in the unattached appendix.
+    if (n.imagesOnly && n.quote.startsWith('图片 · ')) {
+      const alt = n.quote.slice('图片 · '.length)
+      if (n.pictures?.some(({ src }) => alt === src || alt.startsWith(src + '|'))) {
+        const caption = wikiCaption(alt)
+        n.quote = caption ? '图片 · ' + caption : '图片'
+      }
+    }
     if (!ref && !loose) {
       const section = document.createElement('section')
       loose = document.createElement('div')

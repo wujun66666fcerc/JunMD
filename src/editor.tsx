@@ -1,7 +1,8 @@
 import { useDocumentFind } from './documentFind'
 import { rememberReading } from './cloudSession'
 import { LanguagePicker } from './languagePicker'
-import { InternalLink, findHeading } from './internalLinks'
+import { InternalLink } from './internalLinks'
+import { headingIndex } from './headingIndex'
 import { formulaRange, liveScope, sourceScope } from './selectionScope'
 import {
   pasteDiagramLine,
@@ -14,11 +15,12 @@ import {
 import { formatCode, formatRange } from './codeBlock'
 import { resizeDrag, trimResizeEnd } from './resizeDrag'
 import { zoomKey, zoomDrag, restoreZoom } from './codeZoom'
-import { ClipboardPaste, Code, Link2, Sigma, ListTree, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
+import { ClipboardPaste, Code, Link2, Sigma, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
 import React, { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
-import { Arrow, Btn, drag, Sidebar, Welcome } from './common'
+import { Btn, drag, Welcome } from './common'
+import { OutlineButton, useOutline } from './outline'
 import {
   copyImage,
   follow,
@@ -261,159 +263,22 @@ const SourceMirror = memo(function SourceMirror({ blocks, text }: { blocks: Bloc
     </div>
   )
 })
-type ChapterListener = React.MutableRefObject<((offset: number) => void) | null>
-function Outline({
-  p,
-  blocks,
-  notify,
-  dismiss,
-}: {
-  p: Pane
-  blocks: Block[]
-  notify: ChapterListener
-  dismiss?: () => void
-}) {
-  const titles = useMemo(() => blocks.filter((b) => b.level), [blocks])
-  // Position changes after normal typing do not change the outline rows.
-  // Resolve offsets from the latest commit, including when a branch is collapsed.
-  const positions = useRef(titles)
-  const shape = useMemo(() => {
-    const folds = new Set(p.fold)
-    return JSON.stringify(titles.map((b) => [b.level, b.title, folds.has(b.from)]))
-  }, [titles, p.fold])
-  const tree = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    positions.current = titles
-  }, [titles])
-  // Keep scrolling off React's render path, including documents with thousands of headings.
-  useLayoutEffect(() => {
-    const list = tree.current!
-    const visible = [...list.querySelectorAll<HTMLElement>('[data-heading]')]
-    const indices = visible.map((el) => Number(el.dataset.heading))
-    let current = list.querySelector<HTMLElement>('.current')
-    notify.current = (offset) => {
-      let lo = 0,
-        hi = indices.length
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1
-        if (positions.current[indices[mid]].from <= offset) lo = mid + 1
-        else hi = mid
-      }
-      const next = visible[lo - 1] || null
-      if (next === current) return
-      current?.classList.remove('current')
-      current = next
-      if (!next) return
-      next.classList.add('current')
-      if (next.offsetTop < list.scrollTop) list.scrollTop = next.offsetTop
-      else if (next.offsetTop + next.offsetHeight > list.scrollTop + list.clientHeight)
-        list.scrollTop = next.offsetTop + next.offsetHeight - list.clientHeight
-    }
-    notify.current(p.spot.offset)
-    return () => {
-      notify.current = null
-    }
-  }, [shape, notify])
-  const rows = useMemo(() => {
-    let folded = 7
-    return titles.map((b, i) => {
-      if (b.level > folded) return null
-      const fold = p.fold.includes(b.from),
-        sub = titles[i + 1]?.level > b.level
-      folded = fold ? b.level : 7
-      return (
-        <div key={i} className="heading" data-heading={i} style={{ paddingLeft: 4 + 13 * (b.level - 1) }}>
-          {sub ? (
-            <Btn
-              label={fold ? '展开子章节' : '折叠子章节'}
-              onClick={() => {
-                const at = positions.current[i].from
-                p.fold = fold ? p.fold.filter((n) => n !== at) : [...p.fold, at]
-                change()
-              }}
-            >
-              <Arrow fold={fold} />
-            </Btn>
-          ) : (
-            <i />
-          )}
-          <button
-            title={b.title}
-            onClick={() => {
-              actions[p.id]?.jump({ offset: positions.current[i].from, remember: true })
-              dismiss?.()
-            }}
-          >
-            {b.title}
-          </button>
-        </div>
-      )
-    })
-  }, [shape, p, dismiss])
-  return (
-    <Sidebar p={p} dismiss={dismiss}>
-      <div className="headings scroller" ref={tree}>
-        {!titles.length && (
-          <div className="empty">
-            <ListTree />
-            正文中的标题会显示在这里
-          </div>
-        )}
-        {rows}
-      </div>
-    </Sidebar>
-  )
-}
+
 export function PaneView({ p }: { p: Pane }) {
   const m = meta(p.doc),
     d = docs[p.doc],
     multi = panes(s.layout).length > 1
-  const notify = useRef<((offset: number) => void) | null>(null)
   const live = !!d && p.mode === 'edit' && !s.prefs.compareSource && !d.missing
   // A read-only view can update on every keystroke in another pane.
   const parseDocument = useMemo(() => liveParser(p.doc, live), [live, p.doc, m?.path, d?.heldImages])
   const blocks = useMemo(() => parseDocument(d?.text || ''), [parseDocument, d?.text])
-  // A docked outline would leave only a few letters per heading in a narrow
-  // split. Temporarily show it over the text without changing the saved layout.
-  const paneRef = useRef<HTMLDivElement>(null)
-  const [compact, setCompact] = useState(false)
-  const [peek, setPeek] = useState(false)
-  const transient = multi && compact
-  const showOutline = transient ? peek && s.active === p.id : p.outline
-  useLayoutEffect(() => {
-    if (!multi) return
-    const el = paneRef.current!
-    const resize = () => setCompact(el.clientWidth < 380)
-    const observer = new ResizeObserver(resize)
-    resize()
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [multi])
-  useEffect(() => {
-    if (!peek) return
-    if (!transient || s.active !== p.id || ui.focus) {
-      setPeek(false)
-      return
-    }
-    const close = (e: Event) => {
-      if (
-        e instanceof KeyboardEvent
-          ? e.key === 'Escape'
-          : !(e.target as Element).closest('.transient,.paneTitle [aria-label="章节大纲"]')
-      )
-        setPeek(false)
-    }
-    window.addEventListener('mousedown', close)
-    window.addEventListener('keydown', close)
-    return () => {
-      window.removeEventListener('mousedown', close)
-      window.removeEventListener('keydown', close)
-    }
-  }, [peek, transient, s.active, ui.focus, p.id])
-  const outline =
-    showOutline && !ui.focus && m && !d?.missing ? (
-      <Outline p={p} blocks={blocks} notify={notify} dismiss={transient ? () => setPeek(false) : undefined} />
-    ) : null
+  const { paneRef, notify, showOutline, toggleOutline, outline } = useOutline(
+    p,
+    blocks,
+    multi,
+    !!m && !!d && !d.missing,
+  )
+  const titled = multi && !ui.focus
   const lib = !multi && !s.outer && s.library && !ui.focus ? <Library /> : null
   const side = (side: 'left' | 'right') => (
     <>
@@ -424,7 +289,7 @@ export function PaneView({ p }: { p: Pane }) {
   )
   return (
     <div
-      className={'pane ' + (s.active === p.id ? 'active ' : '') + (multi ? 'multiple' : '')}
+      className={'pane ' + (s.active === p.id ? 'active ' : '') + (titled ? 'titled' : '')}
       ref={paneRef}
       data-pane={p.id}
       onMouseDownCapture={(e) => {
@@ -442,22 +307,10 @@ export function PaneView({ p }: { p: Pane }) {
     >
       {side('left')}
       <div className="center">
-        {!ui.focus && multi && (
+        {titled && (
           <header className="paneTitle" onContextMenu={(e) => e.preventDefault()}>
             <DocumentTitle p={p} position="tab" />
-            {m && !d?.missing && (
-              <Btn
-                label="章节大纲"
-                on={showOutline}
-                onClick={() => {
-                  if (transient) return setPeek(!peek)
-                  p.outline = !p.outline
-                  change()
-                }}
-              >
-                <ListTree />
-              </Btn>
-            )}
+            {m && !d?.missing && <OutlineButton p={p} open={showOutline} />}
             {m && (
               <Btn
                 popup
@@ -485,7 +338,13 @@ export function PaneView({ p }: { p: Pane }) {
         {!m || !d ? (
           <Welcome p={p} />
         ) : (
-          <Reader key={p.doc} p={p} blocks={blocks} setOffset={(n) => notify.current?.(n)} />
+          <Reader
+            key={p.doc}
+            p={p}
+            blocks={blocks}
+            toggleOutline={toggleOutline}
+            setOffset={(n) => notify.current?.(n)}
+          />
         )}
       </div>
       {side('right')}
@@ -500,7 +359,17 @@ function WordCount({ blocks }: { blocks: Block[] }) {
     </span>
   )
 }
-function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset: (n: number) => void }) {
+function Reader({
+  p,
+  blocks,
+  setOffset,
+  toggleOutline,
+}: {
+  p: Pane
+  blocks: Block[]
+  setOffset: (n: number) => void
+  toggleOutline: (keyboard: boolean) => void
+}) {
   const d = docs[p.doc],
     m = meta(p.doc),
     isEdit = p.mode === 'edit' || p.mode === 'raw',
@@ -1384,7 +1253,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     let n: HTMLElement | null | undefined
     let gap = 40
     if (j.heading) {
-      const b = findHeading(blocks, j.heading)
+      const b = headingIndex(blocks).find(j.heading)?.block
       n = b ? section(b.from) : paper.current?.querySelector<HTMLElement>('#' + CSS.escape(j.heading))
     } else if (j.note) {
       const hint = notes.showLocation(j.note)
@@ -1422,6 +1291,10 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       applied.current = null
       sc.scrollTop = target
       restoring.current = false
+      if (j.focus && j.offset !== undefined) {
+        if (isEdit) begin(j.offset + (n.querySelector('.headingPrefix')?.textContent?.length || 0))
+        else sc.focus({ preventScroll: true })
+      }
       capture()
       if (remember) change()
     } else toast('未找到目标章节')
@@ -1429,6 +1302,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   useLayoutEffect(() => {
     actions[p.id] = {
       capture,
+      toggleOutline,
       resumeEditor,
       composing: () => composing.current,
       beforeRefresh: (spans, next, move, projected) => {
@@ -3208,7 +3082,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
             const { from, to, text } = linkTarget
             if (text !== d.text) return toast('文档已更新，请重新选择插入位置')
             if (!destination || !title) return begin(from, to)
-            const label = text.slice(from, to) || title.replaceAll('[', '［').replaceAll(']', '］')
+            const label = text.slice(from, to) || title.replace(/[\\\[\]]/g, '\\$&')
             commit({ from, to, text: '[' + label + '](' + destination + ')' })
           }}
         />

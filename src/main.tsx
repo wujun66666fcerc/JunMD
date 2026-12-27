@@ -10,7 +10,6 @@ import {
   Maximize,
   Settings as SettingsIcon,
   FolderOpen,
-  ListTree,
   NotebookPen,
   PanelLeft,
   PanelRight,
@@ -22,6 +21,7 @@ import { createRoot } from 'react-dom/client'
 import { dropped, host, pasteInto, practicing } from './bridge'
 import { Btn, Menu, Question, Welcome, drag } from './common'
 import { PaneView } from './editor'
+import { OutlineButton } from './outline'
 import { DocumentTitle } from './documentTitle'
 import { ExportDialog, openExport } from './exportDialog'
 import { DeleteDialog, Library, fileMenu } from './library'
@@ -264,19 +264,7 @@ function Toolbar() {
       <Btn label="上下分栏" onClick={() => split(p, 'column')}>
         <Rows2 />
       </Btn>
-      {!multi && readable && (
-        <Btn
-          label="章节大纲"
-          on={p.outline}
-          onClick={() => {
-            capture()
-            p.outline = !p.outline
-            change()
-          }}
-        >
-          <ListTree />
-        </Btn>
-      )}
+      {!multi && readable && <OutlineButton p={p} open={p.outline} />}
       <Btn
         label="专注阅读"
         disabled={!readable}
@@ -539,13 +527,7 @@ window.addEventListener('keydown', (e) => {
     replace: () => !docs[p.doc]?.missing && actions[p.id]?.find(true),
     search,
     library: toggleLibrary,
-    outline: () => {
-      if (p.doc && !docs[p.doc]?.missing) {
-        capture()
-        p.outline = !p.outline
-        change()
-      }
-    },
+    outline: () => actions[p.id]?.toggleOutline(true),
     bold:
       p.mode === 'read' && s.shortcuts?.bold === undefined && s.shortcuts?.library === undefined
         ? toggleLibrary

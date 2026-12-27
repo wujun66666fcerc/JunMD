@@ -250,6 +250,7 @@ export function picturePath(src: string) {
     .replaceAll('\\', '/')
     .replace(/^(\.\/)+/, '')
 }
+const imageWidth = /\|(\d+|full)$/
 function media(
   src: string,
   label: string,
@@ -257,7 +258,7 @@ function media(
   wiki = false,
   span?: { start: number; end: number; marker?: boolean },
 ) {
-  const m = label.match(/\|(\d+|full)$/)
+  const m = label.match(imageWidth)
   const width = m?.[1],
     history = docs[id]?.heldImages,
     name = history && /^img\/(jun-[^/]+)$/i.exec(picturePath(src))?.[1],
@@ -278,7 +279,7 @@ function media(
     '<img draggable="false" src="' +
     esc(imgUrl(file)) +
     '" alt="' +
-    esc(label.replace(/\|(\d+|full)$/, '')) +
+    esc(m ? label.slice(0, m.index) : label) +
     '">' +
     '<span data-ui class="broken">图片加载失败 <button data-act="retry">重试</button><button data-act="origin">查看来源</button></span>' +
     '<span data-ui class="handles">' +
@@ -292,6 +293,8 @@ md.inline.ruler.before('link', 'extendedLink', (st, silent) => {
   const wiki = str.match(/^(!?)\[\[([^\]\n]+)\]\]/)
   const normal = str.match(/^(!?)\[([^\]\n]*)\]\((<[^>\n]*>|(?:[^()\n]|\([^()\n]*\))+)\)/)
   if (!wiki && !normal) return false
+  // Let the native rule resolve escaped label delimiters and their offsets.
+  if (normal && /\\[\\\[\]]/.test(normal[2])) return false
   let src = '',
     label = ''
   if (wiki) {
@@ -607,20 +610,36 @@ function containerLayout(tokens: Token[], src: string, starts: number[], base: n
   }
   return { tokens: result, items, consumed, listParagraphs }
 }
-// Count the parsed text before either renderer inserts controls or source
-// markers. Keep formatting boundaries transparent inside a word.
+// Wiki image syntax stores a path before the first pipe. Only an explicit
+// caption is display text. Keep the full alt in the editor for note matching.
+export function wikiCaption(label: string) {
+  const separator = label.indexOf('|')
+  return separator < 0 ? '' : label.slice(separator + 1).trim()
+}
+
+// Use the parsed inline labels in both renderers. Reading Markdown source
+// directly would mix link targets into the outline and exported HTML ids.
+function inlineText(token: Token, heading = false) {
+  let text = ''
+  for (const c of token.children ?? []) {
+    if (c.type === 'text' || c.type === 'direct' || c.type === 'code_inline')
+      text += c.meta?.task === undefined ? c.content : c.content.slice(3)
+    else if (heading && c.type === 'mathInline') text += c.meta.token
+    else if (heading && (c.type === 'photo' || c.type === 'image')) {
+      const alt = c.content.replace(imageWidth, '')
+      text += (c.meta?.wiki ? wikiCaption(alt) : alt) || '图片'
+    } else if (!c.nesting) text += ' '
+  }
+  return text
+}
+// Formatting boundaries do not split words. Media and formulas do.
 function wordCount(group: Token[]) {
   const word = /\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}]\p{M}*)+/gu
   let total = 0
   for (const t of group) {
     let text = ''
-    if (t.type === 'inline' && t.children) {
-      for (const c of t.children) {
-        if (c.type === 'text' || c.type === 'direct' || c.type === 'code_inline')
-          text += c.meta?.task === undefined ? c.content : c.content.slice(3)
-        else if (!c.nesting) text += ' '
-      }
-    } else if (t.type === 'code_block' || (t.type === 'fence' && !/^mermaid(?:\s|$)/i.test(t.info.trim()))) {
+    if (t.type === 'inline') text = inlineText(t)
+    else if (t.type === 'code_block' || (t.type === 'fence' && !/^mermaid(?:\s|$)/i.test(t.info.trim()))) {
       text = t.content
     }
     while (word.test(text)) total++
@@ -641,6 +660,8 @@ export type Block = {
   afterImage?: number[]
   level: number
   title: string
+  legacyTitle?: string
+  footnoteIds?: Set<string>
   type: string
   words: number
   origin?: number[]
@@ -702,6 +723,7 @@ export function parse(
   for (let i = 0; i < src.length; i++) if (src[i] === '\n') starts.push(i + 1)
   bindSource(tokens, src, starts)
   const runs: Block[] = []
+  let footnoteIds: Set<string> | undefined
   let trailingDelimiter = false
   let openFence = false
   for (let i = 0; i < tokens.length;) {
@@ -736,6 +758,14 @@ export function parse(
     let code: Block['code']
     let afterImage: number[] | undefined
     for (const token of group) {
+      // Each generated backlink identifies a reference, even when several
+      // point to the same note. Reserve both ends before assigning heading ids.
+      if (token.type === 'footnote_anchor') {
+        footnoteIds ??= new Set()
+        const { id, subId } = token.meta
+        footnoteIds.add('fn' + (id + 1))
+        footnoteIds.add('fnref' + (id + 1) + (subId ? ':' + subId : ''))
+      }
       if (token.type === 'math' && token.map) {
         const start = starts[token.map[0]],
           end = starts[token.map[1]] ?? src.length
@@ -808,7 +838,9 @@ export function parse(
         : undefined
     if (live && objectLength) html = stop(0, 'before') + html + stop(objectLength, 'after')
     if (live && terminal && to === src.length && !src.endsWith('\n')) trailingDelimiter = endsWithDelimiter(t)
-    const heading = t.type === 'heading_open'
+    const heading = t.type === 'heading_open' ? tokens[a + 1] : undefined
+    const title = heading ? inlineText(heading, true).trim() : ''
+    const legacy = heading?.content.replace(/[*_~\x60]/g, '')
     runs.push({
       from,
       to,
@@ -824,7 +856,8 @@ export function parse(
       origin,
       words,
       level: heading ? +t.tag[1] : 0,
-      title: heading ? tokens[a + 1].content.replace(/[*_~\x60]/g, '') : '',
+      title,
+      legacyTitle: legacy !== title ? legacy : undefined,
       type: t.type,
     })
   }
@@ -875,6 +908,7 @@ export function parse(
       else if (src.endsWith('\n') || (!src && live)) block.html += blank
     }
   }
+  if (footnoteIds) runs.at(-1)!.footnoteIds = footnoteIds
   return runs
 }
 // Keep only recent read-only render results. Absolute asset URLs depend on
@@ -899,6 +933,8 @@ export function preview(text: string, id: string) {
       n +
       b.html.length +
       b.title.length +
+      (b.legacyTitle?.length ?? 0) +
+      (b.footnoteIds?.size ?? 0) * 48 +
       (b.code ? b.to - b.from : 0) +
       (b.origin?.length ?? 0) * 8 +
       (b.items?.length ?? 0) * 96 +
@@ -1029,7 +1065,7 @@ export function liveParser(id: string, live = true) {
     if (!cache.length) return
     // markdown-it appends the footnote list to the final block, even
     // when the definitions live before it. Its offsets span other blocks.
-    if (cache.at(-1)?.html.includes('class="footnotes"')) return
+    if (cache.at(-1)?.footnoteIds) return
     const delta = src.length - previous.length
     let at = 0
     while (at < src.length && src.charCodeAt(at) === previous.charCodeAt(at)) at++

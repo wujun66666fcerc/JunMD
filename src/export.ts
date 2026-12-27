@@ -1,8 +1,8 @@
 import { host } from './bridge'
 import { restoreZoom } from './codeZoom'
 import { lookup } from './content'
-import { headings, findHeading } from './internalLinks'
-import { diagrams, preview, type Block } from './markdown'
+import { headingIndex } from './headingIndex'
+import { diagrams, preview, wikiCaption, type Block } from './markdown'
 import { decode, type Prefs } from './model'
 import { docs, meta, s } from './store'
 import { exportMarks, pdfTargets } from './exportNotes'
@@ -148,24 +148,23 @@ function clean(root: HTMLElement, blocks: Block[], word: boolean) {
   }
   root.querySelectorAll('br[data-ui]').forEach((el) => el.removeAttribute('data-ui'))
   root.querySelectorAll('[data-ui],script,iframe,object,embed').forEach((el) => el.remove())
+  // Image marks have already matched the editor's original alt text.
+  for (const img of root.querySelectorAll<HTMLImageElement>('.photo[data-wiki] img'))
+    img.alt = wikiCaption(img.alt) || '图片'
   root.querySelectorAll('input').forEach((el) => {
     el.setAttribute('aria-disabled', 'true')
     el.tabIndex = -1
   })
-  const anchors = new Map<Block, string>()
-  const nodes = new Map(blocks.map((b, i) => [b, root.children[i]]))
-  for (const { block, id } of headings(blocks)) {
-    const heading = nodes.get(block)!.querySelector('h1,h2,h3,h4,h5,h6')
-    if (heading) {
-      heading.id = id
-      anchors.set(block, id)
-    }
+  const anchors = headingIndex(blocks)
+  for (const { index, id } of anchors.entries) {
+    const heading = root.children[index].querySelector('h1,h2,h3,h4,h5,h6')
+    if (heading) heading.id = id
   }
   for (const a of root.querySelectorAll('a')) {
     let url = (a.getAttribute('data-href') ?? a.getAttribute('href') ?? '').trim()
     if (url.startsWith('#')) {
-      const target = findHeading(blocks, decode(url.slice(1)))
-      if (target) url = '#' + anchors.get(target)
+      const target = anchors.find(decode(url.slice(1)))
+      if (target) url = '#' + target.id
     }
     if (/^(https?:\/\/|mailto:|#)/i.test(url)) a.setAttribute('href', url)
     else a.removeAttribute('href')

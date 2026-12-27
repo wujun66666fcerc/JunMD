@@ -4,33 +4,7 @@ import { Modal } from './common'
 import { source } from './content'
 import type { Block } from './markdown'
 import { list, meta } from './store'
-
-function slug(text: string) {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
-    .replace(/\s+/g, '-')
-}
-// Use the same suffix rules for generated links and typed anchors.
-export function* headings(blocks: Block[]) {
-  const taken = new Set<string>()
-  const counts = new Map<string, number>()
-  for (const block of blocks) {
-    if (!block.level || !block.title) continue
-    const base = slug(block.title) || block.title
-    let n = counts.get(base) ?? 0
-    let id = base
-    while (taken.has(id)) id = base + '-' + ++n
-    counts.set(base, n)
-    taken.add(id)
-    yield { block, id }
-  }
-}
-export function findHeading(blocks: Block[], fragment: string) {
-  const id = slug(fragment) || fragment
-  for (const item of headings(blocks)) if (item.id === id || item.block.title === fragment) return item.block
-}
+import { fragmentLink, headingIndex } from './headingIndex'
 
 type Target = { title: string; detail: string; destination: string; section: boolean }
 export function InternalLink({
@@ -52,7 +26,7 @@ export function InternalLink({
     const totals = new Map<string, number>()
     const seen = new Map<string, number>()
     for (const { level, title } of blocks) if (level && title) totals.set(title, (totals.get(title) ?? 0) + 1)
-    for (const { block, id } of headings(blocks)) {
+    for (const { block, id } of headingIndex(blocks).entries) {
       while (parents.length && parents[parents.length - 1].level >= block.level) parents.pop()
       let detail = '本文 · H' + block.level
       if (totals.get(block.title)! > 1) {
@@ -63,7 +37,7 @@ export function InternalLink({
       targets.push({
         title: block.title,
         detail,
-        destination: '#' + encodeURIComponent(id),
+        destination: fragmentLink(id),
         section: true,
       })
       parents.push(block)

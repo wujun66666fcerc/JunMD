@@ -503,17 +503,41 @@ div.filename {
 }
 .sidebar.transient {
   position: absolute;
-  inset-block: 40px 0;
+  inset-block: var(--outline-top, 0px) 0;
   max-width: 100%;
   z-index: 13;
   box-shadow: var(--shadow);
   background: var(--raised);
+}
+.pane.titled {
+  --outline-top: 40px;
 }
 .transient.left {
   left: 0;
 }
 .transient.right {
   right: 0;
+}
+/* Even the narrowest split can temporarily borrow space from its neighbour. */
+@supports (width: anchor-size(width)) and (top: anchor(top)) {
+  .pane.active {
+    anchor-name: --outline-pane;
+  }
+  .sidebar.transient {
+    position: fixed;
+    position-anchor: --outline-pane;
+    min-width: min(210px, 100vw);
+    max-width: anchor-size(width);
+    min-height: min(180px, 100vh);
+    top: min(calc(anchor(top) + var(--outline-top, 0px)), max(0px, 100vh - 180px));
+    bottom: anchor(bottom);
+  }
+  .transient.left {
+    left: clamp(0px, anchor(left), 100vw - 210px);
+  }
+  .transient.right {
+    right: clamp(0px, anchor(right), 100vw - 210px);
+  }
 }
 .transient > header {
   height: 40px;
@@ -860,11 +884,14 @@ div.filename {
 }
 .heading {
   gap: 0;
-  margin: 1px 0;
-  min-height: 30px;
+  position: absolute;
+  inset-inline: 0;
+  margin: 0;
+  min-height: 0;
 }
 .heading .btn,
 .heading i {
+  height: 100%;
   width: 20px;
   flex-shrink: 0;
 }
@@ -1881,15 +1908,17 @@ textarea.writer {
   background: var(--accent);
 }
 .wordCount {
-  position: absolute;
-  right: 22px;
-  bottom: 9px;
+  position: relative;
+  flex: none;
+  align-self: flex-end;
+  margin-right: 14px;
+  line-height: 16px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   user-select: none;
   white-space: nowrap;
-  padding: 3px 7px;
+  padding: 1px 7px 3px;
   color: var(--muted);
   background: color-mix(in srgb, var(--bg) 90%, transparent);
   border-radius: 5px;
@@ -1944,6 +1973,13 @@ textarea.writer {
   }
 }
 @container (max-width:103px) {
+  .wordCount {
+    margin-right: 0;
+    padding-inline: 2px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .paneTitle .closePane {
     display: none;
   }

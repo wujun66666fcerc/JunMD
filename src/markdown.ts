@@ -27,11 +27,11 @@ import parseUnderline from 'markdown-it/lib/rules_block/lheading.mjs'
 import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
 import parseImage from 'markdown-it/lib/rules_inline/image.mjs'
 import footnote from 'markdown-it-footnote'
-import { decode, imgUrl, resolve } from './model'
+import { decode, imgUrl, key, resolve } from './model'
 import { draftMarker, flow, line, stop } from './flow'
 import { itemStops, requiresSeparator, type ListItem } from './writing'
 import { bindReading, bindSource } from './sourceMap'
-import { folder } from './store'
+import { docs, folder } from './store'
 hl.registerLanguage('python', python)
 hl.registerLanguage('cpp', cpp)
 hl.registerLanguage('csharp', csharp)
@@ -245,6 +245,11 @@ md.inline.ruler.before('escape', 'inlineMath', (st, silent) => {
   return true
 })
 md.renderer.rules.mathInline = (ts, i) => renderFormula(ts[i], false)
+export function picturePath(src: string) {
+  return decode(src)
+    .replaceAll('\\', '/')
+    .replace(/^(\.\/)+/, '')
+}
 function media(
   src: string,
   label: string,
@@ -254,7 +259,9 @@ function media(
 ) {
   const m = label.match(/\|(\d+|full)$/)
   const width = m?.[1],
-    file = resolve(src, folder(id))
+    history = docs[id]?.heldImages,
+    name = history && /^img\/(jun-[^/]+)$/i.exec(picturePath(src))?.[1],
+    file = (history && name && history[key(name)]?.path) || resolve(src, folder(id))
   return (
     '<span class="photo" draggable="false" ' +
     (span?.marker ? 'data-marker ' : '') +
@@ -328,14 +335,15 @@ const referenceSource = (token: Token) => decode(token.attrGet('src') || '')
 md.renderer.rules.image = (ts, i, _, env) =>
   media(referenceSource(ts[i]), ts[i].content, env.id, false, ts[i].meta)
 
-// Follow the same tokens as the renderer, without rendering or searching
-// the library. Literal examples in code, prose links and math are not files.
-export function* imageSources(text: string) {
-  if (!text.includes('!')) return
+// Local Save As can also carry managed images opened by a link. Cloud
+// uploads use only embedded pictures. Both ignore code and unused labels.
+export function* imageSources(text: string, includeLinks = false) {
+  if (!text.includes(includeLinks ? '[' : '!')) return
   for (const block of md.parse(text, {}))
     for (const token of block.children || []) {
-      if (token.type === 'photo') yield token.meta.src as string
-      if (token.type === 'image') yield referenceSource(token)
+      if (token.type === 'photo' || (includeLinks && token.type === 'direct')) yield token.meta.src as string
+      else if (token.type === 'image') yield referenceSource(token)
+      else if (includeLinks && token.type === 'link_open') yield decode(token.attrGet('href') || '')
     }
 }
 export function retryPhoto(photo: HTMLElement) {
@@ -871,13 +879,17 @@ export function parse(
 }
 // Keep only recent read-only render results. Absolute asset URLs depend on
 // the document folder. The editor owns its incremental parse separately.
-const previews = new Map<string, { text: string; base: string; blocks: Block[]; cost: number }>()
+const previews = new Map<
+  string,
+  { text: string; base: string; held?: object; blocks: Block[]; cost: number }
+>()
 const budget = 4_000_000
 export function preview(text: string, id: string) {
   const base = folder(id)
+  const held = docs[id]?.heldImages
   const hit = previews.get(id)
   previews.delete(id)
-  if (hit && hit.text === text && hit.base === base) {
+  if (hit && hit.text === text && hit.base === base && hit.held === held) {
     previews.set(id, hit)
     return hit.blocks
   }
@@ -901,7 +913,7 @@ export function preview(text: string, id: string) {
       total -= item.cost
       previews.delete(key)
     }
-    previews.set(id, { text, base, blocks, cost })
+    previews.set(id, { text, base, held, blocks, cost })
   }
   return blocks
 }

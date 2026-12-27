@@ -1,22 +1,12 @@
 import { host } from './bridge'
-import { photos, pictureFields, pictureName, type Content, type Photo } from './cloudVersions'
-import { imageSources, retryPhoto } from './markdown'
-import { decode, dir, key, resolve, type Meta } from './model'
+import { photos, pictureFields, type Content, type Photo } from './cloudVersions'
+import { pictureNames } from './attachments'
+import { retryPhoto } from './markdown'
+import { dir, key, resolve, type Meta } from './model'
 
 // Cache parser output only. The file behind a reference can appear, change
 // or disappear independently of the Markdown and must be checked every time.
 const references = new WeakMap<Meta, { hash: string; names: string[] }>()
-function pictureNames(text: string) {
-  const names = new Map<string, string>()
-  for (const src of imageSources(text)) {
-    const path = decode(src)
-      .replaceAll('\\', '/')
-      .replace(/^(\.\/)+/, '')
-    const name = pictureName(path)
-    if (name && !names.has(key(name))) names.set(key(name), name)
-  }
-  return [...names.values()]
-}
 
 export async function inspect(m: Meta, space: string): Promise<Content | null> {
   const path = m.path,

@@ -264,10 +264,15 @@ static class Disk
                                             FileMode mode, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref byte data, uint size);
+    static bool RemoveOnClose(SafeFileHandle file)
+    {
+        const int fileDispositionInfo = 4;
+        byte remove = 1;
+        return SetFileInformationByHandle(file, fileDispositionInfo, ref remove, 1);
+    }
     static void DeleteVerified(string path, string hash)
     {
         const uint readAndDelete = 0x80000000 | 0x10000;
-        const int fileDispositionInfo = 4;
         using (var handle = CreateFile(path, readAndDelete, FileShare.None, IntPtr.Zero, FileMode.Open, 0,
                                        IntPtr.Zero))
         {
@@ -277,8 +282,7 @@ static class Disk
             {
                 if (StreamHash(input) != hash)
                     throw new IOException("文件已变化，请重新核实");
-                byte remove = 1;
-                if (!SetFileInformationByHandle(handle, fileDispositionInfo, ref remove, 1))
+                if (!RemoveOnClose(handle))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             }
         }
@@ -294,8 +298,90 @@ static class Disk
         if (codec == null)
             throw new IOException("无法保留原编码，未写入文件");
         var bytes = codec.GetPreamble().Concat(codec.GetBytes(m.S("text"))).ToArray();
+        if (m.ContainsKey("attachments") && m["attachments"] != null)
+            return SaveWithImages(m, path, bytes);
         WriteChecked(path, m.S("hash"), stream => stream.Write(bytes, 0, bytes.Length));
         return Hash(bytes);
+    }
+    static SafeFileHandle CreateImage(string path)
+    {
+        const uint writeAndDelete = 0x40000000 | 0x10000;
+        var handle = CreateFile(path, writeAndDelete, FileShare.None, IntPtr.Zero,
+                                FileMode.CreateNew, 0, IntPtr.Zero);
+        if (!handle.IsInvalid)
+            return handle;
+        int error = Marshal.GetLastWin32Error();
+        handle.Dispose();
+        throw new System.ComponentModel.Win32Exception(error);
+    }
+    // Keep exact file handles through the document commit. Existing files
+    // are read-only. Only handles created by this operation can be rolled back.
+    static object SaveWithImages(Map m, string path, byte[] bytes)
+    {
+        var streams = new List<FileStream>();
+        var created = new List<SafeFileHandle>();
+        var images = new List<object>();
+        bool installed = false;
+        string folder = Path.Combine(Path.GetDirectoryName(path), "img");
+        Directory.CreateDirectory(folder);
+        if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("目标 img 目录是链接或联接点，请另选保存位置");
+        try
+        {
+            foreach (var asset in ((System.Collections.IEnumerable)m["attachments"]).Cast<Map>())
+            {
+                string src = asset.S("path"), name = Path.GetFileName(src);
+                if (!Image(src) || !Regex.IsMatch(name, @"^jun-[0-9a-f]{32}\.\w+$", RegexOptions.IgnoreCase))
+                    throw new IOException("无法保留随文图片名，请检查图片来源");
+                string dest = Path.Combine(folder, name);
+                using (var input = FileLocks.Retry(src, () => File.OpenRead(src)))
+                {
+                    string hash = StreamHash(input);
+                    if (asset.S("hash") != "" && asset.S("hash") != hash)
+                        throw new IOException("待恢复的图片已变化，请检查原图");
+                    if (File.Exists(dest))
+                    {
+                        if ((File.GetAttributes(dest) & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("目标图片是链接，请另选保存位置");
+                        var present = FileLocks.Retry(dest, () => File.OpenRead(dest));
+                        streams.Add(present);
+                        if (StreamHash(present) != hash)
+                            throw new IOException("图片重名，未覆盖");
+                    }
+                    else
+                    {
+                        var handle = CreateImage(dest);
+                        created.Add(handle);
+                        var output = new FileStream(handle, FileAccess.Write);
+                        streams.Add(output);
+                        input.Position = 0;
+                        input.CopyTo(output);
+                        output.Flush(true);
+                    }
+                    images.Add(new { path = dest, hash });
+                }
+            }
+            WriteChecked(path, m.S("hash"), stream => stream.Write(bytes, 0, bytes.Length),
+                         installed: () => installed = true);
+            return new { hash = Hash(bytes), images };
+        }
+        finally
+        {
+            bool cleanupFailed = false;
+            if (!installed)
+                foreach (var handle in created)
+                    if (!RemoveOnClose(handle))
+                        cleanupFailed = true;
+            foreach (var stream in streams)
+            {
+                try { stream.Dispose(); }
+                catch (IOException) { cleanupFailed = true; }
+            }
+            foreach (var handle in created) handle.Dispose();
+            if (cleanupFailed)
+                throw new IOException((installed ? "文档已写入，图片关闭失败，请检查 " :
+                                                   "未写入文档，部分新图片无法移除，请检查 ") + folder);
+        }
     }
     public static long Modified(string path)
     {
@@ -303,7 +389,7 @@ static class Disk
     }
     public static void WriteChecked(string path, string expected, Action<Stream> write,
                                     CancellationToken token = default(CancellationToken),
-                                    long? modified = null, long? expectedTime = null)
+                                    long? modified = null, long? expectedTime = null, Action installed = null)
     {
         var tmp = Path.Combine(Path.GetDirectoryName(path), "." + Guid.NewGuid() + ".tmp");
         try
@@ -346,6 +432,7 @@ static class Disk
                     return false;
                 }
             });
+            if (installed != null) installed();
             if (replaced)
             {
                 using (var displaced = File.OpenRead(previous))
@@ -398,18 +485,16 @@ static class Disk
                 if (match != null)
                     return new { path = match, reused = true };
             }
-            return StoreImage(src, dir, ext, bytes, m.S("preserveName") == "True");
+            return StoreImage(src, dir, ext, bytes);
         }
     }
-    static object StoreImage(string src, string dir, string ext, byte[] bytes, bool preserveName)
+    static object StoreImage(string src, string dir, string ext, byte[] bytes)
     {
         if (dir == "")
             dir = Drafts;
         string targetDir = Path.Combine(dir, "img");
         Directory.CreateDirectory(targetDir);
-        if (preserveName && !Regex.IsMatch(Path.GetFileName(src), @"^jun-[0-9a-f]{32}\.\w+$"))
-            throw new IOException("无法保留随文图片名，请检查图片来源");
-        string name = preserveName || src.StartsWith(Drafts + @"\", StringComparison.OrdinalIgnoreCase)
+        string name = src.StartsWith(Drafts + @"\", StringComparison.OrdinalIgnoreCase)
                           ? Path.GetFileName(src)
                           : "jun-" + Guid.NewGuid().ToString("N") + "." + ext;
         string target = Path.Combine(targetDir, name);

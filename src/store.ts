@@ -1,4 +1,5 @@
 import { choose, host, messages } from './bridge'
+import { afterRefresh, prepareImages, relocateImages, type HeldImages } from './attachments'
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
 import type { ListExit } from './writing'
@@ -6,7 +7,7 @@ import { displacement, mappedOffset, remapEndings, reverseSpans, textBudget, typ
 import { versionDiff } from './versionDiff'
 import type { LucideIcon } from 'lucide-react'
 import {
-  Asset,
+  type Asset,
   base,
   cut,
   defaults,
@@ -55,6 +56,7 @@ export type Doc = FileData & {
   clean: string | null
   error: string
   copyError?: string
+  heldImages?: HeldImages
   readError?: string
   missing: boolean
   busy: boolean
@@ -90,7 +92,7 @@ type Session = {
   dir: string
   started: boolean
 }
-type Draft = FileData & { eol: string; endings?: string[]; pendingCopy?: true }
+type Draft = FileData & { eol: string; endings?: string[]; pendingCopy?: true; heldImages?: HeldImages }
 type Question = {
   title: string
   message?: string
@@ -305,6 +307,7 @@ export async function persist() {
         eol: d.eol,
         endings: d.endings,
         pendingCopy: meta(d.id).path && (d.copyError || changingPath.has(d.id)) ? true : undefined,
+        heldImages: d.heldImages,
       }
   await host('state', { json: JSON.stringify({ ...s, unsaved }) })
 }
@@ -511,6 +514,7 @@ function refreshVisible(verify = false) {
 }
 function applyRefresh(d: Doc, data: FileData, views: Pane[]) {
   const disk = normalize(data)
+  if (d.heldImages) d.heldImages = afterRefresh(d.heldImages, disk.text)
   delete d.readError
   unavailableSince.delete(d)
   stamps.delete(d)
@@ -586,6 +590,7 @@ export async function relink(id: string) {
       delete m.cloud
       m.path = path
       m.name = base(path)
+      relocateImages(m)
     }
     if (d && samePath) reopen(d, data)
     else if (d && d.hash === data.hash) applyRefresh(d, data, viewsOf(id))
@@ -867,21 +872,16 @@ async function commit(id: string, as: boolean) {
   d.last = undefined
   const endings = d.endings
   const staged = !m.path ? m.assets.slice() : []
-  const copied: Asset[] = []
-  if (!m.path || as)
-    for (const a of m.assets) {
-      if (!snap.includes(base(a.path)) || key(dir(dir(a.path))) === key(dir(path))) continue
-      // Moving an attachment must not rewrite literal filenames in prose, code or history.
-      const asset = await host<Asset>('image', { path: dir(path), src: a.path, preserveName: true })
-      copied.push(asset)
-    }
+  const prepared = firstSave || d.heldImages ? prepareImages(m, d.heldImages, snap, path) : undefined
   let line = 0
-  const next = await host<string>('save', {
+  const result = await host<string | { hash: string; images: Asset[] }>('save', {
     path,
     hash,
+    attachments: prepared?.images.length ? prepared.images : undefined,
     encoding: d.encoding,
     text: endings ? snap.replaceAll('\n', () => endings[line++] ?? d.eol) : snap.replaceAll('\n', d.eol),
   })
+  const images = typeof result === 'string' ? [] : result.images
   if (as && m.path) {
     const old = record()
     // Sizes on the current buffer follow edits even during the write.
@@ -904,13 +904,21 @@ async function commit(id: string, as: boolean) {
     delete m.cloud
     delete m.userFile
     const item = managed(id)
-    if (item) item.doc = old.id
+    if (item) {
+      item.doc = old.id
+      if (!ui.selecting && active().doc === id && ui.selected.length === 1 && ui.selected[0] === item.id)
+        ui.selected = []
+    }
   }
-  if (copied.length) m.assets = copied
+  if (prepared) {
+    if (prepared.moving) m.assets = images
+    else if (images.length) m.assets.push(...images)
+    d.heldImages = prepared.held
+  }
   if (!m.path || as) s.dir = dir(path)
   m.path = path
   m.name = base(path)
-  d.hash = next
+  d.hash = typeof result === 'string' ? result : result.hash
   cloudChanged(m)
   if (active().doc === m.id) rememberReading(active())
   stamps.delete(d)
@@ -921,7 +929,10 @@ async function commit(id: string, as: boolean) {
   delete d.readError
   unavailableSince.delete(d)
   d.missing = false
-  if (firstSave) enroll([path])
+  if (firstSave) {
+    enroll([path])
+    if (!ui.selecting && !ui.selected.length && active().doc === id) followLibrary(id)
+  }
   if (!dirty(d)) {
     d.changed = 0
     cancelAutosave(d)
@@ -934,7 +945,7 @@ async function commit(id: string, as: boolean) {
   if (staged.length) {
     await persist()
     for (const a of staged) {
-      const moved = copied.find((c) => base(c.path) === base(a.path) && c.hash === a.hash)
+      const moved = images.find((c) => base(c.path) === base(a.path) && c.hash === a.hash)
       if (moved) await host('releaseDraft', { ...a, dest: moved.path }).catch(warn)
     }
   }
@@ -1220,12 +1231,10 @@ export async function applyTree(next: Entry[], selected: string[], label?: strin
       if (occupied.has(key(dest))) throw Error('目标目录已有同名文档，请先改名再移动')
     }
     await host('moveDocuments', { moves })
-    for (const { id, path, dest } of moves) {
+    for (const { id, dest } of moves) {
       const m = meta(id)
       m.path = dest
-      for (const asset of m.assets)
-        if (key(dir(asset.path)) === key(dir(path) + '\\img'))
-          asset.path = dir(dest) + '\\img\\' + base(asset.path)
+      relocateImages(m)
     }
     commitTree()
     await persist().catch(warn)
@@ -1437,6 +1446,7 @@ export async function recover(id: string, yes: boolean) {
         clean: d.missing ? null : d.text,
         missing: false,
         copyError: draft.pendingCopy ? '已恢复上次的草稿。' : undefined,
+        heldImages: draft.heldImages,
         error: d.missing
           ? '暂时无法读取原文件，已保留恢复稿。请重试或另存。'
           : conflict
@@ -1634,6 +1644,7 @@ export async function boot() {
     for (const record of Object.values(s.records)) {
       record.tags ??= []
       record.assets ??= []
+      if (relocateImages(record)) migrated = true
       for (const note of (record.notes ??= [])) {
         note.tags ??= []
         note.memo ??= ''

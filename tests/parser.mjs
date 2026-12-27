@@ -6,7 +6,12 @@ import { moveFormula, moveMedia, movedOffset, reverseMove } from '../src/mediaMo
 
 // Use the release parser with a deterministic document directory; no native host or test files are needed.
 const bundle = await build({
-  entryPoints: ['src/markdown.ts'],
+  stdin: {
+    contents:
+      "export {parse,preview,liveParser} from './src/markdown';export {prepareImages,pictureNames,afterRefresh,relocateImages} from './src/attachments';export {docs} from './store'",
+    resolveDir: process.cwd(),
+    loader: 'ts',
+  },
   bundle: true,
   format: 'esm',
   write: false,
@@ -17,15 +22,62 @@ const bundle = await build({
       setup(build) {
         build.onResolve({ filter: /^\.\/store$/ }, () => ({ path: 'folder', namespace: 'fixture' }))
         build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-          contents: "export const folder=()=> 'D:/Docs' ",
+          contents: "export const folder=()=> 'D:/Docs'; export const docs={}",
         }))
       },
     },
   ],
 })
-const { parse, preview, liveParser } = await import(
-  'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
-)
+const { parse, preview, liveParser, pictureNames, prepareImages, afterRefresh, relocateImages, docs } =
+  await import(
+    'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
+  )
+{
+  const file = 'jun-' + 'a'.repeat(32) + '.png'
+  const asset = { path: 'D:/Docs/img/' + file, hash: 'A'.repeat(64) }
+  const m = { path: 'D:/Docs/原稿.md', assets: [asset] }
+  const attached = (text) => prepareImages(m, undefined, text, 'D:/共享/稿件.md').images.map((a) => a.path)
+  for (const literal of [
+    'img/' + file,
+    '~~~md\n![图](img/' + file + ')\n~~~',
+    '`![图](img/' + file + ')`',
+    '[unused]: img/' + file,
+    '![图](https://example.org/img/' + file + ')',
+  ]) {
+    assert.deepEqual(attached(literal), [])
+  }
+  for (const source of [
+    '![图](<./img/' + file + '>)',
+    '![图][x]\n\n[x]: img/' + file,
+    '![[img/' + file + '|300]]',
+  ]) {
+    assert.deepEqual(attached(source), [asset.path])
+    assert.deepEqual(pictureNames(source), [file])
+  }
+  for (const link of ['[原图](img/' + file + ')', '[原图][x]\n\n[x]: img/' + file, '[[img/' + file + ']]']) {
+    assert.deepEqual(pictureNames(link), [], 'a link does not grant cloud upload')
+    assert.deepEqual(attached(link), [asset.path], 'local Save As keeps managed picture links')
+  }
+  const old = { ...asset, path: 'D:/Old/img/' + file }
+  const second = 'jun-' + 'f'.repeat(32) + '.png'
+  const saved = { [file]: old, [second]: { path: 'D:/Old/img/' + second, hash: asset.hash } }
+  const reference = '![照片](./img/' + file + ')'
+  docs.photo = { heldImages: saved }
+  const render = (text) => preview(text, 'photo')[0].html
+  assert(render(reference).includes(old.path))
+  assert(!render('![图](D:/Docs/img/' + file + ')').includes(old.path))
+  assert(!render('![图](../Docs/img/' + file + ')').includes(old.path))
+  assert.doesNotThrow(() => render('![图](constructor)'))
+  docs.photo.heldImages = afterRefresh(saved, reference)
+  assert.deepEqual(docs.photo.heldImages, { [second]: saved[second] })
+  assert(!render(reference).includes(old.path))
+  const relocated = { path: 'D:\\新稿.md', assets: [old] }
+  assert(relocateImages(relocated))
+  assert.equal(relocated.assets[0].path, 'D:\\img\\' + file)
+  assert.equal(old.path, 'D:/Old/img/' + file)
+  assert(!relocateImages(relocated))
+  console.log('PASS local picture links, inline, reference and Wiki images, no literal or link upload')
+}
 const cached = preview('原文', 'recent')
 for (const live of [false, true]) {
   for (const [before, after] of [

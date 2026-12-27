@@ -354,11 +354,11 @@ export function PaneView({ p }: { p: Pane }) {
   const live = !!d && p.mode === 'edit' && !s.prefs.compareSource && !d.missing
   const renderLive = useMemo(
     () => (p.mode !== 'read' ? liveParser(p.doc, live) : null),
-    [p.mode, live, p.doc, m?.path],
+    [p.mode, live, p.doc, m?.path, d?.heldImages],
   )
   const blocks = useMemo(
     () => (renderLive && d ? renderLive(d.text) : preview(d?.text || '', p.doc)),
-    [p.doc, d?.text, m?.path, renderLive],
+    [p.doc, d?.text, m?.path, d?.heldImages, renderLive],
   )
   // A docked outline would leave only a few letters per heading in a narrow
   // split. Temporarily show it over the text without changing the saved layout.

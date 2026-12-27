@@ -36,7 +36,9 @@ async function measure(count, repeats) {
   try {
     await page.waitForFunction(() => document.querySelector('.paper h1')?.textContent === '乙')
     await delay(450)
-    assert.equal(await page.locator('.treeRow:not(.db)').count(), count)
+    const docs = page.locator('.treeRow.leaf')
+    assert.equal(await docs.first().getAttribute('aria-setsize'), String(count))
+    assert.equal(await docs.first().getAttribute('aria-posinset'), '1')
     const results = await page.evaluate(async () => {
       const targets = ['甲', '乙'].map((name) =>
         [...document.querySelectorAll('.treeRow')].find((row) => row.textContent === name + '.md'),
@@ -64,6 +66,12 @@ async function measure(count, repeats) {
     )
     assert.deepEqual(errors, [])
     assert.equal(results.blocks, 1 + 3 * repeats)
+    await docs.first().focus()
+    await page.keyboard.press('End')
+    await page.locator('.treeRow.leaf[aria-posinset="' + count + '"]:focus').waitFor()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('ArrowDown')
+    await page.locator('.treeRow.leaf[aria-posinset="1"]:focus').waitFor()
   } finally {
     await quit()
   }

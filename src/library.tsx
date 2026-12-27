@@ -12,7 +12,8 @@ import {
 import React, { useEffect, useRef, useState } from 'react'
 import { choose, copyText, host } from './bridge'
 import { Branch, TreeProjection, useTreeDrag } from './treeDrag'
-import { layoutTree, rowHeight, rowGap, rootGap } from './treeLayout'
+import { layoutTree, rowHeight, rowGap, rootGap, rowAt, type TreeLayout } from './treeLayout'
+import { useVirtualRows } from './virtualRows'
 import { Btn, Modal, Sidebar } from './common'
 import { hint } from './shortcuts'
 import {
@@ -49,6 +50,7 @@ import {
   collectFiles,
   close,
   confirmLocalDelete,
+  list,
   load,
   enrollRecords,
   locateEntry as locate,
@@ -229,6 +231,10 @@ type TreeActions = {
 const LibraryItem = React.memo(function LibraryItem({
   node,
   lines,
+  top,
+  position,
+  siblings,
+  entry,
   label,
   synced,
   title,
@@ -242,6 +248,10 @@ const LibraryItem = React.memo(function LibraryItem({
 }: {
   node: Entry
   lines: string
+  top: number
+  position: number
+  siblings: number
+  entry: boolean
   label: string
   synced: boolean
   title: string
@@ -259,15 +269,17 @@ const LibraryItem = React.memo(function LibraryItem({
       role="treeitem"
       aria-selected={!!selection}
       aria-level={lines.length + 1}
+      aria-posinset={position}
+      aria-setsize={siblings}
       aria-expanded={node.doc ? undefined : !fold}
       aria-current={active ? 'page' : undefined}
-      tabIndex={0}
+      tabIndex={entry ? 0 : -1}
       draggable={false}
       onPointerDown={(e) => {
         if (!selecting) actions.current.start(e)
       }}
       className={'treeRow ' + (!lines ? 'db ' : '') + (node.doc ? 'leaf ' : '') + selection}
-      style={{ '--depth': lines.length } as React.CSSProperties}
+      style={{ '--depth': lines.length, top } as React.CSSProperties}
       title={title}
       onClick={(e) => {
         if (!node.doc || e.detail < 2) actions.current.select(e, node)
@@ -303,6 +315,7 @@ const LibraryItem = React.memo(function LibraryItem({
           popup
           label="更多操作"
           aria-expanded={menuOpen}
+          tabIndex={entry ? 0 : -1}
           cls="hover"
           onClick={(e) => actions.current.context(e, node)}
         >
@@ -427,25 +440,55 @@ export function fileMenu(p: Pane, x: number, y: number, anchor?: HTMLElement) {
   if (docs[p.doc]) menu(x, y, documentItems(p.doc, p), anchor)
 }
 
+function canSync(id: string) {
+  const m = meta(id)
+  return m?.path && !m.cloud && !docs[id]?.missing
+}
+function librarySelection() {
+  const chosen = new Set(ui.selected)
+  const selectedNodes = chosen.size ? list().filter((n) => chosen.has(n.id)) : []
+  const docIds = [...new Set(selectedNodes.flatMap((n) => (n.doc ? [n.doc] : [])))]
+  const missing = docIds.some((id) => docs[id]?.missing)
+  return {
+    chosen,
+    selectedNodes,
+    docIds,
+    missing,
+    eligible: docIds.some(canSync),
+    synced: docIds.length > 0 && docIds.every((id) => isSynced(meta(id))),
+    ready: docIds.length > 0 && !missing && docIds.every((id) => meta(id)?.path),
+  }
+}
 export function Library() {
-  const layout = layoutTree(ui.pendingTree ?? s.tree)
+  return <LibraryTree layout={layoutTree(ui.pendingTree ?? s.tree)} selection={librarySelection()} />
+}
+// Keep scrolling local. The full logical layout is also the source of truth
+// for range selection, keyboard navigation and drag hit tests.
+function LibraryTree({
+  layout,
+  selection,
+}: {
+  layout: TreeLayout
+  selection: ReturnType<typeof librarySelection>
+}) {
   const { rows } = layout
+  const {
+    list: viewport,
+    scrolled,
+    focusRow,
+    indices,
+    destination,
+  } = useVirtualRows(rowHeight + rowGap, 32, {
+    top: (i) => rows[i].top,
+    at: (y) => rowAt(rows, y),
+  })
+  const [focused, setFocused] = useState('')
   const drag = useTreeDrag(layout, addFiles)
   const last = useRef(''),
     click = useRef<{ node: Entry; undo: () => void } | null>(null)
   const current = active().doc
-  const chosen = new Set(ui.selected)
-  const selectedNodes = chosen.size
-    ? flatten(s.tree)
-        .map((x) => x.node)
-        .filter((n) => chosen.has(n.id))
-    : []
-  const docIds = [...new Set(selectedNodes.flatMap((n) => (n.doc ? [n.doc] : [])))]
-  const available = (ids: string[]) =>
-    ids.filter((id) => meta(id)?.path && !meta(id).cloud && !docs[id]?.missing)
-  const add = (ids: string[]) => (cloud.user ? addCloud(...available(ids)) : showCloud())
-  const eligible = available(docIds)
-  const ready = docIds.length > 0 && docIds.every((id) => meta(id)?.path && !docs[id]?.missing)
+  const { chosen, selectedNodes, docIds, ready, missing, eligible, synced } = selection
+  const add = (ids: string[]) => (cloud.user ? addCloud(...ids.filter(canSync)) : showCloud())
   function more(e: React.MouseEvent<HTMLButtonElement>) {
     const target = e.currentTarget
     const box = target.getBoundingClientRect()
@@ -582,7 +625,7 @@ export function Library() {
     }
     if (ids.length) {
       if (!unavailable) items.push(['复制文件', () => copy(ids)])
-      if (available(ids).length) items.push(['加入坚果云同步…', () => add(ids)])
+      if (ids.some(canSync)) items.push(['加入坚果云同步…', () => add(ids)])
       items.push(['复制完整路径', () => copy(ids, true)], null)
     }
     if (!nodes.some((n) => n.id === homeId)) items.push(['从文档库移除', () => remove(nodes)])
@@ -601,26 +644,22 @@ export function Library() {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       if (!e.repeat) select(e, n)
+      return
     }
-    if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
+    const index = rows.findIndex((row) => row.node === n)
+    if (index < 0) return
+    const left = e.key === 'ArrowLeft',
+      right = e.key === 'ArrowRight'
+    let next = destination(e.key, index, rows.length)
+    if (left || right) {
       e.preventDefault()
-      const right = e.key === 'ArrowRight',
-        left = e.key === 'ArrowLeft'
       if (!n.doc && ((right && n.fold) || (left && !n.fold))) return visit(n)
-      const index = rows.findIndex((row) => row.node === n)
-      const next = right
-        ? n.children[0]?.id
-        : left
-          ? rows[index].parents.at(-1)
-          : rows[
-              e.key === 'Home'
-                ? 0
-                : e.key === 'End'
-                  ? rows.length - 1
-                  : index + (e.key === 'ArrowUp' ? -1 : 1)
-            ]?.node.id
-      if (next) document.getElementById(next)?.focus()
+      next = rowIndex(right ? n.children[0]?.id : rows[index].parents.at(-1))
     }
+    if (next === undefined || next < 0) return
+    e.preventDefault()
+    focusRow(next)
+    document.getElementById(rows[next].node.id)?.focus({ preventScroll: true })
   }
   const handlers = { start: drag.start, select, rename, key, context }
   const actions = useRef<TreeActions>(handlers)
@@ -629,6 +668,15 @@ export function Library() {
     actions.current = handlers
   })
   const menuId = ui.menu?.anchor?.closest('.treeRow')?.id
+  const rowIndex = (id?: string) => (id ? rows.findIndex((r) => r.node.id === id) : -1)
+  const activeIndex = current ? rows.findIndex((r) => r.node.doc === current) : -1
+  const focusedIndex = rowIndex(focused)
+  const selectedIndex = chosen.size === 1 ? rowIndex(ui.selected[0]) : -1
+  const entry = [focusedIndex, selectedIndex, activeIndex, 0].find((i) => i >= 0)!
+  const mounted =
+    rows.length <= 256
+      ? rows.map((_, i) => i)
+      : indices(rows.length, entry, activeIndex, selectedIndex, rowIndex(ui.rename), rowIndex(menuId))
   return (
     <Sidebar
       tools={
@@ -656,6 +704,12 @@ export function Library() {
     >
       <div
         className="tree scroller"
+        ref={viewport}
+        onScroll={scrolled}
+        onFocus={(e) => setFocused((e.target as Element).closest('.treeRow')?.id || '')}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setFocused('')
+        }}
         role="tree"
         aria-label="文档目录"
         aria-busy={!!ui.pendingTree}
@@ -677,8 +731,9 @@ export function Library() {
         }}
       >
         <div className="treeLayer" role="presentation">
-          <div className="treeBase" role="presentation">
-            {rows.map(({ node: n, lines }) => {
+          <div className="treeBase" role="presentation" style={{ height: layout.height }}>
+            {mounted.map((i) => {
+              const { node: n, lines, top, position, siblings } = rows[i]
               const m = n.doc ? meta(n.doc) : undefined
               const selected = chosen.has(n.id)
               const selection = selected
@@ -693,6 +748,10 @@ export function Library() {
                   key={n.id}
                   node={n}
                   lines={lines}
+                  top={top}
+                  position={position}
+                  siblings={siblings}
+                  entry={i === entry}
                   label={m?.name ?? n.name}
                   synced={isSynced(m)}
                   title={m?.path ?? n.name}
@@ -734,7 +793,7 @@ export function Library() {
               <MoreHorizontal />
             </button>
           )}
-          {!ui.selecting && !docIds.some((id) => docs[id]?.missing) && (
+          {!ui.selecting && !missing && (
             <Btn label="复制文件" onClick={() => copy(docIds)}>
               <Copy />
             </Btn>
@@ -752,13 +811,9 @@ export function Library() {
           <button
             className="primary pickSync"
             onClick={() => add(docIds)}
-            disabled={!!cloud.busy || !eligible.length}
+            disabled={!!cloud.busy || !eligible}
           >
-            {docIds.length && docIds.every((id) => isSynced(meta(id)))
-              ? '已同步'
-              : cloud.user
-                ? '加入同步'
-                : '连接坚果云'}
+            {synced ? '已同步' : cloud.user ? '加入同步' : '连接坚果云'}
           </button>
         </div>
       )}

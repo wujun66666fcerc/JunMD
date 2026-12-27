@@ -1,5 +1,5 @@
 import { codeBody, codeFrame, diagramFrame } from './codeBlock'
-import { inlineColumn, textExtent } from './sourceMap'
+import { inlineColumn, textExtent, linkSuffix } from './sourceMap'
 import type MarkdownIt from 'markdown-it'
 import type Token from 'markdown-it/lib/token.mjs'
 
@@ -132,13 +132,25 @@ export function flow(
           if (n > 0) html += run(a + pos, raw.slice(pos, pos + n), cls)
           pos += n
         }
+        // Keep escapes in the source runs, but only reveal them when the
+        // enclosing link or inline code is being edited.
+        const takeLabel = (n: number, escape?: RegExp) => {
+          if (!escape) return take(n)
+          const start = pos
+          for (const match of raw.slice(start, start + n).matchAll(escape)) {
+            take(start + match.index - pos)
+            take(1, 'notation')
+          }
+          take(start + n - pos)
+        }
         const literal = (n: number, tag: string, left: number, right: number) => {
           html += '<' + tag + '>'
           take(left, 'notation')
-          take(n - left - right)
+          takeLabel(n - left - right, cell ? /\\\|/g : undefined)
           take(right, 'notation')
           html += '</' + tag.split(' ')[0] + '>'
         }
+        let link = false
         for (const child of tokens) {
           const kind = child.type
           if (kind === 'text') {
@@ -155,7 +167,7 @@ export function flow(
               value = value.slice(4)
             }
             if (child.meta?.listExit) html += draftMarker(child.meta.listExit)
-            take(textExtent(raw, pos, value, md.utils.unescapeAll))
+            takeLabel(textExtent(raw, pos, value, md.utils.unescapeAll), link ? /\\[\\\[\]|]/g : undefined)
             if (child.meta?.listExit) html += '</span>'
           } else if (['em_open', 'strong_open', 's_open'].includes(kind)) {
             html += '<' + child.tag + '>'
@@ -193,14 +205,15 @@ export function flow(
               pos += token.length
             }
           } else if (kind === 'link_open') {
+            link = true
             html +=
               '<a title="按住 Ctrl 单击打开链接" data-href="' +
               md.utils.escapeHtml(child.attrGet('href') || '') +
               '">'
             if (raw[pos] === '<' || raw[pos] === '[') take(1, 'notation')
           } else if (kind === 'link_close') {
-            const closing = raw.slice(pos).match(/^(?:>|\](?:\[[^\]]*\]|\([^)]*\))?)/)
-            if (closing) take(closing[0].length, 'notation')
+            link = false
+            take(linkSuffix(child, raw, pos), 'notation')
             html += '</a>'
           }
         }

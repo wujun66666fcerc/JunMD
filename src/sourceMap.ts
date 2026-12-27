@@ -51,6 +51,13 @@ export function textExtent(
   return pos - start
 }
 
+export function linkSuffix(child: Token, raw: string, pos: number) {
+  const suffix: string = child.meta?.suffix ?? (child.markup === 'autolink' ? '>' : '')
+  if (raw.startsWith(suffix, pos)) return suffix.length
+  const escaped = suffix.replaceAll('|', '\\|')
+  return raw.startsWith(escaped, pos) ? escaped.length : 0
+}
+
 // Keep top-level positions on the parsed block. Nested text owners use
 // their own source-relative [start, visible length] pairs.
 export function bindReading(
@@ -162,13 +169,14 @@ function inlineRanges(
       const token = line.startsWith(raw, pos) ? raw : raw.replaceAll('|', '\\|')
       if (kind === 'direct') {
         const label = child.meta.wiki ? Math.max(2, token.indexOf('|') + 1) : 1
-        add(pos + label, child.content.length)
+        if (token === raw) add(pos + label, child.content.length)
+        else textExtent(line, pos + label, child.content, (s) => (s === '\\|' ? '|' : s), add)
       }
       pos += token.length
     } else if (kind === 'link_open') {
       if (line[pos] === '<' || line[pos] === '[') pos++
     } else if (kind === 'link_close') {
-      pos += line.slice(pos).match(/^(?:>|\](?:\[[^\]]*\]|\([^)]*\))?)/)?.[0].length ?? 0
+      pos += linkSuffix(child, line, pos)
     } else if (child.nesting && ['strong', 'em', 's'].includes(child.tag)) {
       pos += child.markup.length || 2
     } else return

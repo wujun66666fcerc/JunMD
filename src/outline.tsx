@@ -1,6 +1,6 @@
 import { ListTree } from 'lucide-react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { useVirtualRows } from './virtualRows'
 import { Arrow, Btn, Sidebar } from './common'
 import type { Block } from './markdown'
 import type { Pane } from './model'
@@ -124,8 +124,7 @@ export function useOutline(p: Pane, blocks: Block[], multi: boolean, ready: bool
 
 // Keep a full index for navigation. The list itself needs only the current
 // viewport, a screen either side and the focused and reading positions.
-const rowHeight = 32,
-  group = 24
+const rowHeight = 32
 
 function chapters(blocks: Block[], folds: number[]) {
   const folded = new Set(folds)
@@ -156,13 +155,6 @@ function chapterAt(items: ReturnType<typeof chapters>, offset: number) {
     else hi = mid
   }
   return lo - 1
-}
-
-function reveal(list: HTMLElement, index: number) {
-  const top = index * rowHeight
-  if (top < list.scrollTop) list.scrollTop = top
-  else if (top + rowHeight > list.scrollTop + list.clientHeight)
-    list.scrollTop = top + rowHeight - list.clientHeight
 }
 
 const Heading = memo(function Heading({
@@ -224,31 +216,10 @@ function Outline({
   notify: ChapterListener
   dismiss?: (jump?: boolean) => void
 }) {
-  const list = useRef<HTMLDivElement>(null)
   const items = useMemo(() => chapters(blocks, p.fold), [blocks, p.fold])
   const [current, setCurrent] = useState(() => chapterAt(items, p.spot.offset))
   const [focused, setFocused] = useState(-1)
-  const [range, setRange] = useState({ start: 0, end: group * 3 })
-  const measure = useCallback(() => {
-    const view = list.current!
-    const page = Math.floor(view.scrollTop / rowHeight / group) * group
-    const start = Math.max(0, page - group)
-    const end = page + 2 * group + Math.ceil(view.clientHeight / rowHeight)
-    setRange((last) => (last.start === start && last.end === end ? last : { start, end }))
-  }, [])
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(measure)
-    observer.observe(list.current!)
-    measure()
-    return () => observer.disconnect()
-  }, [measure])
-  function scrolled(e: React.UIEvent<HTMLDivElement>) {
-    const { scrollTop, clientHeight } = e.currentTarget
-    // A scrollbar jump can skip the buffer in a single frame.
-    if (scrollTop < range.start * rowHeight || scrollTop + clientHeight > range.end * rowHeight)
-      flushSync(measure)
-    else measure()
-  }
+  const { list, scrolled, reveal, focusRow, indices, destination } = useVirtualRows(rowHeight, 24)
   const previous = useRef<number>(undefined)
   useLayoutEffect(() => {
     const view = list.current!
@@ -257,16 +228,13 @@ function Outline({
       if (i === previous.current) return
       previous.current = i
       setCurrent(i)
-      if (i >= 0 && !view.contains(document.activeElement)) {
-        reveal(view, i)
-        measure()
-      }
+      if (i >= 0 && !view.contains(document.activeElement)) reveal(i)
     }
     notify.current(p.spot.offset)
     return () => {
       notify.current = null
     }
-  }, [items, notify, measure, p])
+  }, [items, notify, reveal, p])
   function toggle(i: number) {
     const { from, fold } = items[i]
     p.fold = fold ? p.fold.filter((n) => n !== from) : [...p.fold, from]
@@ -277,41 +245,26 @@ function Outline({
     const i = indexOf(e.target)
     const item = items[i]
     if (!item) return
-    let next = i
-    switch (e.key) {
-      case 'ArrowDown':
-        next++
-        break
-      case 'ArrowUp':
+    let next = destination(e.key, i, items.length)
+    if (e.key === 'ArrowRight') {
+      next = i
+      if (item.sub) {
+        if (item.fold) toggle(i)
+        else next++
+      }
+    } else if (e.key === 'ArrowLeft') {
+      next = i
+      if (item.sub && !item.fold) toggle(i)
+      else {
         next--
-        break
-      case 'Home':
-        next = 0
-        break
-      case 'End':
-        next = items.length - 1
-        break
-      case 'ArrowRight':
-        if (item.sub) {
-          if (item.fold) toggle(i)
-          else next++
-        }
-        break
-      case 'ArrowLeft':
-        if (item.sub && !item.fold) toggle(i)
-        else {
-          next--
-          while (next >= 0 && items[next].level >= item.level) next--
-        }
-        break
-      default:
-        return
+        while (next >= 0 && items[next].level >= item.level) next--
+      }
     }
+    if (next === undefined) return
     e.preventDefault()
     if (!items[next]) return
     const view = list.current!
-    reveal(view, next)
-    if (next < range.start || next >= range.end) flushSync(measure)
+    focusRow(next)
     view
       .querySelector<HTMLElement>('[data-heading="' + next + '"] > button:last-child')
       ?.focus({ preventScroll: true })
@@ -320,13 +273,7 @@ function Outline({
     return Number((target as Element).closest<HTMLElement>('[data-heading]')?.dataset.heading)
   }
   const entry = focused >= 0 && items[focused] ? focused : Math.max(0, current)
-  const rows: number[] = []
-  for (let i = range.start; i < Math.min(range.end, items.length); i++) rows.push(i)
-  for (const pin of [entry, current]) {
-    if (!items[pin] || rows.includes(pin)) continue
-    rows.push(pin)
-  }
-  rows.sort((a, b) => a - b)
+  const rows = indices(items.length, entry, current)
   return (
     <Sidebar p={p} dismiss={dismiss}>
       <div

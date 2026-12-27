@@ -50,8 +50,8 @@ type Preview = {
 }
 type Paint = (view: Preview | null) => void
 
-// The normal keyboard-focusable tree stays mounted. During a gesture only
-// the viewport and a two-row buffer on either side participate in animation.
+// Focus stays in the main tree. Only the viewport and two extra rows on
+// each side participate in the animated drop preview.
 export function TreeProjection({ ref }: { ref: React.Ref<Paint> }) {
   const [view, paint] = useState<Preview | null>(null)
   useImperativeHandle(ref, () => paint, [])

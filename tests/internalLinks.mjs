@@ -139,7 +139,7 @@ try {
   await key('End')
   await page.locator('.insertPin > button').click()
   await page.locator('.insertLink').click()
-  const search = page.getByRole('textbox', { name: '搜索章节或文档' })
+  const search = page.getByRole('combobox', { name: '搜索章节或文档' })
   await search.waitFor()
   await shot('internal-link-picker')
   await search.fill('同名')

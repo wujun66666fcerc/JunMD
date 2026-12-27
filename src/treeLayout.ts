@@ -1,7 +1,7 @@
 import type { Entry } from './model'
 
 // Keep logical hit tests independent of CSS animation and pointer interception.
-// Top margins collapse between normal rows. Database headings have an extra 3px.
+// Both the list and drag preview use the same gaps. Root rows get 3px extra.
 export const rowHeight = 33
 export const rowGap = 1
 export const rootGap = 4
@@ -10,6 +10,8 @@ export type TreeRow = {
   parents: string[]
   lines: string
   top: number
+  position: number
+  siblings: number
   next?: string
   carried: boolean
 }
@@ -22,7 +24,16 @@ export function layoutTree(tree: Entry[], roots?: Set<string>) {
       const branch = parents.length ? lines + (i === items.length - 1 ? '0' : '1') : ''
       const carried = inside || !!roots?.has(node.id)
       y += parents.length ? rowGap : rootGap
-      rows.push({ node, parents, lines: branch, top: y, next: items[i + 1]?.id, carried })
+      rows.push({
+        node,
+        parents,
+        lines: branch,
+        top: y,
+        position: i + 1,
+        siblings: items.length,
+        next: items[i + 1]?.id,
+        carried,
+      })
       y += rowHeight
       if (!node.fold && node.children.length) add(node.children, [...parents, node.id], branch, carried)
     }

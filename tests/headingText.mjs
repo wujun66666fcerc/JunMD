@@ -58,7 +58,7 @@ const key = async (k) => {
   await page.keyboard.press(k)
   await frame()
 }
-const input = page.getByRole('textbox', { name: '搜索章节或文档' })
+const input = page.getByRole('combobox', { name: '搜索章节或文档' })
 const save = async () => {
   await key('Control+s')
   await page.waitForFunction(() => document.querySelector('.filename').dataset.saveState === 'saved')

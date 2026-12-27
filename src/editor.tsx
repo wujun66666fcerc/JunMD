@@ -406,7 +406,12 @@ function Reader({
     (EditorRange & { moved?: boolean; background?: boolean; previewDiagram?: boolean }) | null
   >(null)
   const [revision, refresh] = useState<Repair>({ index: -1, generation: 0 })
-  const [linkTarget, setLinkTarget] = useState<{ from: number; to: number; text: string } | null>(null)
+  const [linkTarget, setLinkTarget] = useState<{
+    from: number
+    to: number
+    text: string
+    inCell: boolean
+  } | null>(null)
   const [picker, showPicker] = useState<{
     anchor: HTMLElement
     start: number
@@ -931,14 +936,26 @@ function Reader({
   }
   function insertLink() {
     if (composing.current) return
+    const [from, to] = range()
+    const selection = d.text.slice(from, to)
+    if (/[\n\[\]]/.test(selection)) return toast('请选择同一行内的普通文字')
+    let inCell = false
     if (live && paper.current) {
       const r = selected(paper.current)
       if (!r || elementOf(r.startContainer)?.closest('.codebox,.expression,a,code,.mdLiteral')) return
+      const start = cellAt(r.startContainer)
+      if (start !== cellAt(r.endContainer)) return toast('跨单元格修改请使用表格工具')
+      inCell = !!start
+    } else {
+      const block = blocks.findLast((b) => b.from <= from)
+      inCell =
+        block?.type === 'table_open' && (from < block.to || (from === block.to && d.text[from - 1] !== '\n'))
+      if (inCell && /(?<!\\)\|/.test(selection)) return toast('跨单元格修改请使用表格工具')
     }
-    const [from, to] = range()
-    if (/[\n\[\]]/.test(d.text.slice(from, to))) return toast('请选择同一行内的普通文字')
+    // The modal can take focus before the queued selectionchange event.
+    if (live) rememberLiveRange(from, to)
     notes.dismiss()
-    setLinkTarget({ from, to, text: d.text })
+    setLinkTarget({ from, to, text: d.text, inCell })
   }
   async function addBlock(kind: BlockKind, at: number | 'start', edge = false) {
     const [, , template, label, after] = blockTemplates[kind]
@@ -1446,6 +1463,20 @@ function Reader({
     }
   }, [d.text, revision, ui.settings])
   useLayoutEffect(() => {
+    // Native dialog focus restoration can reset a comparison textarea.
+    // Apply the saved range only after the modal has left the document.
+    if (!linkTarget) applyCaret(false)
+  }, [linkTarget])
+  function rememberLiveRange(at: number, end: number) {
+    lastSelection.current = {
+      at,
+      end,
+      backward: backwardSelection(),
+      outside: !!selectedBlockEdge(selected(paper.current!)),
+      afterBlock: !!elementOf(getSelection()?.focusNode ?? null)?.closest('.afterBlock'),
+    }
+  }
+  useLayoutEffect(() => {
     if (!isEdit) return
     const remember = () => {
       if (ui.settings || composing.current) return
@@ -1464,13 +1495,7 @@ function Reader({
         }
       } else if (live && paper.current && selected(paper.current)) {
         const [at, end] = range()
-        lastSelection.current = {
-          at,
-          end,
-          backward: backwardSelection(),
-          outside: !!selectedBlockEdge(selected(paper.current)),
-          afterBlock: !!elementOf(getSelection()?.focusNode ?? null)?.closest('.afterBlock'),
-        }
+        rememberLiveRange(at, end)
       }
     }
     // A shortcut can arrive in the same task as a selection change. The
@@ -2166,7 +2191,7 @@ function Reader({
             [
               '插入内链',
               () => {
-                if (place()) setLinkTarget({ from, to, text })
+                if (place()) setLinkTarget({ from, to, text, inCell: !!cell })
               },
               hint('link', s.shortcuts),
               undefined,
@@ -3081,8 +3106,15 @@ function Reader({
             setLinkTarget(null)
             const { from, to, text } = linkTarget
             if (text !== d.text) return toast('文档已更新，请重新选择插入位置')
-            if (!destination || !title) return begin(from, to)
-            const label = text.slice(from, to) || title.replace(/[\\\[\]]/g, '\\$&')
+            if (!destination || !title) {
+              caret.current =
+                live && lastSelection.current
+                  ? lastSelection.current
+                  : { at: from, end: to, backward: backwardSelection() }
+              return
+            }
+            const label =
+              text.slice(from, to) || title.replace(linkTarget.inCell ? /[\\\[\]|]/g : /[\\\[\]]/g, '\\$&')
             commit({ from, to, text: '[' + label + '](' + destination + ')' })
           }}
         />

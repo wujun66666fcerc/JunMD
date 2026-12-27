@@ -42,14 +42,17 @@ const plus = async (name) => {
 try {
   await page.waitForSelector('.paper.read p')
   async function atFirstGap() {
-    const [x, y] = await paper.locator('p').first().evaluate((el) => {
-      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
-      const r = document.createRange()
-      r.setStart(text, 1)
-      r.collapse(true)
-      const b = r.getBoundingClientRect()
-      return [b.x, b.y + b.height / 2]
-    })
+    const [x, y] = await paper
+      .locator('p')
+      .first()
+      .evaluate((el) => {
+        const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
+        const r = document.createRange()
+        r.setStart(text, 1)
+        r.collapse(true)
+        const b = r.getBoundingClientRect()
+        return [b.x, b.y + b.height / 2]
+      })
     await page.mouse.click(x, y, { button: 'right' })
     assert.equal(await item('插入行内公式').count(), 1, await page.locator('.menu').innerText())
     assert.equal(await item('插入内链').count(), 1)
@@ -80,7 +83,7 @@ try {
   await reset(first + '\n\n## 参考章节')
   await atFirstGap()
   await item('插入内链').click()
-  await page.getByRole('textbox', { name: '搜索章节或文档' }).fill('参考章节')
+  await page.getByRole('combobox', { name: '搜索章节或文档' }).fill('参考章节')
   await key('Enter')
   await saved('上[参考章节](#' + encodeURIComponent('参考章节') + ')一段\n\n## 参考章节')
   await key('Control+z')

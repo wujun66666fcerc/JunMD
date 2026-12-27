@@ -26,6 +26,7 @@ import parseList from 'markdown-it/lib/rules_block/list.mjs'
 import parseUnderline from 'markdown-it/lib/rules_block/lheading.mjs'
 import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
 import parseImage from 'markdown-it/lib/rules_inline/image.mjs'
+import parseLink from 'markdown-it/lib/rules_inline/link.mjs'
 import footnote from 'markdown-it-footnote'
 import { decode, imgUrl, key, resolve } from './model'
 import { draftMarker, flow, line, stop } from './flow'
@@ -315,6 +316,17 @@ md.inline.ruler.before('link', 'extendedLink', (st, silent) => {
     t.meta = { src, wiki: !!wiki, at: st.pos, token: (wiki || normal)![0] }
   }
   st.pos += (wiki || normal)![0].length
+  return true
+})
+// Reuse the parser's label boundary and final offset. A destination or
+// title may contain a closing parenthesis long before the actual end.
+md.inline.ruler.at('link', (st, silent) => {
+  const at = st.pos
+  if (!parseLink(st, silent)) return false
+  if (!silent) {
+    const end = st.md.helpers.parseLinkLabel(st, at, true)
+    if (end >= 0) st.tokens.at(-1)!.meta = { suffix: st.src.slice(end, st.pos) }
+  }
   return true
 })
 // Capture the native rule as well (reference images and nested labels).

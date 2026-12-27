@@ -54,3 +54,13 @@ export function localOffset(node: Text, index: number) {
   for (let prev = node.previousSibling; prev; prev = prev.previousSibling) index += (prev as Text).length
   return index
 }
+
+export function textPoint(parent: Element, index: number) {
+  let node = parent.firstChild
+  while (node instanceof Text) {
+    if (index < node.length || (index === node.length && !node.nextSibling))
+      return index >= 0 ? { node, index } : undefined
+    index -= node.length
+    node = node.nextSibling
+  }
+}

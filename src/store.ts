@@ -3,7 +3,7 @@ import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImag
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
 import type { ListExit } from './writing'
-import { displacement, mappedOffset, remapEndings, reverseSpans, textBudget, type Span } from './textEdits'
+import { displacement, extendUndo, remapEndings, reverseSpans, textBudget, type Span } from './textEdits'
 import { versionDiff } from './versionDiff'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -32,7 +32,7 @@ import {
   uid,
   View,
 } from './model'
-import { type Move, movedOffset, reverseMove } from './mediaMove'
+import { type Move, movedOffset, moveSpans, reverseMove } from './mediaMove'
 import { tourPlan, type Step } from './tourSteps'
 export type FileData = { text: string; encoding: string; hash: string }
 export type Snapshot = {
@@ -116,7 +116,7 @@ export type Actions = {
   capture: () => void
   resumeEditor: () => void
   composing: () => boolean
-  beforeRefresh: (map: (offset: number, left?: boolean) => number) => void
+  beforeRefresh: (spans: Span[], next: string, move?: Move, projected?: boolean) => boolean
   commitTags: () => void
   closeNote: () => boolean
   jump: (j: Jump) => void
@@ -455,14 +455,13 @@ function readable(d: Doc) {
   }
 }
 function reopen(d: Doc, data: FileData) {
-  const views = viewsOf(d.id)
-  if (d.text && !data.text && views.length) {
+  if (d.text && !data.text && viewsOf(d.id).length) {
     // A second Open can land in the middle of a truncate-and-rewrite.
     // Let the disk worker confirm that an empty file is stable.
     stamps.delete(d)
     return
   }
-  if (d.hash !== data.hash || d.missing) applyRefresh(d, data, views)
+  if (d.hash !== data.hash || d.missing) applyRefresh(d, data)
   else readable(d)
 }
 type CheckResult = { unavailable: true } | { stamp: string; data: FileData | null } | null
@@ -504,9 +503,8 @@ function refreshVisible(verify = false) {
             unavailableSince.delete(d)
             return
           }
-          const views = viewsOf(id)
-          if (!views.length) return
-          if (result.data) applyRefresh(d, result.data, views)
+          if (!viewsOf(id).length) return
+          if (result.data) applyRefresh(d, result.data)
           else readable(d)
           stamps.set(d, result.stamp)
         },
@@ -515,7 +513,7 @@ function refreshVisible(verify = false) {
       .finally(() => checking.delete(id))
   }
 }
-function applyRefresh(d: Doc, data: FileData, views: Pane[]) {
+function applyRefresh(d: Doc, data: FileData) {
   const disk = normalize(data)
   if (d.heldImages) d.heldImages = afterRefresh(d.heldImages, disk.text)
   delete d.readError
@@ -531,8 +529,6 @@ function applyRefresh(d: Doc, data: FileData, views: Pane[]) {
     return
   }
   const spans = changedSpans(d.text, disk.text)
-  const map = (at: number, left?: boolean) => mappedOffset(spans, at, left)
-  for (const p of views) actions[p.id]?.beforeRefresh(map)
   edit(d, disk.text, { from: spans[0].from, spans, disk })
 }
 
@@ -546,7 +542,7 @@ export async function refreshSynced(m: Meta, expected: string) {
   const data = await host<FileData>('read', { path })
   if (data.hash !== expected) throw Error('本机内容又有变化，请重新同步')
   if (m.path !== path || d !== docs[m.id] || before !== d.hash || externalBlocked(m)) return
-  applyRefresh(d, data, viewsOf(m.id))
+  applyRefresh(d, data)
 }
 // Only adopt the exact version shown in Compare, after verifying it still exists.
 export async function adoptDisk(d: Doc, shown: FileData) {
@@ -563,7 +559,7 @@ export async function adoptDisk(d: Doc, shown: FileData) {
     data.hash !== shown.hash
   )
     return toast('版本已变化，请重新对比后再选择')
-  applyRefresh(d, data, viewsOf(d.id))
+  applyRefresh(d, data)
 }
 export async function relink(id: string) {
   const m = meta(id),
@@ -596,7 +592,7 @@ export async function relink(id: string) {
       relocateImages(m)
     }
     if (d && samePath) reopen(d, data)
-    else if (d && d.hash === data.hash) applyRefresh(d, data, viewsOf(id))
+    else if (d && d.hash === data.hash) applyRefresh(d, data)
     else hydrate(id, data)
     includeDocument(id)
     change()
@@ -693,6 +689,7 @@ function shiftAnchors<T>(zoom: Record<number, T>, spans: Span[], move?: Move) {
   return Object.keys(next).length ? next : undefined
 }
 type Change = {
+  origin?: Pane
   spans?: Span[]
   projected?: boolean
   disk?: ReturnType<typeof normalize>
@@ -713,6 +710,9 @@ type Change = {
 export function edit(d: Doc, text: string, op: Change) {
   if (!d || d.text === text) return
   const { from: caret, to, typing, history = true, undoCaret = caret, undoEnd, exit, move } = op
+  let ranges = op.spans
+  if (!ranges && move) ranges = moveSpans(move)
+  if (!ranges && to !== undefined) ranges = [{ from: caret, to, end: to + text.length - d.text.length }]
   const now = Date.now()
   if (history) {
     const last = d.last
@@ -726,7 +726,7 @@ export function edit(d: Doc, text: string, op: Change) {
       !d.undo.length
     ) {
       d.undo.push({
-        spans: reverseSpans(op.spans),
+        spans: reverseSpans(ranges),
         paragraphBreak: d.paragraphBreak,
         text: d.text,
         caret: undoCaret,
@@ -738,14 +738,16 @@ export function edit(d: Doc, text: string, op: Change) {
         endings: d.endings,
       })
       if (d.undo.length > Math.min(120, Math.max(4, Math.floor(textBudget / d.text.length)))) d.undo.shift()
+    } else {
+      const group = d.undo[d.undo.length - 1]
+      group.spans = extendUndo(group.spans, ranges)
     }
     d.redo = []
   }
   const waiting = insertions.get(d)
-  let ranges = op.spans
   function spans() {
     if (ranges) return ranges
-    const [a, b] = to === undefined ? changedRange(d.text, text) : [caret, to]
+    const [a, b] = changedRange(d.text, text)
     return (ranges = [{ from: a, to: b, end: b + text.length - d.text.length }])
   }
   if (waiting?.size) {
@@ -772,13 +774,18 @@ export function edit(d: Doc, text: string, op: Change) {
     }
   }
   if (!history) d.endings = op.endings
-  else if (d.endings && !op.disk) d.endings = remapEndings(d.endings, d.eol, d.text, text, spans())
+  else if (d.endings && !op.disk) d.endings = remapEndings(d.endings, d.eol, d.text, text, spans(), move)
   const record = meta(d.id)
   if (record?.codeZoom) record.codeZoom = shiftAnchors(record.codeZoom, spans(), move)
   if (record?.codeSize) record.codeSize = shiftAnchors(record.codeSize, spans(), move)
   if (record?.formulaZoom) record.formulaZoom = shiftAnchors(record.formulaZoom, spans(), move)
+  // The originating editor supplies its own post-edit selection. Snapshot
+  // other views before React updates the textarea value or live DOM.
+  let projected = op.projected
   for (const pane of panes(s.layout)) {
-    if (pane.doc !== d.id || !pane.fold.length) continue
+    if (pane.doc !== d.id) continue
+    if (pane !== op.origin) projected = actions[pane.id]?.beforeRefresh(spans(), text, move, projected)
+    if (!pane.fold.length) continue
     const offsets = Object.fromEntries(pane.fold.map((pos) => [pos, 1]))
     pane.fold = Object.keys(shiftAnchors(offsets, spans(), move) ?? {}).map(Number)
   }
@@ -800,8 +807,8 @@ export function edit(d: Doc, text: string, op: Change) {
     scheduleAutosave(d, now)
   }
   // Text, history, recovery and autosave are current on every keystroke.
-  // Only the full view update can wait when the active run already shows it.
-  if (op.projected) {
+  // Defer the full render only when every open view already shows the edit.
+  if (projected) {
     changes++
     schedule()
     clearTimeout(projectionTimer)
@@ -832,6 +839,7 @@ export function history(
     endings: d.endings,
   })
   edit(d, v.text, {
+    origin: p,
     spans: v.spans,
     from: 0,
     history: false,

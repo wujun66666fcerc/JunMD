@@ -17,7 +17,7 @@ import { cellText, tableGap, type Command } from './table'
 import { enter, erase, imageList, listErase, quoteErase, type Edit } from './writing'
 import { emit, projectionPending, toast } from './store'
 import { flushSync } from 'react-dom'
-import { localOffset, longRun, needsParts } from './textRuns'
+import { localOffset, longRun, needsParts, textPoint } from './textRuns'
 
 // An ordinary insertion changes neither the start of this paragraph nor
 // any Markdown delimiters. A later action can use other sections, so refresh
@@ -76,6 +76,28 @@ export function projectTyping(
   const sel = getSelection()!
   sel.collapse(node, local + text.length)
   revealCaret(root, sel.getRangeAt(0))
+  return true
+}
+// Mirror a verified plain insertion in another read-only view. A link,
+// annotation or different projection needs the regular parser instead.
+export function projectReading(
+  section: HTMLElement | undefined,
+  source: string,
+  at: number,
+  text: string,
+  projected: WeakSet<Element>,
+) {
+  if (!section) return false
+  const p = section.firstElementChild?.firstElementChild
+  if (!p || p.tagName !== 'P' || p.childElementCount) return false
+  const start = Number(section.dataset.from)
+  const content = p.textContent!
+  const end = start + content.length
+  if (source.slice(start, end) !== content || (source[end] && source[end] !== '\n')) return false
+  const point = textPoint(p, at - start)
+  if (!point || needsParts(point.node.data + text)) return false
+  projected.add(p)
+  point.node.insertData(point.index, text)
   return true
 }
 export function flushProjection() {

@@ -15,6 +15,20 @@ export type Move = { cut: number; remove: number; put: number; add: number; from
 export function reverseMove({ cut, remove, put, add, from, to }: Move): Move {
   return { cut: put, remove: add, put: cut, add: remove, from: to, to: from }
 }
+// put is relative to the text *after* the cut, while both input spans must
+// refer to the old document. Keep every intervening paragraph untouched.
+export function moveSpans({ cut, remove, put, add }: Move) {
+  if (put === cut) return [{ from: cut, to: cut + remove, end: cut + add }]
+  if (put < cut)
+    return [
+      { from: put, to: put, end: put + add },
+      { from: cut, to: cut + remove, end: cut + add },
+    ]
+  return [
+    { from: cut, to: cut + remove, end: cut },
+    { from: put + remove, to: put + remove, end: put + add },
+  ]
+}
 export function movedOffset(at: number, move: Move) {
   if (at === move.from) return move.to
   const rest = at < move.cut ? at : at - move.remove

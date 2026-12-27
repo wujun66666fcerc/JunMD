@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { trackPointer } from './common'
-import { localOffset } from './textRuns'
+import { localOffset, textPoint } from './textRuns'
+import { runOffset } from './cursor'
 import type { Block } from './markdown'
 import { fragments, firstFragment } from './searchHighlights'
 import { readingLine, readingOffset } from './landing'
@@ -226,14 +227,7 @@ export function sourcePoint(mirror: Element, at: number) {
     else hi = mid
   }
   const span = list[lo - 1] as HTMLElement
-  if (!span?.firstChild) return
-  let node = span.firstChild as Text
-  let index = at - Number(span.dataset.from)
-  while (node.nextSibling && index >= node.length) {
-    index -= node.length
-    node = node.nextSibling as Text
-  }
-  if (index >= 0 && index <= node.length) return { node, index }
+  if (span) return textPoint(span, at - Number(span.dataset.from))
 }
 
 // A soft wrap may give one insertion point two visual positions.
@@ -312,8 +306,9 @@ export function passage(
   raw: boolean,
   source: string,
   preferred?: number,
+  live = false,
 ) {
-  if (!block.origin || item.offsetHeight < view.clientHeight * 2) return
+  if (!block.origin && !(live && block.type === 'paragraph_open')) return
   const box = view.getBoundingClientRect()
   const x = box.left + box.width / 2,
     y = box.top + box.height * 0.32
@@ -328,16 +323,18 @@ export function passage(
   const r = hit && hit.getBoundingClientRect()
   if (!r || r.top < box.top + 15 || r.bottom > box.bottom - 15) hit = document.caretRangeFromPoint(x, y)
   if (!hit || !item.contains(hit.startContainer)) return
-  const at = readingOffset(hit.startContainer, hit.startOffset, item, block.origin)
+  const at = live
+    ? runOffset(hit.startContainer, hit.startOffset)
+    : readingOffset(hit.startContainer, hit.startOffset, item, block.origin)
   const rect = hit.getBoundingClientRect()
   if (at === undefined || !rect.height) return
   const line = readingLine(view, item, hit, rect.top + rect.height / 2)
   if (line) return { at, y: top, sourceY: line.y, line }
 }
 
-export function projectedGlyph(block: Block, section: HTMLElement, source: string, at: number) {
-  if (!block.origin || at < block.from || at >= block.to) return
-  const parts = fragments(block, section, source, false)
+export function projectedGlyph(block: Block, section: HTMLElement, source: string, at: number, live = false) {
+  if ((!live && !block.origin) || at < block.from || at >= block.to) return
+  const parts = fragments(block, section, source, live)
   const part = parts[firstFragment(parts, at)]
   if (!part) return
   const index = part.offset + Math.max(0, at - part.start)

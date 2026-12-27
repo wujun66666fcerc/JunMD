@@ -1,6 +1,39 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { combine, displacement, mappedOffset, remapEndings, reverseSpans } from '../src/textEdits.ts'
+import {
+  combine,
+  displacement,
+  mappedOffset,
+  mappedSelection,
+  remapEndings,
+  reverseSpans,
+  extendUndo,
+} from '../src/textEdits.ts'
+
+test('one typing gesture keeps its actual position when repeated text makes a diff ambiguous', () => {
+  // Pick an arbitrary first substitution, then extend it from either end or
+  // the middle. The combined inverse must restore the same original range.
+  for (let from = 1; from <= 4; from++)
+    for (let to = from; to <= 6; to++)
+      for (let end = from; end <= 7; end++) {
+        const before = '012345678'
+        const after = before.slice(0, from) + 'a'.repeat(end - from) + before.slice(to)
+        const undo = reverseSpans([{ from, to, end }])
+        for (let a = 0; a <= end; a++)
+          for (let b = Math.max(a, from); b <= after.length; b++)
+            for (const inserted of ['', '甲', '🪻']) {
+              const next = after.slice(0, a) + inserted + after.slice(b)
+              const [span] = extendUndo(undo, [{ from: a, to: b, end: a + inserted.length }])
+              assert.equal(
+                next.slice(0, span.from) + before.slice(span.from, span.end) + next.slice(span.to),
+                before,
+              )
+              assert.equal(span.from, Math.min(a, from))
+            }
+      }
+  assert.equal(extendUndo([{ from: 1, to: 2, end: 1 }], [{ from: 3, to: 3, end: 4 }]), undefined)
+  assert.equal(extendUndo([], []), undefined)
+})
 
 test('A transaction maps untouched gaps and insertion boundaries in both directions', () => {
   const before = '123456789'
@@ -41,6 +74,27 @@ test('Selection excludes external insertions at both ends and follows the surviv
   const inverse = reverseSpans(spans)
   assert.equal(mappedOffset(inverse, 3), 2)
   assert.equal(mappedOffset(inverse, 5, true), 4)
+  assert.deepEqual(mappedSelection(spans, 2, 4, '前缀古松后缀与段落', '开一棵古松！后缀。'), {
+    at: 3,
+    end: 5,
+  })
+})
+
+test('selections that lost their source cannot delete a new word or half of an emoji', () => {
+  const text = '旧词待修订稿'
+  const next = '旧🌱新稿'
+  const changes = [{ from: 1, to: 5, end: 4 }]
+  for (const [a, b] of [
+    [1, 5],
+    [2, 4],
+    [2, 2],
+    [3, 6],
+  ]) {
+    const range = mappedSelection(changes, a, b, text, next)
+    assert.deepEqual(range, { at: 4, end: 4 })
+    assert(next.slice(0, range.at).isWellFormed())
+  }
+  assert.deepEqual(mappedSelection(changes, 5, 6, text, next), { at: 4, end: 5 })
 })
 
 test('Disjoint insertions and removals retain each untouched newline, even with equal total counts', () => {

@@ -685,7 +685,7 @@ class PracticeGuide {
           q('.paper .photo img')?.click()
           return
         }
-        if (d) edit(d, d.text.replace(/晚霞\|\d+/, '晚霞|340'), { from: 0, to: 0 })
+        if (d) edit(d, d.text.replace(/晚霞\|\d+/, '晚霞|340'), { origin: p, from: 0 })
         break
       case 'movePhoto':
       case 'moveFormula': {
@@ -696,7 +696,7 @@ class PracticeGuide {
         const item = d && media && mediaItem(media, d.text)
         if (item && target >= 0) {
           const moved = moveMedia(d.text, item.index, item.token, target + position.length, true)
-          if (moved) edit(d, moved.text, { from: item.index, move: moved.move })
+          if (moved) edit(d, moved.text, { origin: p, from: item.index, move: moved.move })
         }
         break
       }

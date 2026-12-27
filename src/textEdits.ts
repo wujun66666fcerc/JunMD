@@ -1,3 +1,5 @@
+import type { Move } from './mediaMove'
+
 // UTF-16 units. A single Replace All must not add more text than the
 // normal history budget before the first undo snapshot can be taken.
 export const textBudget = 32_000_000
@@ -32,6 +34,23 @@ export function reverseSpans(spans?: Span[]) {
   })
 }
 
+// Both ranges start in the same intermediate text. A contiguous typing
+// group has a single inverse even for backspace, forward delete and IME.
+export function extendUndo(undo?: Span[], change?: Span[]) {
+  if (undo?.length !== 1 || change?.length !== 1) return
+  const prior = undo[0],
+    next = change[0]
+  if (next.from > prior.to || prior.from > next.to) return
+  const right = Math.max(prior.to, next.to)
+  return [
+    {
+      from: Math.min(prior.from, next.from),
+      to: right + next.end - next.to,
+      end: right + prior.end - prior.to,
+    },
+  ]
+}
+
 function before(spans: Span[], to: number) {
   let lo = 0,
     hi = spans.length
@@ -62,12 +81,59 @@ export function mappedOffset(spans: Span[], at: number, left = false) {
   return Math.min(span.end, at + (previous ? previous.end - previous.to : 0))
 }
 
+// A background selection can be resumed without the user clicking in the
+// document. Never let it replace text newly inserted by another editor.
+export function mappedSelection(
+  spans: Span[],
+  at: number,
+  end: number,
+  old: string,
+  text: string,
+  move?: Move,
+) {
+  if (move && at >= move.from && end <= move.cut + move.remove && at < move.cut + move.remove) {
+    const delta = move.to - move.from
+    if (end + delta <= move.put + move.add && old.slice(move.from, end) === text.slice(move.to, end + delta))
+      return { at: at + delta, end: end + delta }
+  }
+  if (at !== end) {
+    const delta = displacement(spans, at, end)
+    if (delta !== undefined) return { at: at + delta, end: end + delta }
+  }
+  const change = spans[before(spans, at + 1)]
+  const pos = change && at < change.to ? change.end : mappedOffset(spans, at)
+  return { at: pos, end: pos }
+}
+
 function breaks(value: string, start: number, end: number) {
   let count = 0
   for (let i = start; i < end; i++) if (value.charCodeAt(i) === 10) count++
   return count
 }
-export function remapEndings(endings: string[], eol: string, before: string, after: string, spans: Span[]) {
+export function remapEndings(
+  endings: string[],
+  eol: string,
+  before: string,
+  after: string,
+  spans: Span[],
+  move?: Move,
+) {
+  if (move) {
+    const { cut, remove, put, add, from, to } = move
+    const removed = breaks(before, cut, cut + remove)
+    const added = breaks(after, put, put + add)
+    if (!removed && !added) return endings
+    const old = breaks(before, 0, cut)
+    const dest = breaks(after, 0, put)
+    const rest = endings.slice(0, old).concat(endings.slice(old + removed))
+    // Carry internal formula rows with the object. Leading and trailing
+    // structural separators can change independently at the new location.
+    const delta = breaks(before, cut, from) - breaks(after, put, to)
+    const moved = Array.from({ length: added }, (_, i) =>
+      i + delta >= 0 && i + delta < removed ? endings[old + i + delta] : eol,
+    )
+    return rest.slice(0, dest).concat(moved, rest.slice(dest))
+  }
   let delta = 0,
     pos = 0,
     line = 0

@@ -35,7 +35,7 @@ import {
 } from './content'
 import { Library, fileMenu } from './library'
 import { DocumentTitle } from './documentTitle'
-import { Block, diagrams, preview, liveParser, retryPhoto } from './markdown'
+import { Block, diagrams, liveParser, retryPhoto } from './markdown'
 import { image, imgUrl, markdown, Pane, panes, web } from './model'
 import { annotate, useNotes } from './notes'
 import { MarginNotes } from './marginNotes'
@@ -75,6 +75,7 @@ import { align, Rail, showLine, hitSource, passage, projectedGlyph, documentLayo
 import { layoutParts, layoutText, longRun } from './textRuns'
 import { pictureDestination, pictureSpan } from './sourceMap'
 import { adjacentCaret, atLine } from './mediaMove'
+import { mappedOffset, mappedSelection } from './textEdits'
 import { dragMedia, mediaItem } from './mediaDrag'
 import { tableEdit, tableCommands, tableGap, type Command } from './table'
 import { ObjectCopy, objectText, copyFeedback } from './objectCopy'
@@ -101,7 +102,15 @@ import {
   elementOf,
   expose,
 } from './cursor'
-import { useLive, cellInput, projectTyping, flushProjection, insertAtEdge, nestedCodeInput } from './live'
+import {
+  useLive,
+  cellInput,
+  projectReading,
+  projectTyping,
+  flushProjection,
+  insertAtEdge,
+  nestedCodeInput,
+} from './live'
 import {
   format,
   insertFence,
@@ -361,14 +370,9 @@ export function PaneView({ p }: { p: Pane }) {
     multi = panes(s.layout).length > 1
   const notify = useRef<((offset: number) => void) | null>(null)
   const live = !!d && p.mode === 'edit' && !s.prefs.compareSource && !d.missing
-  const renderLive = useMemo(
-    () => (p.mode !== 'read' ? liveParser(p.doc, live) : null),
-    [p.mode, live, p.doc, m?.path, d?.heldImages],
-  )
-  const blocks = useMemo(
-    () => (renderLive && d ? renderLive(d.text) : preview(d?.text || '', p.doc)),
-    [p.doc, d?.text, m?.path, d?.heldImages, renderLive],
-  )
+  // A read-only view can update on every keystroke in another pane.
+  const parseDocument = useMemo(() => liveParser(p.doc, live), [live, p.doc, m?.path, d?.heldImages])
+  const blocks = useMemo(() => parseDocument(d?.text || ''), [parseDocument, d?.text])
   // A docked outline would leave only a few letters per heading in a narrow
   // split. Temporarily show it over the text without changing the saved layout.
   const paneRef = useRef<HTMLDivElement>(null)
@@ -555,7 +559,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
   useLayoutEffect(() => setFlash(undefined), [p.mode, d.text])
   const restoring = useRef(false),
     composing = useRef(false)
-  const refreshed = useRef(false)
+  const refreshed = useRef<{ pin?: { at: number; y: number } } | null>(null)
   // Distinguish the position applied by the browser from the requested
   // bookmark. A short, still loading page can temporarily clamp it to zero.
   const applied = useRef<{ spot: Pane['spot']; y: number } | null>(null)
@@ -631,7 +635,6 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       !cell &&
       !composing.current &&
       paper.current &&
-      panes(s.layout).length === 1 &&
       projectTyping(paper.current, d.text, from, text, composed, projectedParagraphs)
     )
   }
@@ -818,15 +821,18 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       !isEdit && !code && spot.y > 0 && spot.rawProgress === undefined ? { spot, y: sc.scrollTop } : null
     setOffset(spot.offset)
   }
-  function finish(switchingToRead?: boolean) {
+  function visiblePassage(preferred?: number) {
     const view = scroll.current
-    if (switchingToRead !== undefined && !live && !targetSpot.current && view && view.scrollTop > 0) {
-      const item = nearest(view.scrollTop + view.clientHeight * 0.32, true)
-      const block = item && blocks.findLast((b) => b.from <= Number(item.dataset.from))
-      if (item && block) {
-        const point = passage(view, item, block, raw, d.text, !isEdit ? lastSelection.current?.at : undefined)
-        if (point) targetSpot.current = point
-      }
+    if (!view || view.scrollTop <= 0 || targetSpot.current) return
+    const item = nearest(view.scrollTop + view.clientHeight * 0.32, true)
+    if (!item || item.offsetHeight < view.clientHeight * 2) return
+    const block = blocks.findLast((b) => b.from <= Number(item.dataset.from))
+    if (block) return passage(view, item, block, raw, d.text, preferred, live)
+  }
+  function finish(switchingToRead?: boolean) {
+    if (switchingToRead !== undefined && !live) {
+      const point = visiblePassage(!isEdit ? lastSelection.current?.at : undefined)
+      if (point) targetSpot.current = point
     }
     // Ctrl+E has no click. Prefer the caret only while it is in view.
     if (switchingToRead && live && !targetSpot.current && scroll.current && paper.current) {
@@ -1030,6 +1036,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     const projected =
       op === original && (composed || !!(typing && from === to && !insertion && project(from, text)))
     edit(d, next, {
+      origin: p,
       spans: op === original ? op.spans : undefined,
       from,
       to,
@@ -1424,21 +1431,47 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       capture,
       resumeEditor,
       composing: () => composing.current,
-      beforeRefresh: (map) => {
-        releaseLine.current?.()
-        capture()
-        p.spot.offset = map(p.spot.offset)
-        refreshed.current = true
-        if (!isEdit) return
+      beforeRefresh: (spans, next, move, projected) => {
+        if (!refreshed.current) {
+          releaseLine.current?.()
+          capture()
+          const point = visiblePassage()
+          refreshed.current = { pin: point && { at: point.at, y: point.sourceY } }
+        }
+        p.spot.offset = mappedOffset(spans, p.spot.offset)
+        const pin = refreshed.current.pin
+        if (pin) pin.at = mappedOffset(spans, pin.at)
+        const prior = lastSelection.current
+        if (!isEdit) {
+          if (prior)
+            lastSelection.current = {
+              ...prior,
+              ...mappedSelection(spans, prior.at, prior.end, d.text, next, move),
+            }
+          const [{ from, to, end }] = spans
+          return !!(
+            projected &&
+            !find &&
+            !flash &&
+            spans.length === 1 &&
+            from === to &&
+            end > from &&
+            projectReading(section(from), d.text, from, next.slice(from, end), projectedParagraphs)
+          )
+        }
         const [at, end] = range()
         const owner = live ? paper.current : input.current
+        const r = live && paper.current ? selected(paper.current) : undefined
         caret.current = {
-          at: map(at),
-          end: map(end, end !== at),
+          ...mappedSelection(spans, at, end, d.text, next, move),
           backward: backwardSelection(),
-          outside: !!selectedBlockEdge(live && paper.current ? selected(paper.current) : undefined),
+          outside: r ? !!selectedBlockEdge(r) : prior?.outside,
+          afterBlock: r
+            ? !!elementOf(getSelection()?.focusNode ?? null)?.closest('.afterBlock')
+            : prior?.afterBlock,
           background: active() !== p || document.activeElement !== owner,
         }
+        return false
       },
       commitTags: notes.commitTags,
       closeNote: notes.closePopup,
@@ -1505,10 +1538,34 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
     }
     hadAnnotations.current = needed
   }, [blocks, noteKey, p.mode, s.prefs.theme, revision])
+  function restorePassage(at: number, y: number) {
+    const view = scroll.current
+    if (!view) return false
+    if (raw && input.current) showLine(input.current, at, false, y)
+    else {
+      const item = section(at)
+      const block = item && blocks[Number(item.dataset.block)]
+      const box = block && projectedGlyph(block, item, d.text, at, live)?.getBoundingClientRect()
+      if (!box?.height) return false
+      view.scrollTop += box.top - view.getBoundingClientRect().top - y
+    }
+    applied.current = null
+    capture()
+    return true
+  }
   useLayoutEffect(() => {
     if (refreshed.current) {
-      refreshed.current = false
-      restore()
+      const { pin } = refreshed.current
+      refreshed.current = null
+      if (!pin || !restorePassage(pin.at, pin.y)) restore()
+      const view = scroll.current,
+        source = sourceView.current
+      if (view && source) {
+        scrollLeader.current = view
+        align(view, source, layout)
+        sync.current.set(view, view.scrollTop)
+        sync.current.set(source, source.scrollTop)
+      }
       applyCaret(false)
     } else {
       applyCaret()
@@ -2421,7 +2478,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
               ? adjacentCaret(next.text, next.move.to, next.caret)
               : next.caret
           caret.current = { at, end: at, moved: item.block }
-          edit(d, next.text, { from: item.index, undoCaret: undo, move: next.move })
+          edit(d, next.text, { origin: p, from: item.index, undoCaret: undo, move: next.move })
         },
       })
       moving.current.signal.addEventListener(
@@ -2707,6 +2764,7 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       at >= previous.end &&
       (composition || (kind && /^(insertText|insertLineBreak|insertParagraph|delete.*)$/.test(kind)))
     edit(d, value, {
+      origin: p,
       from: knownRange ? Math.min(origin, selectionStart) : origin,
       to: knownRange ? at : undefined,
       typing,
@@ -2822,7 +2880,14 @@ function Reader({ p, blocks, setOffset }: { p: Pane; blocks: Block[]; setOffset:
       notes.dismiss()
       const at = op.spans[0].end
       caret.current = { at, end: at, background: true }
-      edit(d, next, { from: op.from, to: op.to, spans: op.spans, undoCaret: currentMatch, undoEnd: matchEnd })
+      edit(d, next, {
+        origin: p,
+        from: op.from,
+        to: op.to,
+        spans: op.spans,
+        undoCaret: currentMatch,
+        undoEnd: matchEnd,
+      })
     },
   })
   function dropPoint(e: React.DragEvent) {

@@ -43,7 +43,35 @@ fs.writeFileSync(
   }),
 )
 const { page, quit, errors, delay } = await launch([file], path.relative(root, profile))
+const shared = process.argv.includes('--shared')
+const split = process.argv.includes('--split') || shared
 try {
+  if (split) {
+    await page.setViewportSize({ width: 1940, height: 936 })
+    await page.waitForSelector('.paper.read p')
+    await page.getByRole('button', { name: '左右分栏', exact: true }).first().click()
+    await page.locator('.paneTab').nth(1).waitFor()
+    if (shared)
+      await page
+        .locator('.pane')
+        .nth(1)
+        .locator('.paper.read p')
+        .nth(100)
+        .evaluate((p) => p.scrollIntoView({ block: 'center' }))
+    else {
+      const other = path.join(dir, '参考.md')
+      fs.writeFileSync(other, '# 参考资料\n\n对照页')
+      await page.evaluate(
+        (path) =>
+          chrome.webview.dispatchEvent(
+            new MessageEvent('message', { data: { action: 'files', data: [path] } }),
+          ),
+        other,
+      )
+      await page.getByText('对照页', { exact: true }).first().waitFor()
+    }
+    await page.locator('.paneTab').first().click()
+  }
   const marker = '编号' + Math.floor(n * 0.23) + ' '
   const p = page.locator('.paper p').filter({ hasText: marker }).first()
   await p.evaluate((el) => el.scrollIntoView({ block: 'center' }))
@@ -60,9 +88,16 @@ try {
   })
   const at = body.indexOf(marker) + offset
   const burst = async (label, char) => {
-    await p.evaluate((el) => {
+    await p.evaluate((el, shared) => {
       const root = el.closest('.paper')
       const section = el.closest('section')
+      const peer =
+        shared &&
+        [...document.querySelectorAll('.pane .paper.read p')]
+          .find((p) => p.textContent === el.textContent)
+          ?.closest('section')
+      if (shared && !peer) throw Error('missing second view of paragraph')
+      let behind = 0
       const times = [],
         outside = []
       let mutations = 0
@@ -76,21 +111,24 @@ try {
         requestAnimationFrame(() => {
           times.push(Math.round(performance.now() - start))
           outside.push(mutations - before)
+          if (peer && peer.querySelector('p')?.textContent !== section.querySelector('p')?.textContent)
+            behind++
         })
       }
       root.addEventListener('beforeinput', count, true)
       window.results = () => {
         observer.disconnect()
         root.removeEventListener('beforeinput', count, true)
-        return { times, outside }
+        return { times, outside, behind }
       }
-    })
+    }, shared)
     for (let i = 0; i < 12; i++) {
       await page.keyboard.insertText(char)
       await delay(14)
     }
     await page.waitForTimeout(240)
-    const { times, outside } = await page.evaluate(() => window.results())
+    const { times, outside, behind } = await page.evaluate(() => window.results())
+    assert.equal(behind, 0, 'shared reading view lagged behind typing')
     const median = (a) => a.toSorted((a, b) => a - b)[Math.floor(a.length / 2)]
     console.log(
       label,
@@ -171,7 +209,7 @@ try {
   assert(other >= 0)
   await page.keyboard.insertText('乙')
   await page.keyboard.press('Control+e')
-  await page.waitForSelector('.paper.read')
+  await page.locator('.pane').first().locator('.paper.read').waitFor()
   await delay(400)
   const firstEdit = expected.replace('文尾', '文尾甲')
   const second = firstEdit.indexOf('编号104 ') + other

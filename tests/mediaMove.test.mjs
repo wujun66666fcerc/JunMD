@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { moveMedia, movedOffset, reverseMove } from '../src/mediaMove.ts'
+import { moveMedia, movedOffset, reverseMove, moveSpans, moveFormula } from '../src/mediaMove.ts'
+import { mappedOffset, remapEndings } from '../src/textEdits.ts'
 
 test('same-row moves preserve every other source position and invert on undo', () => {
   const token = '$a+b$'
@@ -20,11 +21,26 @@ test('same-row moves preserve every other source position and invert on undo', (
       for (let i = 0; i < text.length; i++) {
         if (i > from && i < from + token.length) continue
         const target = movedOffset(i, result.move)
+        if (i !== from) {
+          assert.equal(mappedOffset(moveSpans(result.move), i), target)
+          assert.equal(mappedOffset(moveSpans(reverse), target), i)
+        }
         assert.equal(result.text[target], text[i])
         assert.equal(movedOffset(target, reverse), i)
       }
     }
   }
+})
+test('moving a multiline equation carries its own line endings across an unchanged middle', () => {
+  const token = '$$\na+b\n$$'
+  const text = '甲\n\n' + token + '\n\n中间\n\n尾'
+  const old = ['\r\n', '\n', '\r', '\r\n', '\n', '\r', '\n', '\r\n']
+  const moved = moveFormula(text, [], text.indexOf(token), token, text.indexOf('尾'))
+  assert.equal(moved.text, '甲\n\n\n中间\n\n' + token + '\n尾')
+  const fresh = remapEndings(old, '\r\n', text, moved.text, moveSpans(moved.move), moved.move)
+  assert.deepEqual(fresh, [old[0], old[1], old[5], old[6], old[7], old[2], old[3], old[4]])
+  const reverse = reverseMove(moved.move)
+  assert.deepEqual(remapEndings(fresh, '\r\n', moved.text, text, moveSpans(reverse), reverse), old)
 })
 test('standalone pictures can reach an adjacent line start, a preceding line end, and empty ordered items', () => {
   const p = '![图](a.png)'

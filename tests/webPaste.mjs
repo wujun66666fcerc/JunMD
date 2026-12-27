@@ -5,6 +5,9 @@ import path from 'node:path'
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import { PNG } from 'pngjs'
+import { requireClipboardBackup } from './qaRuntime.mjs'
+
+requireClipboardBackup(import.meta.url)
 const tag = process.env.JUNMD_PASTE_TAG || 'JunMD-test-' + Date.now()
 assert.match(tag, /^JunMD-test-[0-9]+$/)
 const images = [1, 2].map((i) => path.join(root, tag + '-' + i + '.png'))

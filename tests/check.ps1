@@ -1,4 +1,4 @@
-param([string]$Test='')
+param([ValidateSet('', 'window', 'editing', 'objects', 'webPaste', 'language', 'contextPaste')][string]$Test='')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @'
@@ -11,6 +11,8 @@ public static class ClipboardTestOwner {
 
 }
 '@
+$initial = [ClipboardTestOwner]::GetClipboardSequenceNumber()
+if (!$initial) { throw 'Cannot monitor the clipboard. Skipping clipboard tests.' }
 $old = [Windows.Forms.Clipboard]::GetDataObject()
 $backup = [Windows.Forms.DataObject]::new()
 if ($old) {
@@ -31,26 +33,31 @@ if ($old) {
     $backup.SetData($format,$false,$item)
   }
 }
+if ($initial -ne [ClipboardTestOwner]::GetClipboardSequenceNumber()) {
+  throw 'Clipboard changed during backup. Skipping clipboard tests.'
+}
 try {
-  $exitCode=0
-  if($Test -eq 'contextPaste'){node tests/contextPaste.mjs --clipboard; $exitCode=$LASTEXITCODE}
-  if($Test -eq 'webPaste'){
-    $env:JUNMD_PASTE_TAG = 'JunMD-test-' + [DateTime]::UtcNow.Ticks
-    node tests/webPaste.mjs
+  $cases = if ($Test) { $Test } else { 'window','editing','objects' }
+  foreach ($case in $cases) {
+    $env:JUNMD_QA_CLIPBOARD = $case
+    if ($case -eq 'webPaste') { $env:JUNMD_PASTE_TAG = 'JunMD-test-' + [DateTime]::UtcNow.Ticks }
+    $options = @()
+    if ($case -in 'contextPaste','language') { $options += '--clipboard' }
+    node "tests/$case.mjs" @options
     $exitCode=$LASTEXITCODE
+    if ($exitCode -ne 0) { break }
   }
-  if($Test -eq 'language'){node tests/language.mjs --clipboard; $exitCode=$LASTEXITCODE}
-  if(!$Test) {node tests/window.mjs; $exitCode=$LASTEXITCODE}
-  if($exitCode -eq 0 -and (!$Test -or $Test -eq 'editing')){node tests/editing.mjs; $exitCode=$LASTEXITCODE}
-  if($exitCode -eq 0 -and (!$Test -or $Test -eq 'objects')){node tests/objects.mjs; $exitCode=$LASTEXITCODE}
 } finally {
+  $env:JUNMD_QA_CLIPBOARD = $null
   # The test processes have exited. Never replace a new copy that another
   # live application owns, even when an interrupted test failed.
   $sequence = [ClipboardTestOwner]::GetClipboardSequenceNumber()
   for ($i=0; $i -lt 40 -and [ClipboardTestOwner]::GetOpenClipboardWindow() -ne [IntPtr]::Zero; $i++) {
     Start-Sleep -Milliseconds 50
   }
-  if ([ClipboardTestOwner]::GetClipboardOwner() -ne [IntPtr]::Zero -or
+  if ($sequence -eq $initial) {
+    Write-Output 'Clipboard unchanged.'
+  } elseif (!$sequence -or [ClipboardTestOwner]::GetClipboardOwner() -ne [IntPtr]::Zero -or
       ($Test -eq 'webPaste' -and ![Windows.Forms.Clipboard]::GetText().StartsWith($env:JUNMD_PASTE_TAG)) -or
       [ClipboardTestOwner]::GetClipboardSequenceNumber() -ne $sequence) {
     Write-Warning 'Clipboard owner or content changed. Leaving its current contents in place.'

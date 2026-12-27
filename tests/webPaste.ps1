@@ -1,5 +1,8 @@
 param([string]$Tag, [int]$Hold=65, [string]$Mode='')
 $ErrorActionPreference = 'Stop'
+if ($env:JUNMD_QA_CLIPBOARD -ne 'webPaste' -or !$Tag -or $Tag -ne $env:JUNMD_PASTE_TAG) {
+  throw 'Run through tests/check.ps1 webPaste on a dedicated test machine.'
+}
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
 Add-Type -Namespace Sample -Name Native -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();

@@ -3,7 +3,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { launch, root } from './driver.mjs'
 
+import { requireClipboardBackup } from './qaRuntime.mjs'
+
 const real = process.argv.includes('--clipboard') // Only via tests/check.ps1 contextPaste.
+if (real) requireClipboardBackup(import.meta.url)
 const dir = fs.mkdtempSync(path.join(root, 'contextPaste-'))
 const profile = path.basename(dir) + '/data'
 const file = path.join(dir, '摘录.md')

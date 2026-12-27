@@ -2,6 +2,10 @@ import { launch, root } from './driver.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { requireClipboardBackup } from './qaRuntime.mjs'
+
+const real = process.argv.includes('--clipboard')
+if (real) requireClipboardBackup(import.meta.url)
 const dir = fs.mkdtempSync(path.join(root, 'language-'))
 const file = path.join(dir, '代码语言.md')
 const src = '# 实验记录\n\n新段落\n\n~~~js title="demo"\nconsole.log(42)\n~~~\n\n~~~\n~~~\n\n结束'
@@ -57,7 +61,7 @@ try {
   await delay(130)
   assert.equal(await boxes.count(), 3)
   const py = 'def square(x):\r\n    return x*x  # ![x](<a.png>)'
-  if (process.argv.includes('--clipboard')) {
+  if (real) {
     await rpc('copy', { text: py })
     await key('Control+v')
   } else await paste(py)

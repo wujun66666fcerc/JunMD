@@ -37,7 +37,7 @@ import {
 } from './content'
 import { Library, fileMenu } from './library'
 import { DocumentTitle } from './documentTitle'
-import { Block, diagrams, liveParser, retryPhoto } from './markdown'
+import { Block, diagrams, imageSources, liveParser, retryPhoto } from './markdown'
 import { image, imgUrl, markdown, Pane, panes, web } from './model'
 import { annotate, useNotes } from './notes'
 import { MarginNotes } from './marginNotes'
@@ -57,6 +57,7 @@ import {
   hide,
   history,
   type Insertion,
+  type Pasted,
   trackInsertion,
   Jump,
   menu,
@@ -126,6 +127,7 @@ import {
 } from './live'
 import {
   format,
+  linkEdit,
   insertFence,
   listCut,
   listEnter,
@@ -1315,8 +1317,8 @@ function Reader({
     const at = pic ? pic.index + pic[0].length : d.text.length
     return [at, at]
   }
-  function insert(str: string | string[][], target: Insertion) {
-    if (!str) return
+  function insert(value: Pasted, target: Insertion) {
+    if (!value) return
     if (
       target.invalid ||
       !isEdit ||
@@ -1326,7 +1328,12 @@ function Reader({
     )
       return toast('插入位置已变化，请重新粘贴或拖入')
     const { from: a, to: b } = target
-    const apply = (text: string) => commit({ from: a, to: b, text }, false, target)
+    if (typeof value === 'object' && 'literal' in value)
+      return commit({ from: a, to: b, text: value.literal }, false, target)
+    const link = typeof value === 'object' && 'link' in value
+    let str = link ? value.link : value
+    const apply = (text: string) =>
+      commit(link ? linkEdit(d.text, a, b, text) : { from: a, to: b, text }, false, target)
     if (target.cell && live && paper.current) {
       const [start, end] = range()
       const cell = start === a && end === b && cellInput(paper.current, a, b, str)
@@ -1335,18 +1342,20 @@ function Reader({
       return apply(cell.value)
     }
     if (Array.isArray(str)) return toast('目标单元格已变化，请重新粘贴')
-    if (target.edge) return apply(str)
-    if (target.container && (str.includes('\n') || str.includes('!['))) {
-      const nested = containerPaste(d.text, blocks, a, b, str)
+    if (link || target.edge) return apply(str)
+    // A code sample can contain "![" without an image, even inside a
+    // quotation. Only actual pictures participate in block placement.
+    const hasPictures = str.includes('![') && !imageSources(str).next().done
+    const startsPicture = hasPictures && str.startsWith('![')
+    if (target.container && (str.includes('\n') || hasPictures)) {
+      const nested = containerPaste(d.text, blocks, a, b, str, startsPicture)
       if (nested) return apply(nested)
-    } else if (str.startsWith('![')) {
+    } else if (startsPicture) {
       const pictures = listPictures(d.text, blocks, a, b, str)
       if (pictures) return apply(pictures)
     }
     const blockPaste =
-      str.includes('![') ||
-      /^\s*\|[^\n]+\n\s*\|[ :|-]+\|/.test(str) ||
-      /^(?:\$\$|~~~mermaid|```mermaid)/.test(str)
+      hasPictures || /^\s*\|[^\n]+\n\s*\|[ :|-]+\|/.test(str) || /^(?:\$\$|~~~mermaid|```mermaid)/.test(str)
     if (blockPaste && a > 0 && d.text[a - 1] !== '\n') str = '\n\n' + str
     if (blockPaste && b < d.text.length && d.text[b] !== '\n') str += '\n\n'
     apply(str)
@@ -1996,16 +2005,15 @@ function Reader({
         selectedText.startContainer instanceof Text
           ? d.text.slice(from, to)
           : ''
-      // A literal paste is synchronous. Keep code containing image URLs, Markdown
+      // A paste in a code block is synchronous. Keep image URLs, Markdown
       // examples, tabs and HTML out of attachment import and paragraph splitting.
-      const plain = e.clipboardData.getData('text/plain')
+      const plain = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
       if (isEdit && plain && !wholePaper()) {
         const block = blocks.findLast((v) => v.from <= from)
-        const literal = plain.replace(/\r\n?/g, '\n')
-        const nested = selectedText && nestedCodeInput(selectedText, d.text, from, to, literal)
+        const nested = selectedText && nestedCodeInput(selectedText, d.text, from, to, plain)
         if (nested) return commit(nested)
         if (block?.type === 'fence') {
-          const op = pasteInFence(d.text, block.from, block.to, from, to, literal)
+          const op = pasteInFence(d.text, block.from, block.to, from, to, plain)
           if (op) return commit({ ...op, undoCaret: from })
         }
         // Do not reformat a source editor, an explicit language, inline prose
@@ -2018,7 +2026,7 @@ function Reader({
           (!from || d.text[from - 1] === '\n') &&
           (from === d.text.length || d.text[from] === '\n')
         ) {
-          const op = pasteDiagramLine(literal, from)
+          const op = pasteDiagramLine(plain, from)
           if (op) return commit(op)
         }
       }
@@ -2038,7 +2046,14 @@ function Reader({
         edge: selectedBlockEdge(selectedText),
       }
       const release = trackInsertion(d, anchor)
-      const pending = paste(e.clipboardData, doc, e.isTrusted, inCell, rich, label).catch((error) => {
+      const pending = paste(e.clipboardData, doc, {
+        trusted: e.isTrusted,
+        plain,
+        inCell,
+        rich,
+        label,
+        literal: isEdit && !rich && !inCell,
+      }).catch((error) => {
         warn(error)
         return ''
       })
@@ -3323,7 +3338,7 @@ function Reader({
             }
             const label =
               text.slice(from, to) || title.replace(linkTarget.inCell ? /[\\\[\]|]/g : /[\\\[\]]/g, '\\$&')
-            commit({ from, to, text: '[' + label + '](' + destination + ')' })
+            commit(linkEdit(text, from, to, '[' + label + '](' + destination + ')'))
           }}
         />
       )}

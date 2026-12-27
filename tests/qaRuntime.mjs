@@ -4,6 +4,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// Win32 desktops on the same window station share the system clipboard.
+// Bind the backup to the case even when a runner imports it by another name.
+export function requireClipboardBackup(url) {
+  const name = path.parse(fileURLToPath(url)).name
+  if (process.env.JUNMD_QA_CLIPBOARD?.toLowerCase() !== name.toLowerCase())
+    throw Error(
+      '此用例会改写系统剪贴板。请在专用测试环境运行 powershell.exe -NoProfile -STA -File tests/check.ps1 ' +
+        name,
+    )
+}
+
 // Start before any test can create a window. Descendants (including an
 // installer restarting JunMD) inherit the desktop. Fail closed on errors.
 if (process.platform === 'win32' && process.env.JUNMD_TEST_ISOLATE !== '0' && !process.env.JUNMD_QA_DESKTOP) {

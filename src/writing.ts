@@ -530,7 +530,14 @@ export function containerBlock(
   }
 }
 
-export function containerPaste(text: string, blocks: ListBlock[], from: number, to: number, value: string) {
+export function containerPaste(
+  text: string,
+  blocks: ListBlock[],
+  from: number,
+  to: number,
+  value: string,
+  picture: boolean,
+) {
   const row = containerRow(
     text,
     blocks.findLast((b) => b.from <= from),
@@ -539,7 +546,6 @@ export function containerPaste(text: string, blocks: ListBlock[], from: number, 
   )
   if (!row) return
   const { prefix, item, occupied } = row
-  const picture = value.startsWith('![')
   if (picture && item && !/\n(?!\n|!\[)/.test(value)) return listPictures(text, blocks, from, to, value)
   const split = /^(?:`{3,}|~{3,}|\$\$)/.test(value) || (picture && !item)
   if (split && occupied) value = '\n' + value
@@ -667,6 +673,19 @@ export function insertFence(
     undoCaret: from,
     separated: true,
   }
+}
+export function escapedAt(text: string, at: number) {
+  let start = at
+  while (text[start - 1] === '\\') start--
+  return (at - start) % 2 === 1
+}
+
+// A generated link following a literal ! would become an image. Include
+// the escape in the same edit but undo to the user's original selection.
+export function linkEdit(source: string, from: number, to: number, text: string): Edit {
+  if (source[from - 1] === '!' && !escapedAt(source, from - 1))
+    return { from: from - 1, to, text: '\\!' + text, undoCaret: from, undoEnd: to }
+  return { from, to, text: escapedAt(source, from) ? '\\' + text : text }
 }
 export function format(text: string, from: number, to: number, mark: string): Edit {
   let value = text.slice(from, to)

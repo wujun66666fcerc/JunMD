@@ -156,7 +156,7 @@ export type Actions = {
   find: (replace?: boolean, origin?: 'menu') => void
   dismissFind: () => void
   finish: (switchingToRead?: boolean) => void
-  insert: (s: string | string[][], target: Insertion) => void
+  insert: (s: Pasted, target: Insertion) => void
 }
 const first = pane()
 export const s: Session = {
@@ -722,6 +722,7 @@ const changingPath = new Map<string, 'inserting' | 'writing'>()
 export async function waitForPath(id: string) {
   while (renames.has(id) || changingPath.get(id) === 'writing') await (renames.get(id) ?? ongoing.get(id))
 }
+export type Pasted = string | string[][] | { literal: string } | { link: string }
 export type Insertion = {
   from: number
   to: number

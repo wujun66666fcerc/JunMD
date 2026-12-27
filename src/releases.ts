@@ -5,6 +5,16 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.10.22',
+    {
+      修复: [
+        '在源码或对照栏粘贴 Markdown 文字，代码、表格、图片和公式前后不再多出空行。',
+        '正文里粘贴代码或行内示例时，感叹号和方括号不再触发图片排版。',
+        '给英文感叹号或反斜杠后的文字粘贴网址、插入内链，都能保留原来的标点和链接名称。',
+      ],
+    },
+  ],
+  [
     '1.10.21',
     {
       优化: [

@@ -14,6 +14,7 @@ import {
   folder,
   meta,
   open,
+  type Pasted,
   navigationRequest,
   record,
   s,
@@ -222,16 +223,20 @@ function clipboardTable(html: string, plain: string) {
     return records
   if (rows.some((row) => row.length)) return rows
 }
+type PasteIntent = {
+  trusted: boolean
+  plain: string
+  inCell: boolean
+  rich: boolean
+  literal: boolean
+  label: string
+}
 export async function paste(
   dt: DataTransfer,
   id: string,
-  trusted = true,
-  inCell = false,
-  rich = false,
-  label = '',
-) {
+  { trusted, plain, inCell, rich, literal, label }: PasteIntent,
+): Promise<Pasted> {
   const html = dt.getData('text/html'),
-    plain = dt.getData('text/plain'),
     uri =
       dt
         .getData('text/uri-list')
@@ -243,15 +248,15 @@ export async function paste(
     const table = clipboardTable(html, plain)
     if (table) return table
   }
-  if (own?.markup && inCell && /\t/.test(plain) && /<table\b/i.test(html))
-    return plain.replace(/\r\n?/g, '\n')
+  if (own?.markup && inCell && /\t/.test(plain) && /<table\b/i.test(html)) return plain
   if (own?.markup) return own.markup
   const paths = own?.paths || []
   if (!paths.length && /^(file:\/\/\/|[A-Z]:[\\/])/i.test(uri) && image(uri) && !/[\r\n]/.test(uri)) {
     const path = /^file:/i.test(uri) ? resolve(uri, folder(id)) : uri.replaceAll('/', '\\')
     if (await host('exists', { path })) paths.push(path)
   }
-  if (paths.length && !(html && /<img\b/i.test(html) && plain.trim()))
+  const htmlImages = /<img\b/i.test(html)
+  if (paths.length && !(htmlImages && plain.trim()))
     return (
       await Promise.all(
         paths.map(async (path) =>
@@ -263,7 +268,10 @@ export async function paste(
         ),
       )
     ).join('\n\n')
-  // Preserve local clipboard objects and literal code before interpreting web formatting.
+  const imageURL = /^https?:\/\/\S+$/i.test(uri) && image(uri)
+  // Source text goes in verbatim. A clipboard object or a standalone
+  // image URL still follows the existing attachment path.
+  if (literal && plain && !files.length && !htmlImages && !imageURL) return { literal: plain }
   if (
     label.trim() &&
     !/[\n\[\]\\]/.test(label) &&
@@ -273,14 +281,14 @@ export async function paste(
     !image(plain.trim())
   ) {
     const url = plain.trim()
-    return '[' + label + '](' + (/[()]/.test(url) ? '<' + url + '>' : url) + ')'
+    return { link: '[' + label + '](' + (/[()]/.test(url) ? '<' + url + '>' : url) + ')' }
   }
   const semantic =
     rich &&
     !inCell &&
     (/<pre\b/i.test(html) || (!/\t/.test(plain) && !/<table\b/i.test(html))) &&
     /<(?:strong|b|em|i|h[1-6]|ul|ol|blockquote|pre|code|a)\b/i.test(html)
-  if (html && (semantic || /<img\b/i.test(html))) {
+  if (html && (semantic || htmlImages)) {
     const root = document.createElement('template')
     root.innerHTML = DOMPurify.sanitize(html, {
       FORBID_TAGS: ['style', 'script', 'iframe', 'object'],
@@ -337,9 +345,9 @@ export async function paste(
         (node as HTMLElement).getAttribute('src') +
         '>)',
     })
-    return td.turndown(root.content) || plain.replace(/\r\n?/g, '\n')
+    return td.turndown(root.content) || plain
   }
-  if (/^https?:\/\/\S+$/i.test(uri) && image(uri)) return link(uri, id)
+  if (imageURL) return link(uri, id)
   if (files.length) {
     const out: string[] = []
     for (const f of files)
@@ -347,8 +355,7 @@ export async function paste(
         out.push('![截图](<' + (await importImage(await readFile(f), id, true)) + '>)')
     if (out.length) return out.join('\n\n')
   }
-  const text = plain.replace(/\r\n?/g, '\n')
-  return rich && !inCell ? labelPastedFences(text) : text
+  return rich && !inCell ? labelPastedFences(plain) : plain
 }
 
 export function cleanText(root: HTMLElement) {

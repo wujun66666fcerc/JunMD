@@ -7,6 +7,7 @@ const dir = fs.mkdtempSync(path.join(root, 'paste-intent-')),
   file = path.join(dir, '键盘.md')
 const original = '甲乙丙丁\n\n> > 引用'
 fs.writeFileSync(file, original)
+fs.copyFileSync('tests/sample.svg', path.join(dir, '花.svg'))
 const { page, quit, delay, errors } = await launch([file], path.basename(dir) + '/data')
 const key = (k) => page.keyboard.press(k)
 const failures = []
@@ -63,6 +64,19 @@ try {
   await paste('标题与正文', rich)
   await verify('semantic HTML', '**标题**与*正文*' + original)
   await key('Control+z')
+  for (const [name, value] of [
+    ['inline logic', 'if (![1, 2].includes(n)) return'],
+    ['several lines', 'if (![1, 2].includes(n)) {\n  return\n}'],
+    ['literal image example', '把 `![花](花.svg)` 放在文末'],
+    ['standalone picture', '![花](花.svg)'],
+  ]) {
+    await key('Control+Home')
+    await key('ArrowRight')
+    await paste(value)
+    const text = name === 'standalone picture' ? '\n\n' + value + '\n\n' : value
+    await verify(name, original.slice(0, 1) + text + original.slice(1))
+    await key('Control+z')
+  }
   await key('Control+/')
   await page.waitForSelector('.writer')
   await key('Control+Home')

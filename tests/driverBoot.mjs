@@ -1,9 +1,36 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { registerHooks } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { chromium } from 'playwright-core'
 import { launch, root } from './driver.mjs'
+import { requireClipboardBackup } from './qaRuntime.mjs'
+
+// Stub the driver so even a missing check cannot launch an application.
+const sample = new URL('./sample.mjs', import.meta.url)
+const backup = process.env.JUNMD_QA_CLIPBOARD
+const stub = 'data:text/javascript,' + encodeURIComponent('export let launch, root, traceGrip')
+const hooks = registerHooks({
+  resolve(id, context, next) {
+    return id === './driver.mjs' ? { url: stub, shortCircuit: true } : next(id, context)
+  },
+})
+try {
+  delete process.env.JUNMD_QA_CLIPBOARD
+  process.argv.push('--clipboard')
+  for (const name of ['window', 'editing', 'objects', 'webPaste', 'contextPaste', 'language']) {
+    await assert.rejects(import('./' + name + '.mjs'), new RegExp('tests/check\\.ps1 ' + name))
+  }
+  process.env.JUNMD_QA_CLIPBOARD = 'sample'
+  requireClipboardBackup(sample)
+  assert.throws(() => requireClipboardBackup(new URL('./other.mjs', sample)), /check\.ps1 other/)
+} finally {
+  hooks.deregister()
+  process.argv.pop()
+  if (backup === undefined) delete process.env.JUNMD_QA_CLIPBOARD
+  else process.env.JUNMD_QA_CLIPBOARD = backup
+}
 
 const profile = fs.mkdtempSync(path.join(root, 'driver-'))
 const endpoints = []

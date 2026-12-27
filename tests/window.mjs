@@ -4,6 +4,9 @@ import { strict as assert } from 'node:assert'
 import { launch, root, traceGrip } from './driver.mjs'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { requireClipboardBackup } from './qaRuntime.mjs'
+
+requireClipboardBackup(import.meta.url)
 const dir = fs.mkdtempSync(path.join(root, 'run-'))
 const profile = path.join(path.basename(dir), 'data')
 const file = (name) => path.join(dir, name)

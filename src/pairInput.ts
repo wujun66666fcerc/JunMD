@@ -1,5 +1,5 @@
 import { type Doc, type Insertion, s, trackInsertion } from './store'
-import type { Edit } from './writing'
+import { escapedAt, type Edit } from './writing'
 
 const brackets = new Map([
   ['(', ')'],
@@ -106,9 +106,7 @@ export class AutoPairs {
     // Markdown delimiters still need a suitable right boundary.
     if (!tail && next && !beforeEmphasis && !closers.has(next) && !/[\s，。！？、；：…,.!?;:]/.test(next))
       return false
-    let start = at
-    while (text[start - 1] === '\\') start--
-    if ((at - start) % 2) return false
+    if (escapedAt(text, at)) return false
     // Leave an unfinished list marker and opening code fence alone.
     if (
       !tail &&

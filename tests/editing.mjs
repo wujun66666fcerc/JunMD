@@ -3,6 +3,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { Resvg } from '@resvg/resvg-js'
+import { requireClipboardBackup } from './qaRuntime.mjs'
+
+requireClipboardBackup(import.meta.url)
 const dir = fs.mkdtempSync(path.join(root, 'editing-'))
 const profile = path.basename(dir) + '/data'
 const file = path.join(dir, '图文排版.md')

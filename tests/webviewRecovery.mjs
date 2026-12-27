@@ -121,7 +121,13 @@ try {
       assert(written(), '恢复提示尚未选择之前也应把等待中的草稿写回工作区')
     }
     await recovered.getByText('恢复编辑', { exact: true }).click()
-    await recovered.locator('.paper p').filter({ hasText: text }).waitFor({ timeout: 4000 })
+    const resumed = recovered.locator('.writer:focus')
+    await resumed.waitFor({ timeout: 4000 })
+    assert.equal(await resumed.inputValue(), text)
+    assert.deepEqual(await resumed.evaluate((el) => [el.selectionStart, el.selectionEnd]), [
+      text.length,
+      text.length,
+    ])
     assert.equal(fs.readFileSync(file, 'utf8'), original)
     await recovered.keyboard.press('Control+s')
     await waitForSave()

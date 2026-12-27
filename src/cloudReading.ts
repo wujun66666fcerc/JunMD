@@ -1,4 +1,5 @@
 import type { Mark, Meta, Prefs, Spot } from './model'
+import { noteId, noteColor, validPicture, validRepeat } from './noteData.ts'
 import { advance, covers, joined, type Clock } from './cloudVersions.ts'
 
 export type Point = {
@@ -12,7 +13,6 @@ export type Options = { notes: boolean; reading: boolean; style: boolean; point?
 export type Cell = { key: string; value: Mark | true | null; clock: Clock }
 export type Study = Record<string, Cell[]>
 const token = /^[a-f0-9]{32}$/
-const noteId = /^[a-zA-Z0-9_-]{1,256}$/
 const text = (v: unknown): v is string => typeof v === 'string'
 const number = (v: number, from = 0, to = 1e9) => Number.isFinite(v) && v >= from && v <= to
 function check(ok: unknown): asserts ok {
@@ -102,7 +102,7 @@ function mark(n: Mark) {
       number(n.at, -1, detached) &&
       [n.before, n.after, n.memo].every(text) &&
       text(n.color) &&
-      /^#[0-9a-f]{6}$/i.test(n.color) &&
+      noteColor.test(n.color) &&
       ['highlight', 'pen'].includes(n.kind) &&
       Array.isArray(n.tags) &&
       n.tags.every(text) &&
@@ -112,23 +112,12 @@ function mark(n: Mark) {
   const { id, quote, at, before, after, memo, color, kind, tags, imagesOnly } = n
   let repeat
   if (n.repeat !== undefined) {
-    check(n.repeat)
+    check(validRepeat(n.repeat, before.length + after.length))
     const { copies, index, shared } = n.repeat
-    check(
-      [copies, index, shared].every(Number.isSafeInteger) &&
-        number(copies, 2) &&
-        number(index, 0, copies - 1) &&
-        number(shared, 0, Math.min(80, before.length + after.length)),
-    )
     repeat = { copies, index, shared }
   }
   const pictures = n.pictures?.map((p) => {
-    check(
-      p &&
-        [p.src, p.before, p.after].every(text) &&
-        (p.alt === undefined || text(p.alt)) &&
-        [p.copies, p.index].every((x) => x === undefined || number(x)),
-    )
+    check(validPicture(p))
     const { src, before, after, alt, copies, index } = p
     return { src, before, after, alt, copies, index }
   })

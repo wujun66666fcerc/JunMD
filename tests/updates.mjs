@@ -1,15 +1,42 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { launch, root } from './driver.mjs'
 
 const dir = fs.mkdtempSync(path.join(root, 'update-center-'))
 const doc = path.join(dir, '更新 样稿.md')
 fs.writeFileSync(doc, '原文')
+const local = path.join(dir, '另一个原件.md'),
+  saved = '保留原件',
+  draft = '只查看，未编辑'
+fs.writeFileSync(local, saved)
+const info = path.join(dir, 'data', 'workspace.json')
+fs.mkdirSync(path.dirname(info))
+fs.writeFileSync(
+  info,
+  JSON.stringify({
+    version: 1,
+    started: true,
+    records: { local: { id: 'local', path: local, name: path.basename(local) } },
+    unsaved: {
+      local: {
+        text: draft,
+        encoding: 'utf-8',
+        eol: '\n',
+        hash: createHash('sha256').update(saved).digest('hex').toUpperCase(),
+      },
+    },
+  }),
+)
 const { page, quit, delay, shot, errors } = await launch([doc], path.basename(dir) + '/data')
 const button = (name) => page.getByRole('button', { name, exact: true }).first()
 try {
-  await page.waitForSelector('.paper.read')
+  await button('恢复编辑').click()
+  await page.locator('.paper.read p').filter({ hasText: draft }).waitFor()
+  await page.keyboard.press('Alt+ArrowLeft')
+  await page.locator('.paper.read p').filter({ hasText: '原文' }).waitFor()
+  assert.equal(fs.readFileSync(local, 'utf8'), saved)
   await page.evaluate(() => {
     const send = chrome.webview.postMessage.bind(chrome.webview)
     window.updateCalls = []
@@ -60,6 +87,8 @@ try {
   await notice.getByRole('button', { name: '立即更新' }).click()
   await page.getByText('隔离测试中止安装', { exact: true }).first().waitFor()
   assert.equal(fs.readFileSync(doc, 'utf8'), '原文保留')
+  assert.equal(fs.readFileSync(local, 'utf8'), saved)
+  assert.equal(JSON.parse(fs.readFileSync(info, 'utf8')).unsaved.local.text, draft)
   // A scheduled startup check can land just after the failed install.
   // Trigger the same background check via reconnect to cover that timing.
   const calls = await page.evaluate(() => {
@@ -91,8 +120,10 @@ try {
     await page.evaluate(() => window.updateCalls.filter((c) => c.op === 'installUpdate').length),
     1,
   )
-  const state = JSON.parse(fs.readFileSync(path.join(dir, 'data', 'workspace.json')))
-  assert.equal(Object.values(state.unsaved)[0].text, '原文保留待保存')
+  const state = JSON.parse(fs.readFileSync(info, 'utf8'))
+  assert.equal(state.unsaved[state.layout.pane.doc].text, '原文保留待保存')
+  assert.equal(state.unsaved.local.text, draft)
+  assert.equal(fs.readFileSync(local, 'utf8'), saved)
   await delay(100)
   assert.deepEqual(errors, [])
   console.log(

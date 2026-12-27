@@ -2,6 +2,7 @@ import { choose, host, messages } from './bridge'
 import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImages } from './attachments'
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
+import { repairNotes } from './noteData'
 import type { ListExit } from './writing'
 import {
   changedRange,
@@ -60,6 +61,7 @@ export type Snapshot = {
 }
 type Typing = { owner: object; kind: string; start: number; end: number }
 export type Doc = FileData & {
+  review?: { cursor?: DraftCursor; focus?: boolean }
   paragraphBreak?: number
   exit?: ListExit
   id: string
@@ -105,7 +107,22 @@ type Session = {
   dir: string
   started: boolean
 }
-type Draft = FileData & { eol: string; endings?: string[]; pendingCopy?: true; heldImages?: HeldImages }
+type DraftCursor = {
+  pane?: string
+  mode: 'raw' | 'edit'
+  at: number
+  end: number
+  backward?: boolean
+  outside?: boolean
+  afterBlock?: boolean
+}
+type Draft = FileData & {
+  eol: string
+  endings?: string[]
+  pendingCopy?: true
+  heldImages?: HeldImages
+  cursor?: DraftCursor
+}
 type Question = {
   title: string
   message?: string
@@ -127,6 +144,7 @@ export type Jump = {
 }
 export type Actions = {
   capture: () => void
+  draftCursor: () => DraftCursor | undefined
   resumeEditor: () => void
   toggleOutline: (keyboard: boolean) => void
   composing: () => boolean
@@ -327,6 +345,10 @@ export function ask(title: string, message = '', initial?: string, options?: str
 const pending: Record<string, Draft> = {}
 export const recoveryDraft = (id: string): Readonly<Draft> => pending[id]
 export const dirty = (d: Doc) => !!d && (d.text !== d.clean || (!meta(d.id).path && !!d.text))
+// Keep untouched recovery drafts in workspace snapshots. Only an edit or
+// an explicit save should let them replace the source file.
+const needsWrite = (d: Doc) => dirty(d) && !d.review
+const writePending = () => Object.values(docs).some((d) => d.busy || needsWrite(d))
 export async function persist(scheduled = false): Promise<void> {
   clearTimeout(writeTimer)
   clearTimeout(writeDeadline)
@@ -338,6 +360,17 @@ export async function persist(scheduled = false): Promise<void> {
     cloud.error = (e as Error).message
   }
   const unsaved = { ...pending }
+  const current = active()
+  function checkpoint(d: Doc) {
+    if (d.review?.focus) return d.review.cursor
+    const owner =
+      current.doc === d.id && current.mode !== 'read'
+        ? current
+        : panes(s.layout).find((p) => p.doc === d.id && p.mode !== 'read')
+    const cursor = owner && actions[owner.id]?.draftCursor()
+    if (cursor && owner && !('pane' in s.layout)) cursor.pane = owner.id
+    return cursor ?? d.review?.cursor
+  }
   for (const d of Object.values(docs))
     // Undo can return to clean while an older snapshot is about to replace it on disk.
     // On restart boot() deduplicates the draft against the actual file.
@@ -350,10 +383,11 @@ export async function persist(scheduled = false): Promise<void> {
         endings: d.endings,
         pendingCopy: meta(d.id).path && (d.copyError || changingPath.has(d.id)) ? true : undefined,
         heldImages: d.heldImages,
+        cursor: checkpoint(d),
       }
   // Send all drafts every time. Close, sync and path changes always send
   // a complete workspace, independent of the last acknowledged write.
-  const doc = active().doc
+  const doc = current.doc
   if (!scheduled || cloud.user || changingPath.size || ui.recovery.length || !Object.hasOwn(s.records, doc)) {
     libraryRevision++
     await host('state', { json: JSON.stringify({ ...s, unsaved }) })
@@ -844,6 +878,7 @@ export function edit(d: Doc, text: string, op: Change) {
   }
   d.last = typing ? { ...typing, time: now } : undefined
   d.text = text
+  delete d.review
   d.paragraphBreak = op.paragraphBreak
   d.exit = exit
   cancelAutosave(d)
@@ -992,6 +1027,7 @@ async function commit(id: string, as: boolean) {
   if (active().doc === m.id) rememberReading(active())
   stamps.delete(d)
   d.clean = snap
+  delete d.review
   d.error = ''
   changingPath.delete(id)
   delete d.copyError
@@ -1071,6 +1107,10 @@ export async function save(
     manual = intent !== 'auto'
   if (d?.missing) return false
   if (!d || (!as && !dirty(d) && (!manual || m.path))) return true
+  if (d.review && !as && intent !== 'save') {
+    if (manual) toast('请先保存恢复的草稿')
+    return false
+  }
   // Changing views, renaming, sync, shutdown and updates must not silently
   // write a failed copy back to the original. Ctrl+S remains explicit.
   if (d.copyError && !as && intent !== 'save') return false
@@ -1111,7 +1151,7 @@ async function flush(p: Pane) {
   while (d?.busy) await ongoing.get(d.id)
   // Opening the next recovery candidate (or closing during the prompts)
   // isn't consent to write the previous draft before it can be reviewed.
-  if (!d || !dirty(d) || ui.recovery.length) return true
+  if (!needsWrite(d) || ui.recovery.length) return true
   if (!meta(d.id).path && !d.copyError && !(await save(d.id, 'flush'))) return false
   while (docs[d.id] === d && dirty(d)) {
     if (await save(d.id)) continue
@@ -1492,7 +1532,7 @@ export async function create(parent = s.tree[0], p = active()) {
 export function mode(p: Pane, m: Mode) {
   if (p.mode === m || docs[p.doc]?.missing || waitForInsertion(p)) return
   const id = p.doc,
-    leaving = m === 'read' && (dirty(docs[id]) || docs[id]?.busy)
+    leaving = m === 'read' && (needsWrite(docs[id]) || docs[id]?.busy)
   const a = actions[p.id]
   a?.capture()
   a?.finish(m === 'read')
@@ -1557,6 +1597,32 @@ export async function close(p: Pane) {
   if (id && !panes(s.layout).some((other) => other.doc === id) && !dirty(docs[id]) && !docs[id]?.busy)
     delete docs[id]
 }
+function draftCursor(draft: Draft, untitled: boolean): DraftCursor | undefined {
+  const c = draft.cursor
+  const size = draft.text.length
+  // Browser offsets count UTF-16 units. Replacing half a pair would
+  // corrupt the character on the first keystroke after recovery.
+  const boundary = (n: number) => Number.isSafeInteger(n) && !/[\uDC00-\uDFFF]/.test(draft.text.charAt(n))
+  if (
+    c &&
+    (c.mode === 'raw' || c.mode === 'edit') &&
+    boundary(c.at) &&
+    boundary(c.end) &&
+    c.at >= 0 &&
+    c.at <= c.end &&
+    c.end <= size
+  )
+    return {
+      pane: typeof c.pane === 'string' ? c.pane : undefined,
+      mode: c.mode,
+      at: c.at,
+      end: c.end,
+      backward: c.backward === true,
+      afterBlock: c.afterBlock === true,
+      outside: c.outside === true,
+    }
+  if (untitled) return { mode: 'edit', at: size, end: size }
+}
 export async function recover(id: string, yes: boolean) {
   const draft = pending[id]
   if (!draft) return
@@ -1587,9 +1653,27 @@ export async function recover(id: string, yes: boolean) {
       })
     }
     if (!panes(s.layout).some((p) => p.doc === id)) await open(id)
+    // Keep conflicts and older, unpositioned files available for review.
+    if (!d.error && !d.copyError && dirty(d)) {
+      const cursor = draftCursor(draft, !meta(id).path)
+      d.review = { cursor }
+      const matching = panes(s.layout).filter((p) => p.doc === id)
+      const p =
+        matching.find((p) => p.id === cursor?.pane) ?? matching.find((p) => p.id === s.active) ?? matching[0]
+      if (p) select(p)
+    }
   }
   delete pending[id]
   ui.recovery = Object.keys(pending)
+  // An intervening discard should still return to the last accepted draft.
+  if (!ui.recovery.length) {
+    const p = active(),
+      r = docs[p.doc]?.review
+    if (r?.cursor) {
+      r.focus = true
+      p.mode = r.cursor.mode
+    }
+  }
   change()
 }
 export function confirmLocalDelete(ids: string[]) {
@@ -1702,12 +1786,12 @@ export async function installUpdate() {
     await persist()
     for (const d of Object.values(docs)) {
       if (d.busy) await ongoing.get(d.id)
-      if (dirty(d) && (d.error || !(await save(d.id, 'flush'))))
+      if (needsWrite(d) && (d.error || !(await save(d.id, 'flush'))))
         throw Error(d.error || d.copyError || '有文档未保存，已取消本次更新')
     }
     const revision = changes
     await persist()
-    if (changes !== revision || pendingInsertions.size || Object.values(docs).some((d) => dirty(d) || d.busy))
+    if (changes !== revision || pendingInsertions.size || writePending())
       throw Error('文档仍在变化，请完成编辑后重试')
     await host('installUpdate', { version })
   } catch (e) {
@@ -1745,8 +1829,7 @@ async function shutdown() {
         closing = true
         flushingCloud = false
       }
-      if (pendingInsertions.size || Object.values(docs).some((d) => dirty(d) || d.busy))
-        return toast('内容已变化，请完成编辑后再关闭')
+      if (pendingInsertions.size || writePending()) return toast('内容已变化，请完成编辑后再关闭')
       const final = changes
       await persist()
       if (changes !== final) return toast('内容已变化，请完成编辑后再关闭')
@@ -1767,11 +1850,16 @@ export async function boot() {
   userData = b.userData
   s.dir = b.documents
   let migrated = false
+  let repaired = false
   if (b.state) {
     const { unsaved, ...data } = JSON.parse(b.state)
     if (data.version !== 1) throw Error('工作区版本不兼容，请更新 JunMD')
     Object.assign(s, data)
-    for (const record of Object.values(s.records)) {
+    const records = Object.values(s.records)
+    repaired = await repairNotes(records, async () =>
+      b.pendingWorkspace ? null : host('keepWorkspace', { backup: b.damaged }),
+    )
+    for (const record of records) {
       if (restoreRecord(record)) migrated = true
       if (relocateImages(record)) migrated = true
     }
@@ -1818,10 +1906,12 @@ export async function boot() {
     ui.previousVersion = used.includes(ui.version) ? '' : (used[0] ?? '')
   }
   emit()
-  if (b.damaged)
+  if (repaired)
+    toast(b.damaged ? '已从备份恢复并修复异常批注，原件已保留' : '部分批注异常，已保留可读内容和工作区原件')
+  else if (b.damaged)
     toast(b.state ? '工作区异常，已从备份恢复并保留损坏的副本' : '工作区无法恢复，已保留损坏的副本')
   else if (b.restarted && !ui.recovery.length) toast('显示进程意外中断，已重新打开工作区。请核对最近的修改。')
-  if (migrated || b.pendingWorkspace) schedule()
+  if (migrated || repaired || b.pendingWorkspace) schedule()
   const auto = () => checkUpdates(true)
   window.setTimeout(auto, 1800)
   window.setInterval(() => {

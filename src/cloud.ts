@@ -57,7 +57,6 @@ import {
   retainedBackup,
   treeBusy,
   ui,
-  warn,
 } from './store'
 
 type Account = { quota: string; account: string; space: string; writer: string; folder: string }
@@ -144,13 +143,14 @@ function queueChanges(reading = false) {
 export function cloudIssue() {
   return !!(
     cloud.user &&
-    (cloud.error || cloud.approvals.length || cloud.conflicts.length || cloud.missing.length)
+    (cloud.error || cloud.notice || cloud.approvals.length || cloud.conflicts.length || cloud.missing.length)
   )
 }
 export function cloudLabel() {
   if (cloud.stopping) return '正在完成当前文档…'
   if (cloud.busy) return '正在同步' + (cloud.progress ? ' · ' + cloud.progress : '…')
   if (cloud.error) return cloud.error
+  if (cloud.notice) return cloud.notice
   if (cloud.approvals.length) return cloud.approvals.length + ' 篇文档等待授权'
   if (cloud.conflicts.length) return cloud.conflicts.length + ' 篇文档需要处理冲突'
   if (cloud.missing.length) return cloud.missing.length + ' 篇文档找不到本机原件'
@@ -302,61 +302,65 @@ export async function addCloud(...ids: string[]) {
     ))
   )
     return
-  for (const { m } of selected) if (dirty(docs[m.id]) && !(await save(m.id, 'flush'))) return
-  if (
-    user !== cloud.user ||
-    selected.some(({ m, path }) => meta(m.id) !== m || m.path !== path || m.cloud || externalBlocked(m))
-  )
-    return toast('文档正忙或位置已变化，请重新选择')
+  if (user !== cloud.user || cloud.busy) return toast('同步状态已变化，请重新选择')
+  // Hold the same gate as a transfer from confirmation through the local
+  // checks and consent write. An earlier sync may already have a timestamp.
+  cloud.busy = true
+  cloud.progress = '准备文档'
+  cloud.notice = ''
+  emit()
   const added: Meta[] = []
-  const current = documentFolders(s.tree)
-  const taken = new Set(
-    members().map((m) => nameKey(current.get(m.id) || m.cloud?.folders || ['Home'], m.name)),
-  )
-  const occupied = new Set([
-    ...cloud.erased,
-    ...cloud.trash.map((f) => f.id),
-    ...cloud.library.map((f) => f.id),
-    ...members().map((m) => m.cloud!.id),
-  ])
-  const planned = []
-  for (const { m, path } of selected) {
-    try {
-      const folder = current.get(m.id) || ['Home']
-      const key = nameKey(folder, m.name)
+  const changed = ({ m, path }: { m: Meta; path: string }) => m.path !== path || m.cloud || externalBlocked(m)
+  try {
+    for (const { m } of selected) if (dirty(docs[m.id]) && !(await save(m.id, 'flush'))) return
+    if (selected.some(changed)) return toast('文档正忙或位置已变化，请重新选择')
+    const current = documentFolders(s.tree)
+    const local = members()
+    const taken = new Set(
+      local.map((m) => nameKey(current.get(m.id) || m.cloud?.folders || ['Home'], m.name)),
+    )
+    const occupied = new Set([
+      ...cloud.erased,
+      ...cloud.trash.map((f) => f.id),
+      ...cloud.library.map((f) => f.id),
+      ...local.map((m) => m.cloud!.id),
+    ])
+    const planned = []
+    for (const { m, path } of selected) {
+      const key = nameKey(current.get(m.id) || ['Home'], m.name)
       if (taken.has(key) || !(await inspect(m, user.space))) continue
       const id = await newIdentity(user.space, key, occupied)
       occupied.add(id)
       taken.add(key)
       planned.push({ m, path, id })
-    } catch (e) {
-      return warn(e)
     }
-  }
-  if (!planned.length) return toast('没有可新增的文档，已跳过重复或缺失的文件')
-  if (
-    user !== cloud.user ||
-    cloud.busy ||
-    planned.some(({ m, path }) => m.path !== path || m.cloud || externalBlocked(m))
-  )
-    return toast('本机文档已变化，请重新选择')
-  for (const { m, id } of planned) {
-    m.cloud = { space: user.space, id, writeBack: true }
-    added.push(m)
-  }
-  change()
-  try {
-    await persist()
-  } catch (e) {
-    for (const m of added) delete m.cloud
+    if (!planned.length) return toast('没有可新增的文档，已跳过重复或缺失的文件')
+    if (planned.some(changed)) return toast('本机文档已变化，请重新选择')
+    for (const { m, id } of planned) {
+      m.cloud = { space: user.space, id, writeBack: true }
+      added.push(m)
+    }
     change()
-    return warn(e)
+    await persist()
+    cloudChanged(added[0])
+  } catch (e) {
+    if (added.length) {
+      for (const m of added) delete m.cloud
+      change()
+    }
+    // Keep local enrollment feedback separate from transfer errors. Other
+    // documents can still send their changes on close.
+    cloud.notice = '未加入同步 · ' + (e instanceof Error ? e.message : String(e))
+    return toast(cloud.notice)
+  } finally {
+    cloud.busy = cloud.stopping = false
+    cloud.progress = ''
+    emitStatus()
   }
   if (ui.selecting) {
     ui.selecting = false
     ui.selected = []
   }
-  cloudChanged(added[0])
   markActiveReading()
   if (!s.cloudPaused) await sync(undefined, { enrolling: new Set(added.map((m) => m.id)) })
   toast(

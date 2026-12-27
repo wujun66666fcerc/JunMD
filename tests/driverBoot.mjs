@@ -15,7 +15,12 @@ chromium.connectOverCDP = (url, options) => {
 for (let i = 0; i < 2; i++) {
   const app = await launch([], path.basename(profile))
   try {
-    await app.page.waitForSelector('body')
+    const { page } = app
+    await page.locator('.welcome').first().waitFor()
+    await page.keyboard.press('Control+,')
+    await page.getByRole('tab', { name: '常规', selected: true }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
     if (process.platform === 'win32' && process.env.JUNMD_TEST_ISOLATE !== '0') {
       const desktop = execFileSync(
         'powershell.exe',

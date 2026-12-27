@@ -83,6 +83,8 @@ static class Disk
         if (!Object.Equals(workspace["version"], 1)) return true;
         if (workspace.ContainsKey("tree") && !Rows(workspace["tree"], TreeEntry)) return false;
         if (workspace.ContainsKey("layout") && !Layout(workspace["layout"])) return false;
+        // The page repairs individual notes. Falling back here for a bad
+        // note would hide newer drafts in an otherwise valid workspace.
         foreach (var key in new[] { "records", "unsaved" })
         {
             if (!workspace.ContainsKey(key)) continue;
@@ -93,8 +95,6 @@ static class Disk
                 var entry = value as Map;
                 if (entry == null) return false;
                 if (key == "unsaved" && !ValidDraft(entry)) return false;
-                if (entry.ContainsKey("notes") && entry["notes"] != null &&
-                    !Rows(entry["notes"], note => true)) return false;
             }
         }
         return true;
@@ -138,6 +138,27 @@ static class Disk
             }
         }
         return session;
+    }
+    // Both files can rotate on subsequent saves. Copy the originals
+    // before trying to fill gaps in a readable workspace. If State()
+    // selected the backup, it already set aside the damaged primary.
+    static string KeepWorkspace(bool fromBackup)
+    {
+        string suffix = ".damaged-" + DateTime.UtcNow.Ticks;
+        Func<string, string> copy = source => FileLocks.Retry(source, () => {
+            string kept = source + suffix;
+            File.Copy(source, kept);
+            return kept;
+        });
+        string backup = Session + ".bak";
+        if (fromBackup)
+        {
+            copy(backup);
+            return null;
+        }
+        copy(Session);
+        try { return File.ReadAllText(copy(backup)); }
+        catch (FileNotFoundException) { return null; }
     }
     static bool WriteState(byte[][] prefix, string json)
     {
@@ -687,6 +708,8 @@ static class Disk
             return true;
         case "read":
             return FileLocks.Retry(path, () => Read(path));
+        case "keepWorkspace":
+            return KeepWorkspace(m.S("backup") == "True");
         case "refresh":
             return Refresh(path, m);
         case "save":

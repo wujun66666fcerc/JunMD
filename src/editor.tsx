@@ -671,6 +671,13 @@ function Reader({
     [blocks, d.text, raw, live, noteKey, p.mode, s.prefs.theme, revision],
   )
   const alignColumns = useEffectEvent((from: HTMLElement, to: HTMLElement) => align(from, to, layout))
+  function alignRestored(from: HTMLElement | null, to: HTMLElement | null) {
+    if (!from || !to) return
+    scrollLeader.current = from
+    align(from, to, layout)
+    sync.current.set(from, from.scrollTop)
+    sync.current.set(to, to.scrollTop)
+  }
   function couple(view: HTMLDivElement) {
     const sc = scroll.current,
       source = sourceView.current
@@ -1448,6 +1455,22 @@ function Reader({
   useLayoutEffect(() => {
     actions[p.id] = {
       capture,
+      draftCursor() {
+        if (p.mode === 'read' || p.doc !== d.id || d.missing) return
+        const r = input.current
+          ? (sourceStart.current ?? sourceSelection(input.current))
+          : lastSelection.current
+        if (!r) return
+        const { at, end } = r
+        return {
+          mode: p.mode,
+          at,
+          end,
+          backward: ('direction' in r ? r.direction === 'backward' : r.backward) || undefined,
+          outside: ('outside' in r && r.outside) || undefined,
+          afterBlock: ('afterBlock' in r && r.afterBlock) || undefined,
+        }
+      },
       toggleOutline,
       resumeEditor,
       composing: () => composing.current,
@@ -1586,14 +1609,7 @@ function Reader({
       const { pin } = refreshed.current
       refreshed.current = null
       if (!pin || !restorePassage(pin.at, pin.y)) restore()
-      const view = scroll.current,
-        source = sourceView.current
-      if (view && source) {
-        scrollLeader.current = view
-        align(view, source, layout)
-        sync.current.set(view, view.scrollTop)
-        sync.current.set(source, source.scrollTop)
-      }
+      alignRestored(scroll.current, sourceView.current)
       applyCaret(false)
     } else {
       applyCaret()
@@ -1812,6 +1828,19 @@ function Reader({
       cancelAnimationFrame(id)
     }
   }, [p.mode, m.path, !!d.missing, live])
+  useLayoutEffect(() => {
+    if (!d.review?.focus || s.active !== p.id || ui.recovery.length || ui.previousVersion !== null || ui.tour)
+      return
+    const { cursor } = d.review
+    d.review.focus = false
+    if (!cursor || !isEdit || p.mode !== cursor.mode || p.doc !== d.id) return
+    // A recovered draft's insertion point wins over the reading bookmark
+    // once the native startup dialogs no longer make the editor inert.
+    releaseLine.current?.()
+    caret.current = cursor
+    applyCaret()
+    alignRestored(sourceView.current, scroll.current)
+  })
   useEffect(() => {
     if (!photo) return
     photo.classList.add('selected')

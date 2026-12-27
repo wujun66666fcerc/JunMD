@@ -148,7 +148,7 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
     const ctx = browser.contexts()[0]
     for (let i = 0; i < 50 && !page; i++) {
       page = ctx.pages().find((p) => p.url().includes('junmd.test'))
-      await delay(100)
+      if (!page) await delay(100)
     }
     if (!page) throw Error('No main frame')
     phase('main frame ready')
@@ -161,6 +161,9 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
       if (m.type() === 'error') console.error(m.text().slice(0, 300))
     })
     page.setDefaultTimeout(3500)
+    // A visible DOM node can precede activation of Chromium's first surface.
+    // Wait for a compositor frame, without focusing the window or retrying input.
+    await page.screenshot({ clip: { x: 0, y: 0, width: 1, height: 1 }, timeout: 8000 })
     const rpc = (op, params = {}) =>
       page.evaluate(
         ({ op, params }) =>

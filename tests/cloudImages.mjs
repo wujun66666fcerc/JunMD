@@ -52,12 +52,76 @@ export async function cloudImages({
     await wait(p)
   }
   const row = (p, name) => p.locator('.treeRow.leaf').filter({ hasText: name })
-  const add = async (p, name) => {
+  const add = async (p, name, hold, fail = false) => {
     await close(p)
     await row(p, name).click({ button: 'right' })
     await p.locator('.menu').getByText('加入坚果云同步…').click()
+    const from = hits.length
+    // Keep a previous successful sync visible until the user confirms.
+    // Stop once at either the original file check or local consent write.
+    await p.evaluate(
+      ({ hold, name }) => {
+        const send = chrome.webview.postMessage.bind(chrome.webview)
+        chrome.webview.postMessage = (m) => {
+          if (
+            m.op !== hold ||
+            (hold === 'state' &&
+              !Object.values(JSON.parse(m.json).records).some((d) => d.name === name && d.cloud))
+          )
+            return send(m)
+          chrome.webview.postMessage = send
+          window.finishCheck = (fail) => {
+            delete window.finishCheck
+            if (!fail) return send(m)
+            chrome.webview.dispatchEvent(
+              new MessageEvent('message', { data: { id: m.id, error: '本机授权写入失败' } }),
+            )
+          }
+        }
+      },
+      { hold, name },
+    )
     await button(p, '加入同步').click()
+    if (hold === 'cloudInspect') {
+      await row(p, name).click({ button: 'right' })
+      assert(await p.locator('.menu button').filter({ hasText: '加入坚果云同步…' }).isDisabled())
+      await p.keyboard.press('Escape')
+    }
     await open(p)
+    await p.waitForFunction(() => !!window.finishCheck)
+    try {
+      assert.match(await p.locator('.cloudState [role=status]').innerText(), /正在同步/)
+      assert(await button(p, '立即同步').isDisabled())
+      assert(await button(p, '断开连接').isDisabled())
+      assert.equal(documents(name).length, 0)
+      if (hold === 'cloudInspect') {
+        await a.shot('cloud-preparing')
+        await button(p, '暂停自动同步').click()
+      }
+    } finally {
+      await p.evaluate((fail) => window.finishCheck(fail), fail)
+    }
+    if (fail) {
+      await p.locator('.toast').filter({ hasText: '本机授权写入失败' }).waitFor()
+      assert(!item(name, 'images-a'))
+      assert(await button(p, '立即同步').isEnabled())
+      await close(p)
+      await button(p, '设置中心').click()
+      assert.equal(await p.getByRole('tab', { selected: true }).innerText(), '云端同步')
+      assert.match(
+        await p.locator('.cloudState [role=status].error').innerText(),
+        /未加入同步.*本机授权写入失败/,
+      )
+      assert.deepEqual(traffic(from), [])
+      await a.shot('cloud-enroll-error')
+      return
+    }
+    if (hold === 'cloudInspect') {
+      await wait(p, /已暂停自动同步/)
+      assert.deepEqual(traffic(from), [])
+      assert(item(name, 'images-a')?.cloud.writeBack)
+      await button(p, '恢复自动同步').click()
+    }
     await wait(p)
   }
   const documents = (name) =>
@@ -110,7 +174,7 @@ export async function cloudImages({
   const p = a.page
   await open(p)
   await connect(p)
-  await add(p, oldName)
+  await add(p, oldName, 'cloudInspect')
   assert.equal(documents(oldName)[0].attachments?.length ?? 0, 0)
   const b = await start('images-b')
   const q = b.page
@@ -153,7 +217,9 @@ export async function cloudImages({
   await stable(p, q)
   console.log('PASS automatic attachment repair on two unchanged Markdown copies and an open failed image')
 
-  await add(p, newName)
+  await add(p, newName, 'state', true)
+  await add(p, newName, 'state')
+  console.log('PASS enrollment status through inspection, pause, failed consent checkpoint and retry')
   assert.equal(item(newName, 'images-a').cloud.writeBack, true)
   const published = documents(newName)[0]
   assert.deepEqual(published.images, [])

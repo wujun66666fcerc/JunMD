@@ -422,7 +422,7 @@ function documentItems(id: string, pane?: Pane) {
         ['管理同步…', () => showCloud(m.cloud?.id)],
         ['移到云端回收站…', () => trashCloud(id), undefined, () => cloud.busy],
       )
-    else if (!m.cloud) items.push(['加入坚果云同步…', () => addCloud(id)])
+    else if (!m.cloud) items.push(['加入坚果云同步…', () => addCloud(id), undefined, () => cloud.busy])
   }
   if (entry) items.push(['从文档库移除', () => remove([entry])])
   if (m.path && !d?.missing) items.push(deleteFiles([id]))
@@ -628,7 +628,7 @@ function LibraryTree({
     }
     if (ids.length) {
       if (!unavailable) items.push(['复制文件', () => copy(ids)])
-      if (ids.some(canSync)) items.push(['加入坚果云同步…', () => add(ids)])
+      if (ids.some(canSync)) items.push(['加入坚果云同步…', () => add(ids), undefined, () => cloud.busy])
       items.push(['复制完整路径', () => copy(ids, true)], null)
     }
     if (!nodes.some((n) => n.id === homeId)) items.push(['从文档库移除', () => remove(nodes)])
@@ -816,7 +816,7 @@ function LibraryTree({
             onClick={() => add(docIds)}
             disabled={!!cloud.busy || !eligible}
           >
-            {synced ? '已同步' : cloud.user ? '加入同步' : '连接坚果云'}
+            {synced ? '已加入' : cloud.user ? '加入同步' : '连接坚果云'}
           </button>
         </div>
       )}

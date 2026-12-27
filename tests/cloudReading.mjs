@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -50,11 +51,25 @@ export async function cloudReading({
     repeat: { copies: 2, index: 1, shared: 1 },
   }
   const initial = { id: 'original', path: source, name, tags: ['旅行'], notes: [note, missing], assets: [] }
+  // Merely reviewing a recovered local draft must not replace its file
+  // or prevent other documents' notes from being sent at shutdown.
+  const local = path.join(dir, '单独的文件.md')
+  const original = '单独的原件',
+    draft = '只恢复到工作区'
+  fs.writeFileSync(local, original)
   fs.writeFileSync(
     state('reader'),
     JSON.stringify({
       version: 1,
-      records: { original: initial },
+      records: { original: initial, local: { id: 'local', name: path.basename(local), path: local } },
+      unsaved: {
+        local: {
+          text: draft,
+          encoding: 'utf-8',
+          eol: '\n',
+          hash: createHash('sha256').update(original).digest('hex').toUpperCase(),
+        },
+      },
       prefs: { theme: 'warm', size: 20, line: 1.8, width: 700 },
     }),
   )
@@ -67,6 +82,11 @@ export async function cloudReading({
   }
   const a = await start('reader', [source]),
     p = a.page
+  await p.getByRole('button', { name: '恢复编辑' }).click()
+  await p.locator('.paper.read p').filter({ hasText: draft }).waitFor()
+  await p.keyboard.press('Alt+ArrowLeft')
+  await p.locator('.paper.read p').filter({ hasText: '第 0 段' }).waitFor()
+  assert.equal(fs.readFileSync(local, 'utf8'), original)
   await open(p)
   await connect(p)
   await button(p, '选择文档').click()
@@ -217,6 +237,8 @@ export async function cloudReading({
     .catch(() => {})
   for (let i = 0; i < 50 && a.child.exitCode === null; i++) await delay(100)
   assert.notEqual(a.child.exitCode, null)
+  assert.equal(read('reader').unsaved.local.text, draft)
+  assert.equal(fs.readFileSync(local, 'utf8'), original)
   assert(files.get(index()).toString().includes('关窗前最后一笔'))
   assert(files.get(index()).toString().includes('新标签'))
   assert(Math.abs(JSON.parse(files.get(readKey())).spot.y - 4800) < 3, 'close flush')

@@ -23,6 +23,8 @@ import {
   applyStudy,
   readingStyle,
 } from '../src/cloudReading.ts'
+import { restoreRecord } from '../src/model.ts'
+import { repairNotes } from '../src/noteData.ts'
 const a = 'a'.repeat(32),
   b = 'b'.repeat(32),
   id = 'c'.repeat(32)
@@ -178,4 +180,126 @@ test('malformed clocks, marks and unsafe preference overrides are rejected or ig
   assert.throws(() => parse({ spot: { ...point.spot, offset: -1 } }))
   assert.throws(() => parse({ style: { ...style, size: 10000 } }))
   assert.deepEqual(readingStyle({ ...style, picture: 'local', feed: 'x' }), style)
+})
+test('repair does not publish a deletion or blank memo for an unreadable note', async () => {
+  const original = { ...note, id: 'second', memo: '晚霞', tags: ['散步'] }
+  const prior = mergeStudy(a, [], [], annotationValues({ tags: ['待读'], notes: [note, original] })).base
+  for (const damaged of [
+    [null, original],
+    [note, { ...original, memo: {} }],
+    [note, { ...original, memo: undefined }],
+    'bad',
+  ]) {
+    const record = {
+      id,
+      cloud: { id, study: structuredClone(prior) },
+      notes: structuredClone(damaged),
+      tags: ['待读'],
+    }
+    const untouched = structuredClone(record.cloud.study)
+    assert(await repairNotes([record], async () => null))
+    restoreRecord(record)
+    assert.deepEqual(record.notes.map((n) => n.memo).sort(), ['心得', '晚霞'])
+    assert.deepEqual(mergeStudy(a, [prior], record.cloud.study, annotationValues(record)).writes, [])
+    record.notes[0].memo += '！'
+    assert.deepEqual(record.cloud.study, untouched)
+    const writes = mergeStudy(a, [prior], record.cloud.study, annotationValues(record)).writes
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].value.memo, record.notes[0].memo)
+  }
+  const deleted = {
+    id,
+    cloud: { id, study: structuredClone(prior) },
+    tags: ['待读'],
+    notes: [structuredClone(note)],
+  }
+  assert.equal(await repairNotes([deleted], () => assert.fail('healthy workspace')), false)
+  restoreRecord(deleted)
+  assert.deepEqual(
+    mergeStudy(a, [prior], prior, annotationValues(deleted)).writes.map((c) => [c.key, c.value]),
+    [['n:second', null]],
+  )
+})
+test('repair respects newer synced notes and deletions without losing a later offline edit', async () => {
+  const newer = mergeStudy(b, [begin], begin, local('新的心得')).base
+  const removed = mergeStudy(b, [begin], begin, local('')).base
+  const row = (study, notes) => ({
+    id,
+    path: 'memo.md',
+    cloud: { id, space: a, study },
+    notes,
+    tags: ['待读'],
+  })
+  const backup =
+    (study, memo = note.memo) =>
+    async () =>
+      JSON.stringify({ version: 1, records: { [id]: row(study, [{ ...note, memo }]) } })
+  for (const study of [newer, removed]) {
+    for (const missing of [[null], null, ...(study === newer ? [[{ ...note, memo: {} }]] : [])]) {
+      const m = row(study, missing)
+      await repairNotes([m], backup(begin))
+      restoreRecord(m)
+      assert.deepEqual(
+        m.notes.map((n) => n.memo),
+        study === newer ? ['新的心得'] : [],
+      )
+      assert.deepEqual(mergeStudy(a, [study], study, annotationValues(m)).writes, [])
+    }
+  }
+  const m = row(newer, [{ ...note, memo: {} }])
+  await repairNotes([m], backup(newer, '断网后继续写'))
+  assert.equal(m.notes[0].memo, '断网后继续写')
+})
+test('legacy local image notes survive neighbouring damage without relaxing cloud validation', async () => {
+  const legacy = { ...note, id: '旧-插图', pictures: [{ src: '图.svg' }], imagesOnly: true }
+  const m = { notes: [structuredClone(legacy)] }
+  assert.equal(await repairNotes([m], () => assert.fail('normal local picture')), false)
+  m.notes.push(null)
+  await repairNotes([m], async () => null)
+  assert.deepEqual(m.notes, [legacy])
+  assert.throws(() => annotationValues({ tags: [], notes: [{ ...legacy, id: 'local' }] }))
+})
+test('only compatible backup rows can fill a gap, and failed preservation changes nothing', async () => {
+  const n = { ...note, id: 'tail', memo: '旧句' }
+  const forFile = (path, notes) => ({ id: 'd', path, notes: structuredClone(notes) })
+  const previous = forFile('first.md', [note, n])
+  const current = forFile('first.md', [note, null])
+  const backup = async (version = 1) => JSON.stringify({ version, records: { d: previous } })
+  await assert.rejects(
+    () =>
+      repairNotes([current], async () => {
+        throw Error('locked')
+      }),
+    /locked/,
+  )
+  assert.deepEqual(current.notes, [note, null])
+  for (const [path, version] of [
+    ['second.md', 1],
+    ['first.md', 2],
+  ]) {
+    const m = forFile(path, [note, null])
+    await repairNotes([m], () => backup(version))
+    assert.deepEqual(m.notes, [note])
+  }
+  const other = forFile('first.md', [{ ...note, id: 'other' }, null])
+  await repairNotes([other], backup)
+  assert.deepEqual(
+    other.notes.map((n) => n.id),
+    ['other'],
+  )
+  const missing = forFile('first.md', null)
+  await repairNotes([missing], backup)
+  assert.deepEqual(missing.notes, previous.notes)
+  const empty = forFile('first.md', [])
+  assert.equal(await repairNotes([empty], () => assert.fail('intentional deletion')), false)
+  previous.notes = [note, { ...note, memo: '另一笔' }]
+  previous.cloud = {}
+  const duplicates = forFile('first.md', null)
+  await repairNotes([duplicates], backup)
+  assert.deepEqual(
+    duplicates.notes.map((n) => n.memo),
+    ['心得', '另一笔'],
+  )
+  assert.equal(new Set(duplicates.notes.map((n) => n.id)).size, 2)
+  assert.equal(await repairNotes([duplicates], () => assert.fail('already repaired')), false)
 })

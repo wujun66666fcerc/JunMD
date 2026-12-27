@@ -103,7 +103,11 @@ for (const mode of ['external', 'draft', 'redo', 'undo', 'literal', 'pasted', 'm
       const app = await launch([], path.relative(root, profile))
       try {
         await app.page.getByRole('button', { name: '恢复编辑' }).click()
+        assert.equal(await app.page.locator('.writer:focus').inputValue(), full)
+        await app.page.keyboard.press('Control+e')
         await app.page.waitForFunction(() => document.querySelector('.paper .photo img')?.naturalWidth > 10)
+        assert.equal(disk(dest), plain)
+        assert(!fs.existsSync(target))
         await app.page.keyboard.press('Control+s')
         await app.page.waitForSelector('.filename[data-save-state=saved]')
         check(

@@ -174,7 +174,7 @@ const open = async (p) => {
 }
 const close = (p) => p.locator('dialog[aria-label="设置中心"] [aria-label="关闭"]').click()
 const status = (p) => p.locator('.cloudPanel [role=status]')
-async function wait(p, match = /已同步/) {
+async function wait(p, match = /^已同步/) {
   try {
     await status(p).filter({ hasText: match }).waitFor({ timeout: 7000 })
   } catch (e) {

@@ -85,7 +85,12 @@ const draft = (clean, text) => ({
   clean,
   text,
 })
-state.unsaved = { [visible]: draft(earlier, '第一份草稿'), [hidden]: draft(saved, '第二份草稿') }
+// A corrupt selection through half an emoji must not become an editable range.
+const secondDraft = '🦊第二份草稿'
+state.unsaved = {
+  [visible]: draft(earlier, '第一份草稿'),
+  [hidden]: { ...draft(saved, secondDraft), cursor: { mode: 'edit', at: 0, end: 1 } },
+}
 fs.writeFileSync(workspace, JSON.stringify(state))
 const multi = await launch([], profile)
 try {
@@ -122,17 +127,17 @@ try {
   if (process.argv.includes('--shots')) await multi.shot('recovery-busy')
   await page.evaluate(() => window.releaseRead())
   await dialog.waitFor({ state: 'detached' })
-  await page.locator('.paper.read').filter({ hasText: '第二份草稿' }).waitFor()
+  await page.locator('.paper.read').filter({ hasText: secondDraft }).waitFor()
   await delay(750)
   assert.equal(fs.readFileSync(file, 'utf8'), earlier, '恢复下一篇时不应把上一篇写回原件')
   assert.equal(fs.readFileSync(other, 'utf8'), saved)
   assert.equal(locked, true, '读取期间不能对同一份草稿作出相反选择')
   const pending = JSON.parse(fs.readFileSync(workspace, 'utf8')).unsaved
   assert.equal(pending[visible]?.text, '第一份草稿')
-  assert.equal(pending[hidden]?.text, '第二份草稿')
+  assert.equal(pending[hidden]?.text, secondDraft)
   await page.keyboard.press('Control+s')
   await page.waitForSelector('.filename[data-save-state="saved"]')
-  assert.equal(fs.readFileSync(other, 'utf8'), '第二份草稿')
+  assert.equal(fs.readFileSync(other, 'utf8'), secondDraft)
   await page.keyboard.press('Alt+ArrowLeft')
   await page.locator('.paper.read').filter({ hasText: '第一份草稿' }).waitFor()
   await page.keyboard.press('Control+s')

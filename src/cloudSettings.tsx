@@ -119,7 +119,7 @@ export function CloudSettings() {
           <div className="cloudState">
             <div>
               <strong>{count ? '本机同步 ' + count + ' 篇' : '未添加文档'}</strong>
-              <small role="status" className={error ? 'error' : ''}>
+              <small role="status" className={error || notice ? 'error' : ''}>
                 {cloudLabel()}
               </small>
             </div>

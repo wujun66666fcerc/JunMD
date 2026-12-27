@@ -921,6 +921,29 @@ div.filename {
   border-top: 1px solid var(--edge);
   justify-content: flex-end;
 }
+.startupError {
+  margin: auto;
+  width: min(100%, 460px);
+  padding: 28px;
+  text-align: center;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--soft);
+  user-select: text;
+}
+.startupError > svg {
+  color: var(--red);
+}
+.startupError h1 {
+  margin: 7px 0;
+  font-size: 18px;
+  color: var(--ink);
+}
+.startupError button {
+  margin-top: 20px;
+  padding-inline: 18px;
+  outline-offset: 2px;
+}
 .empty {
   color: var(--muted);
   font-size: 13px;

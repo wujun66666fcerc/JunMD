@@ -21,6 +21,11 @@ export async function cloudReading({
   const name = '长文续读.md',
     source = path.join(dir, name)
   const paragraphs = Array.from({ length: 180 }, (_, i) => '第 ' + i + ' 段 ' + '随文阅读'.repeat(10))
+  const rows = Array.from(
+    { length: 160 },
+    (_, i) => '> | 学习记录第 ' + (i + 1) + ' 行 · ' + '可见的内容'.repeat(5) + ' | 备注 |',
+  )
+  paragraphs.push(['> | 编号 | 说明 |', '> | --- | --- |', ...rows].join('\r\n'))
   fs.writeFileSync(source, paragraphs.join('\r\n\r\n'))
   fs.mkdirSync(path.join(dir, 'reader'))
   const note = {
@@ -102,6 +107,50 @@ export async function cloudReading({
       .locator('.scroll.scroller')
       .first()
       .evaluate((el) => el.scrollTop)
+  // In a quote, the same cell has a different row height on a narrow
+  // screen. A pixel offset alone would land several pages away.
+  const row = (page) => page.locator('.paper blockquote tr').nth(65)
+  const y = await row(p).evaluate((el) => {
+    const pane = el.closest('.scroll.scroller')
+    const range = document.createRange()
+    range.selectNodeContents(el.querySelector('td'))
+    const first = range.getClientRects()[0]
+    pane.scrollTop += first.top + first.height / 2 - pane.getBoundingClientRect().top - 58
+    return pane.scrollTop
+  })
+  await p.waitForFunction((y) => Math.abs(document.querySelector('.scroll.scroller').scrollTop - y) < 2, y)
+  const sent = await quick(p)
+  assert.deepEqual(
+    sent.filter(([op]) => op === 'PUT'),
+    [['PUT', readKey()]],
+  )
+  const point = JSON.parse(files.get(readKey()))
+  assert.equal(point.blockLine?.tag, 'TABLE')
+  assert.equal(point.spot.line, undefined)
+  assert(Math.abs(point.spot.y - y) < 2)
+  assert(!files.get(readKey()).toString().includes('学习记录'))
+  const narrow = await start('narrow-reader'),
+    n = narrow.page
+  await n.setViewportSize({ width: 746, height: 620 })
+  await button(n, '连接坚果云').click()
+  await connect(n)
+  await close(n)
+  await row(n).waitFor()
+  await n.waitForFunction(
+    () => {
+      const view = document.querySelector('.scroll.scroller').getBoundingClientRect()
+      return document
+        .elementFromPoint(view.left + view.width / 2, view.top + 58)
+        ?.closest('tr')
+        ?.textContent.includes('学习记录第 65 行')
+    },
+    undefined,
+    { timeout: 5000 },
+  )
+  assert.deepEqual(await quick(n), [['PROPFIND', base]])
+  await narrow.quit()
+  await scroll(p, 0)
+  console.log('PASS nested table anchor restored in a narrow reader without echo')
   const from = hits.length
   for (let i = 1; i <= 4; i++) await scroll(p, i * 900)
   assert.equal(hits.length, from, 'scroll should not touch network')

@@ -1,4 +1,5 @@
 import { launch, rewriteSample, root } from './driver.mjs'
+import { readCheckpoint } from './fileLock.mjs'
 import { cloudReading } from './cloudReading.mjs'
 import { cloudActions } from './cloudActions.mjs'
 import { cloudLibrary } from './cloudLibrary.mjs'
@@ -139,7 +140,7 @@ fs.copyFileSync('.build/cloud-app/ui/mark.png', img)
 fs.writeFileSync(file, raw)
 fs.mkdirSync(path.join(dir, 'a'))
 const state = (n) => path.join(dir, n, 'workspace.json')
-const read = (n) => JSON.parse(fs.readFileSync(state(n), 'utf8'))
+const read = (n) => JSON.parse(readCheckpoint(state(n)))
 fs.writeFileSync(
   state('a'),
   JSON.stringify({
@@ -249,8 +250,10 @@ try {
   const index = [...files].find(([k]) => k.endsWith('.json'))[1].toString()
   for (const privateText of [password, account, dir, '本机秘密标签', '无关原件'])
     assert(!index.includes(privateText))
-  for (const f of [state('a'), path.join(dir, 'a', 'test-nutstore.bin')]) {
-    const data = fs.readFileSync(f)
+  for (const data of [
+    readCheckpoint(state('a')),
+    fs.readFileSync(path.join(dir, 'a', 'test-nutstore.bin')),
+  ]) {
     assert(!data.includes(password) && !data.includes(account))
   }
   const before = hits.length

@@ -1,6 +1,6 @@
 {
   "name": "junmd",
-  "version": "1.10.15",
+  "version": "1.10.17",
   "author": "JunMD contributors",
   "license": "MIT",
   "repository": "https://github.com/wujun66666fcerc/JunMD.git",
@@ -10,7 +10,7 @@
     "build": "tsc --noEmit && node build.mjs",
     "package": "npm run build && node installer/build.mjs",
     "share": "npm test && npm run build && npm run audit:cloud && npm run audit:editor && npm run audit:updates && node installer/build.mjs --share",
-    "audit:recovery": "node tests/webviewRecovery.mjs && node tests/webviewRecovery.mjs --browser && node tests/webviewRecovery.mjs --browser --saved && node tests/webviewRecovery.mjs --queued && node tests/webviewRecovery.mjs --failed && node tests/webviewRecovery.mjs --browser --queued",
+    "audit:recovery": "node tests/editorSuite.mjs workspaceOpen workspaceProgress workspaceHistory webviewRecovery",
     "audit:updates": "node tests/updates.mjs && node tests/whatsNew.mjs && node tests/tour.mjs && node tests/onlineUpgrade.mjs",
     "feed": "node installer/manifest.mjs",
     "test": "node --test tests/*.test.mjs",

@@ -2,8 +2,8 @@ import React, { useLayoutEffect, useRef, useState } from 'react'
 import { MessageSquareText } from 'lucide-react'
 import { trackPointer } from './common'
 import { type Adjustment, type Position, lineOffset, measure, minHeight } from './marginLayout'
-import type { Mark, Pane } from './model'
-import { change, select } from './store'
+import type { Mark, Meta, Pane } from './model'
+import { change, meta, select } from './store'
 
 type Layout = ReturnType<typeof measure>
 type Item = Layout['entries'][number]
@@ -73,9 +73,9 @@ function wheel(e: WheelEvent) {
   body.scrollTop += e.deltaY * (e.deltaMode === 1 ? 21 : e.deltaMode === 2 ? body.clientHeight : 1)
 }
 
-function save(item: Item, next: Position) {
+function save(item: Item, next: Position, record: Meta) {
   item.note.margin = next
-  change()
+  change(record)
 }
 
 function adjust(item: Item) {
@@ -89,21 +89,21 @@ function adjust(item: Item) {
   }
 }
 
-function commit(item: Item, value: Adjustment, kind: string) {
+function commit(item: Item, value: Adjustment, kind: string, record: Meta) {
   const next = { ...item.note.margin }
   if (kind === 'origin') next.start = lineOffset(item, value.index)
   if (kind === 'height') next.height = value.height
   next.top = value.top - item.lines[value.index].y
   next.side = value.side ? 'right' : 'left'
   next.order = Date.now()
-  save(item, next)
+  save(item, next, record)
 }
 
 function kindOf(el: Element) {
   return el.closest('.marginGrip') ? 'height' : el.closest('.marginOrigin') ? 'origin' : 'move'
 }
 
-type Inline = { note: Mark; text: string; at: number; scroll: number }
+type Inline = { note: Mark; text: string; at: number; scroll: number; record: Meta }
 
 function InlineMemo({ edit, finish }: { edit: Inline; finish: () => void }) {
   const input = useRef<HTMLTextAreaElement>(null)
@@ -128,7 +128,7 @@ function InlineMemo({ edit, finish }: { edit: Inline; finish: () => void }) {
         defaultValue={edit.text}
         onChange={(e) => {
           edit.note.memo = e.currentTarget.value
-          change()
+          change(edit.record)
         }}
         onKeyDown={(e) => {
           e.stopPropagation()
@@ -159,6 +159,7 @@ export function MarginNotes({
   pane: Pane
 }) {
   const layer = useRef<HTMLDivElement>(null)
+  const record = meta(pane.doc)
   const state = useRef<Layout | null>(null)
   const drag = useRef<ReturnType<typeof trackPointer> | null>(null)
   const suppress = useRef(false)
@@ -329,7 +330,7 @@ export function MarginNotes({
         if (!suppress.current) return
         if (release && item.el.isConnected) {
           paint(0)
-          commit(item, next, kind)
+          commit(item, next, kind, record)
         } else {
           if (view.isConnected) view.scrollTop = scroll
           layout.place()
@@ -367,7 +368,7 @@ export function MarginNotes({
       else if (kind === 'height') value.height = adjustValue(value.height, minHeight, layout.maxHeight, 21)
       else value.top = adjustValue(value.top, 8, layer.current!.clientHeight - value.height - 10, 21)
       layout.place(value)
-      commit(item, value, kind)
+      commit(item, value, kind, record)
     }
     e.preventDefault()
     e.stopPropagation()
@@ -409,10 +410,10 @@ export function MarginNotes({
           const text = item.note.memo
           const at = hit?.startContainer === body.firstChild ? hit.startOffset : text.length
           select(pane)
-          setInline({ note: item.note, text, at, scroll: body.parentElement!.scrollTop })
+          setInline({ note: item.note, text, at, scroll: body.parentElement!.scrollTop, record })
         }
-        if (kindOf(target) === 'height') save(item, { start: item.note.margin?.start })
-        if (kindOf(target) === 'origin') save(item, { height: item.note.margin?.height })
+        if (kindOf(target) === 'height') save(item, { start: item.note.margin?.start }, record)
+        if (kindOf(target) === 'origin') save(item, { height: item.note.margin?.height }, record)
       }}
       onContextMenu={(e) => {
         e.preventDefault()

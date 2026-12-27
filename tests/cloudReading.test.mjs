@@ -15,6 +15,7 @@ test('rolling local traffic bounds, reserved capacity, expiry and manual overrid
 import assert from 'node:assert/strict'
 import {
   parsePoint,
+  serializePoint,
   parseStudy,
   serializeStudy,
   annotationValues,
@@ -127,6 +128,35 @@ test('simultaneous conflicting memos keep both versions, no duplicates on replay
   const next = mergeStudy(b, [begin, aa, bb, result.writes], result.base, annotationValues(doc))
   assert.equal(next.writes.length, 0)
   assert.equal(next.base.length, 3)
+})
+test('line anchors travel without personal fields or unknown tags in the legacy position', () => {
+  const basic = { y: 800, ratio: 0.5, offset: 512, dy: 127 }
+  const header = { id, hash: 'F'.repeat(64), time: Date.now() }
+  const style = { theme: 'warm', size: 18, line: 1.6, width: 720 }
+  for (const tag of ['TABLE', 'FORMULA', 'PRE', 'TD', 'P', 'H3']) {
+    const line = { tag, index: 0, offset: 28, y: 58 }
+    const point = {
+      ...header,
+      path: 'private',
+      spot: { ...basic, line: { ...line, text: 'private' }, memo: 'private' },
+      style: { ...style, picture: 'private' },
+    }
+    const json = serializePoint(point, true)
+    assert.ok(!json.includes('private'))
+    const wire = JSON.parse(json)
+    const separate = ['TABLE', 'FORMULA', 'PRE'].includes(tag)
+    assert.deepEqual(wire.spot, separate ? basic : { ...basic, line })
+    assert.deepEqual(wire.blockLine, separate ? line : undefined)
+    assert.deepEqual(parsePoint(json), { ...header, spot: { ...basic, line }, style })
+    assert.deepEqual(parsePoint(serializePoint(point, false)), { ...header, spot: { ...basic, line } })
+    assert.equal(point.spot.line.tag, tag)
+  }
+  const blockLine = { tag: 'TABLE', index: 0, offset: 2, y: 58 }
+  const read = (line, extra) =>
+    parsePoint(JSON.stringify({ ...header, spot: { ...basic, line }, blockLine: extra }))
+  assert.throws(() => read({ ...blockLine, tag: 'P' }, blockLine))
+  assert.throws(() => read(undefined, { ...blockLine, offset: -5 }))
+  assert.throws(() => read(undefined, { ...blockLine, tag: 'DIV' }))
 })
 test('malformed clocks, marks and unsafe preference overrides are rejected or ignored', () => {
   const read = (rows) => parseStudy(a, JSON.stringify({ version: 1, writer: a, docs: { [id]: rows } }))

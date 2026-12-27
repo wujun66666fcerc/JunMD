@@ -11,7 +11,7 @@ static class FileLocks
 {
     // Only retry sharing / byte-range locks. Never retry a content mismatch,
     // permission failure, or a write that already committed.
-    public static T Retry<T>(string path, Func<T> attempt)
+    public static T Retry<T>(string path, Func<T> attempt, string advice = "可继续编辑，解除占用后请重试。")
     {
         for (int delay = 30; ; delay *= 2)
         {
@@ -25,7 +25,7 @@ static class FileLocks
                     string names = Readers(path);
                     throw new IOException("「" + Path.GetFileName(path) + "」暂时被占用" +
                         (names == "" ? "（未识别到程序）" : "，正在使用的程序有 " + names) +
-                        "。可继续编辑，解除占用后请重试。", e);
+                        "。" + advice, e);
                 }
                 Thread.Sleep(delay);
             }

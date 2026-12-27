@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
+import { readCheckpoint } from './fileLock.mjs'
 
 // Large libraries and malformed pages are exercised on the loopback build only.
 export async function cloudEdges({ dir, start, files, base, digest, button, fill, wait, open, hits, cap }) {
@@ -110,7 +111,7 @@ export async function cloudEdges({ dir, start, files, base, digest, button, fill
     hits.slice(from).map(([op]) => op),
     ['PROPFIND'],
   )
-  const stored = JSON.parse(fs.readFileSync(path.join(home, 'workspace.json'), 'utf8'))
+  const stored = JSON.parse(readCheckpoint(path.join(home, 'workspace.json')))
   const joined = Object.values(stored.records).filter((m) => m.cloud)
   assert.equal(joined.length, docs.length)
   assert.equal(joined.filter((m) => m.name === '同名.md').length, 2)
@@ -165,9 +166,9 @@ export async function cloudEdges({ dir, start, files, base, digest, button, fill
     .getByRole('button', { name: '恢复到本机' })
     .click()
   await wait(page)
-  const recovered = Object.values(
-    JSON.parse(fs.readFileSync(path.join(home, 'workspace.json'), 'utf8')).records,
-  ).find((m) => m.name === '多选加入.md' && m.cloud)
+  const recovered = Object.values(JSON.parse(readCheckpoint(path.join(home, 'workspace.json'))).records).find(
+    (m) => m.name === '多选加入.md' && m.cloud,
+  )
   assert(recovered.path.startsWith(folder + path.sep))
   assert.equal(fs.readFileSync(recovered.path, 'utf8'), '批量加入')
   assert.equal(fs.readFileSync(moved, 'utf8'), '批量加入')

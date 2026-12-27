@@ -46,6 +46,7 @@ import { editTags } from './tags'
 import {
   active,
   applyTree,
+  treeRevision,
   cancelOpen,
   collectFiles,
   close,
@@ -446,7 +447,7 @@ function canSync(id: string) {
 }
 function librarySelection() {
   const chosen = new Set(ui.selected)
-  const selectedNodes = chosen.size ? list().filter((n) => chosen.has(n.id)) : []
+  const selectedNodes = list(chosen)
   const docIds = [...new Set(selectedNodes.flatMap((n) => (n.doc ? [n.doc] : [])))]
   const missing = docIds.some((id) => docs[id]?.missing)
   return {
@@ -460,7 +461,9 @@ function librarySelection() {
   }
 }
 export function Library() {
-  return <LibraryTree layout={layoutTree(ui.pendingTree ?? s.tree)} selection={librarySelection()} />
+  const tree = ui.pendingTree ?? s.tree
+  const layout = React.useMemo(() => layoutTree(tree), [tree, treeRevision])
+  return <LibraryTree layout={layout} selection={librarySelection()} />
 }
 // Keep scrolling local. The full logical layout is also the source of truth
 // for range selection, keyboard navigation and drag hit tests.

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { anchor, locate } from '../src/noteAnchors.ts'
+import { searchCatalog } from '../src/librarySearch.ts'
 import {
   resolve,
   relative,
@@ -8,6 +9,9 @@ import {
   key,
   panes,
   pane,
+  restorePane,
+  restoreRecord,
+  libraryParts,
   cut,
   move,
   withHome,
@@ -158,6 +162,55 @@ test('identical surroundings use occurrence order only when unambiguous', () => 
   anchor(n, p, p.indexOf(n.quote))
   assert.equal(n.repeat, undefined)
 })
+test('one invalid tag or image does not prevent search in a recovered record', () => {
+  const record = {
+    id: 'a',
+    name: 'a.md',
+    path: 'a.md',
+    tags: 'Project A',
+    notes: [{ id: 'n', memo: '保留原来的想法', quote: '', tags: [null, '可用标签'] }],
+    assets: [null, { path: 'photo.png', hash: 'A' }],
+  }
+  restoreRecord(record)
+  const catalog = [{ record, path: 'a.md', parents: [] }]
+  assert.equal(searchCatalog(catalog, 'Project A', '', '').hits[0].id, 'a')
+  assert.equal(searchCatalog(catalog, '可用标签', '', '').hits[0].note, 'n')
+  assert.deepEqual(record.notes[0].tags, ['可用标签'])
+  assert.equal(record.notes[0].memo, '保留原来的想法')
+  assert.deepEqual(record.assets, [{ path: 'photo.png', hash: 'A' }])
+})
+test('restore keeps usable navigation without changing pane or document identity', () => {
+  const p = pane()
+  const records = { a: { id: 'a' }, b: { id: 'b' } }
+  const spot = { y: 545, dy: -4, offset: 80, ratio: 0.34, line: { tag: 'P', index: 0, offset: 7, y: 43 } }
+  const b = { doc: 'b', mode: 'raw', spot, fold: [3, 5] }
+  const a = { doc: 'a', mode: 'legacy', spot: null, fold: [null, -1, 12, 2.5] }
+  const id = p.id
+  Object.assign(p, {
+    doc: 'a',
+    mode: 'edit',
+    spot,
+    fold: null,
+    past: [null, { ...b, id: 'replaced', past: [], memory: {} }, { doc: 'gone' }],
+    future: [a],
+    memory: { a: b, b, missing: null },
+  })
+  restorePane(p, records)
+  assert.equal(p.id, id)
+  assert.equal(p.doc, 'a')
+  assert.equal(p.mode, 'read')
+  assert.deepEqual(p.spot, spot)
+  assert.deepEqual(p.fold, [])
+  assert.deepEqual(p.past, [b])
+  assert.deepEqual(p.future, [{ doc: 'a', mode: 'read', spot: pane().spot, fold: [12] }])
+  assert.deepEqual(p.memory, { b })
+  Object.assign(p, { doc: 'missing', past: null, future: 1, memory: [] })
+  restorePane(p, records)
+  assert.equal(p.doc, '')
+  assert.deepEqual(p.past, [])
+  assert.deepEqual(p.future, [])
+  assert.deepEqual(p.memory, {})
+})
 test('split removal keeps the other side and its state', () => {
   const a = pane(),
     b = pane(),
@@ -194,4 +247,37 @@ test('Home migration and reorder preserve ancestry and keep files out of roots',
   )
   assert.equal(flatten(prune(tree, ['A'])).length, 7)
   assert.equal(tree[1].children.length, 3)
+})
+
+test('workspace record updates preserve order and surrounding JSON for arbitrary keys', () => {
+  const record = { name: '文"稿 }{ 📖', notes: [{ memo: '},"tree":[{}, "note": ' }] }
+  const current = JSON.stringify(record)
+  const next = { ...record, tags: ['新\n标记'] }
+  const tree = [{ name: '档案', children: [] }]
+  for (const id of ['doc', '0', '中"\\文', '🦊', 'line\n\ud801', 'constructor']) {
+    for (const records of [
+      { [id]: record },
+      { [id]: record, b: {} },
+      { a: {}, [id]: record, b: {} },
+      { a: {}, [id]: record },
+    ]) {
+      const initial = JSON.stringify({ records, tree })
+      const { before, after } = libraryParts(initial, id, current)
+      const session = { version: 1, unsaved: { [id]: { text: '新内容' } } }
+      const suffix = JSON.stringify(session).slice(1)
+      assert.equal(before + current + after + suffix, JSON.stringify({ records, tree, ...session }))
+      assert.equal(
+        before + JSON.stringify(next) + after + suffix,
+        JSON.stringify({ records: { ...records, [id]: next }, tree, ...session }),
+      )
+    }
+  }
+})
+
+test('workspace refuses a missing or ambiguous member in extended legacy data', () => {
+  const record = { id: 'a', name: '稿.md' },
+    json = JSON.stringify(record)
+  const library = JSON.stringify({ records: { a: record, b: { extra: { a: record } } }, tree: [] })
+  assert.equal(libraryParts(library, 'a', json), undefined)
+  assert.equal(libraryParts(library, 'b', json), undefined)
 })

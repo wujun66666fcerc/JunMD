@@ -40,7 +40,7 @@ function remember(meta: Meta, box: HTMLElement, value: number, size?: CodeSize) 
   if (value === 100) delete next[at]
   else next[at] = value
   meta[key] = Object.keys(next).length ? next : undefined
-  change()
+  change(meta)
 }
 export function restoreZoom(
   section: (at: number) => HTMLElement | undefined,

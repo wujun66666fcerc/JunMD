@@ -1,4 +1,5 @@
 import { launch, root } from './driver.mjs'
+import { readCheckpoint } from './fileLock.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
@@ -13,7 +14,7 @@ const header = '# 文档\n\n' + '前文\n\n'.repeat(18)
 const doc =
   header + '~~~text\n' + code + '\n~~~\n\n## 下一节\n\n~~~js\nconst n = 42\n~~~\n\n' + '后文\n\n'.repeat(28)
 fs.writeFileSync(file, doc)
-const disk = () => JSON.parse(fs.readFileSync(workspace, 'utf8'))
+const disk = () => JSON.parse(readCheckpoint(workspace))
 const getMeta = (state) => state.records[state.layout.pane.doc]
 const read = async (grip) =>
   grip.evaluate((g) => {
@@ -111,6 +112,8 @@ for (const migration of [false, true]) {
       held,
     )
     const x = await start(long)
+    const origin = await read(long)
+    const firstEdge = process.argv.includes('--reverse') ? -1 : 1
     await page.evaluate(() => {
       const g = document.querySelector('.codeGrip'),
         b = g.parentElement,
@@ -137,7 +140,16 @@ for (const migration of [false, true]) {
       await page.mouse.move(x + 20, y, { steps: 14 })
       await delay(95)
       await page.evaluate(() => (samples.length = 0))
-      await delay(660)
+      // Travel beyond half a viewport before reversing. An implementation
+      // that counts this motion as pointer movement gets stuck on the way back.
+      if (dir === firstEdge) {
+        await page.waitForFunction(
+          ([start, distance, sign]) =>
+            (document.querySelector('.codeGrip').closest('.scroll').scrollTop - start) * sign > distance,
+          [origin.scroll, view.height * 0.75, dir],
+          { timeout: 5000 },
+        )
+      } else await delay(660)
       const rows = await page.evaluate(() => samples.splice(0))
       const first = rows[0],
         last = rows.at(-1)
@@ -170,23 +182,24 @@ for (const migration of [false, true]) {
       }
       assert.ok(Math.min(...jumps) > -1)
     }
-    await sample(bottom - 3, 1)
-    await page.mouse.move(x + 20, bottom - 128, { steps: 5 })
+    const edge = (dir) => (dir === 1 ? bottom - 3 : view.y + 3)
+    await sample(edge(firstEdge), firstEdge)
+    await page.mouse.move(x + 20, edge(firstEdge) - 125 * firstEdge, { steps: 5 })
     await delay(150)
     const middle = await read(long)
     await delay(200)
     assert.deepEqual(await read(long), middle)
-    await sample(view.y + 3, -1)
+    await sample(edge(-firstEdge), -firstEdge)
     await page.mouse.up()
     await delay(80)
-    const up = await read(long)
+    const released = await read(long)
     await delay(350)
-    assert.deepEqual(await read(long), up)
+    assert.deepEqual(await read(long), released)
     const worst = await page.evaluate(() => {
       cancelAnimationFrame(window.loop)
       return Math.max(...samples.map((r) => r.gap))
     })
-    assert.ok(worst < 1.5 && up.bottom >= view.y && up.bottom < view.y + 30)
+    assert.ok(worst < 1.5 && Math.abs(released.bottom - edge(-firstEdge)) < 30)
     assert.equal(fs.readFileSync(file, 'utf8'), doc)
     assert.deepEqual(errors, [])
     console.log('PASS long mixed CJK code, both edges, no reverse scroll or movement on release')

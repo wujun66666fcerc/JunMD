@@ -59,10 +59,10 @@ static class Disk
         if (!split.ContainsKey("pane"))
             return split.ContainsKey("a") && split.ContainsKey("b") && Layout(split["a"]) && Layout(split["b"]);
         var pane = split["pane"] as Map;
-        return pane != null && pane.ContainsKey("spot") && pane["spot"] is Map &&
-               pane.ContainsKey("memory") && pane["memory"] is Map &&
-               pane.ContainsKey("past") && Rows(pane["past"], v => true) &&
-               pane.ContainsKey("future") && Rows(pane["future"], v => true);
+        // A bad bookmark or history item must not send intact drafts
+        // back to an older backup. The page repairs each view separately.
+        return pane != null && pane.ContainsKey("id") && pane["id"] is string &&
+               pane.ContainsKey("doc") && pane["doc"] is string;
     }
     static bool LineEnding(object value)
     {
@@ -99,45 +99,66 @@ static class Disk
         }
         return true;
     }
-    public static object State(out bool damaged)
+    internal sealed class Workspace
     {
-        damaged = false;
-        foreach (var f in new[] { Session, Session + ".bak" })
-            if (File.Exists(f))
-            {
-                var json = File.ReadAllText(f);
-                try
-                {
-                    var workspace = Json.Codec.Deserialize<Map>(json);
-                    if (!ValidWorkspace(workspace))
-                        throw new InvalidDataException("工作区内容不完整");
-                    return json;
-                }
-                catch (Exception error)
-                {
-                    if (!(error is ArgumentException || error is InvalidOperationException ||
-                          error is InvalidDataException))
-                        throw;
-                    // Don't rotate a damaged primary over the healthy backup on the next save.
-                    File.Move(f, f + ".damaged-" + DateTime.UtcNow.Ticks);
-                    damaged = true;
-                }
-            }
-        return null;
+        public string Json;
+        public bool Damaged;
     }
-    static bool WriteState(string json)
+    public static Workspace State()
+    {
+        var session = new Workspace();
+        foreach (var f in new[] { Session, Session + ".bak" })
+        {
+            // File.Exists also returns false on access errors. Do not let an
+            // unreadable primary be replaced by an older or empty workspace.
+            string json;
+            try { json = FileLocks.Retry(f, () => File.ReadAllText(f), "请在解除占用后重试。"); }
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            catch (UnauthorizedAccessException error)
+            {
+                throw new IOException("无法读取「" + Path.GetFileName(f) + "」，请检查文件和访问权限后重试。", error);
+            }
+            try
+            {
+                var workspace = Json.Codec.Deserialize<Map>(json);
+                if (!ValidWorkspace(workspace))
+                    throw new InvalidDataException("工作区内容不完整");
+                session.Json = json;
+                return session;
+            }
+            catch (Exception error)
+            {
+                if (!(error is ArgumentException || error is InvalidOperationException ||
+                      error is InvalidDataException))
+                    throw;
+                // Don't rotate a damaged primary over the healthy backup on the next save.
+                File.Move(f, f + ".damaged-" + DateTime.UtcNow.Ticks);
+                session.Damaged = true;
+            }
+        }
+        return session;
+    }
+    static bool WriteState(byte[][] prefix, string json)
     {
         string tmp = Session + ".tmp";
-        File.WriteAllText(tmp, json);
+        // Reuse the unchanged UTF-8 bytes without allocating the complete
+        // workspace (or encoding every record again) on each edit.
+        using (var output = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.Read))
+        {
+            if (prefix != null)
+                foreach (var part in prefix) output.Write(part, 0, part.Length);
+            using (var writer = new StreamWriter(output)) writer.Write(json);
+        }
         if (File.Exists(Session))
             File.Replace(tmp, Session, Session + ".bak", true);
         else
             File.Move(tmp, Session);
         return true;
     }
-    public static bool SaveWorkspace(string json)
+    public static bool SaveWorkspace(byte[][] prefix, string json)
     {
-        return FileLocks.Retry(Session, () => WriteState(json));
+        return FileLocks.Retry(Session, () => WriteState(prefix, json));
     }
     // Independent of workspace backup/restore. First line is the last version
     // actually opened. Older entries prevent announcements repeating on rollback.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { lockSample } from './fileLock.mjs'
+import { lockSample, readCheckpoint } from './fileLock.mjs'
 import { launch, rewriteSample, root } from './driver.mjs'
 
 const dir = fs.mkdtempSync(path.join(root, 'disk-safety-'))
@@ -34,7 +34,7 @@ try {
   await page.waitForFunction(() => !!window.releaseSave)
   await page.keyboard.press('Control+z')
   await delay(800)
-  const draft = () => Object.values(JSON.parse(fs.readFileSync(workspace, 'utf8')).unsaved)[0]
+  const draft = () => Object.values(JSON.parse(readCheckpoint(workspace)).unsaved)[0]
   check('pending undo snapshot', draft()?.text === base)
   await page.evaluate(() => window.releaseSave())
   await page.waitForSelector('.filename[data-save-state="unsaved"]')
@@ -67,9 +67,16 @@ try {
   assert.equal(Math.round(fs.statSync(sample).mtimeMs), at)
   await locked(async () => {
     await assert.rejects(rewriteSample(sample, '覆盖'), { code: 'EBUSY' })
+    assert.throws(() => readCheckpoint(sample), { code: 'EBUSY' })
   }, sample)
   assert.equal(fs.readFileSync(sample, 'utf8'), '新的')
   await assert.rejects(rewriteSample(path.join(dir, '不应创建.md'), '新的'), { code: 'ENOENT' })
+  const missing = path.join(dir, '尚未发布.json')
+  fs.writeFileSync(missing + '.bak', '{"version":1}')
+  assert.throws(() => readCheckpoint(missing), { code: 'ENOENT' })
+  fs.writeFileSync(missing, '{')
+  assert.throws(() => JSON.parse(readCheckpoint(missing)), SyntaxError)
+  console.log('PASS checkpoint reads expose persistent locks, missing files and invalid contents')
   console.log('PASS simulated writer tolerates brief sharing violations only, including timestamped writes')
   const prior = await rpc('read', { path: file })
   await locked(async (release) => {
@@ -87,7 +94,7 @@ try {
     check('persistent lock identifies the file and explains retry', /撤销.md/.test(msg) && /重试/.test(msg))
   })
   assert.equal(fs.readFileSync(file, 'utf8'), base)
-  const snapshot = JSON.parse(fs.readFileSync(workspace, 'utf8'))
+  const snapshot = JSON.parse(readCheckpoint(workspace))
   await locked(async (release) => {
     const writes = Promise.all(
       [1, 2, 3].map((seq) => rpc('state', { json: JSON.stringify({ ...snapshot, seq }) })),
@@ -100,7 +107,7 @@ try {
     release()
     await writes
     assert.equal((await rpc('boot')).pendingWorkspace, false)
-    assert.equal(JSON.parse(fs.readFileSync(workspace, 'utf8')).seq, 3)
+    assert.equal(JSON.parse(readCheckpoint(workspace)).seq, 3)
     console.log('PASS workspace lock preserves write order')
   }, workspace)
   assert.deepEqual(failures, [])

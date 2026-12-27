@@ -40,6 +40,16 @@ export type Entry = {
   cloudFolder?: true
   fold?: boolean
 }
+// Keep record order and the v1 disk format. Only split a unique, complete
+// JSON member. A duplicate in legacy metadata must force a full snapshot.
+export function libraryParts(library: string, doc: string, record: string) {
+  const key = JSON.stringify(doc) + ':'
+  const member = key + record
+  const at = library.indexOf(member)
+  if (at < 0 || library.indexOf(member, at + 1) >= 0) return
+  // The remainder of the session follows as members of this same object.
+  return { before: library.slice(0, at + key.length), after: library.slice(at + member.length, -1) + ',' }
+}
 export type Spot = {
   y: number
   offset: number
@@ -102,6 +112,76 @@ export function pane(): Pane {
 }
 export function panes(l: Layout): Pane[] {
   return 'pane' in l ? [l.pane] : [...panes(l.a), ...panes(l.b)]
+}
+function restoredTags(value: unknown): string[] {
+  if (Array.isArray(value)) return value.length ? value.filter((v) => typeof v === 'string' && v) : value
+  return typeof value === 'string' && value ? [value] : []
+}
+export function restoreRecord(record: Meta) {
+  let migrated = false
+  record.tags = restoredTags(record.tags)
+  // A broken optional attachment should not block unrelated drafts.
+  if (!Array.isArray(record.assets)) record.assets = []
+  else if (record.assets.length)
+    record.assets = record.assets.filter((a) => typeof a?.path === 'string' && a.path)
+  for (const note of (record.notes ??= [])) {
+    note.tags = restoredTags(note.tags)
+    note.memo ??= ''
+    // Older standalone memos used a dotted underline. Preserve the anchor
+    // and private contents under the solid pen.
+    if (note.kind !== 'highlight' && note.kind !== 'pen') {
+      note.kind = 'pen'
+      migrated = true
+    }
+  }
+  if (!record.codeSize) return migrated
+  // Discard 1.5.13's stored minimum height, including space gained by
+  // scrolling while dragging. Preserve valid widths and neighbouring blocks.
+  const sizes: Record<string, CodeSize> = record.codeSize
+  if (typeof sizes !== 'object' || Array.isArray(sizes)) {
+    delete record.codeSize
+    return true
+  }
+  for (const [key, size] of Object.entries(sizes)) {
+    if (
+      !Number.isSafeInteger(Number(key)) ||
+      Number(key) < 0 ||
+      !size ||
+      !Number.isFinite(size.width) ||
+      size.width <= 0
+    ) {
+      delete sizes[key]
+      migrated = true
+    } else if ('height' in size || !Number.isFinite(size.leading) || size.leading <= 0) {
+      sizes[key] = { width: size.width, leading: 1.7 }
+      migrated = true
+    }
+  }
+  return migrated
+}
+// Only restore fields belonging to a view. Restoring history via
+// Object.assign must never change a pane's identity or its other entries.
+export function restorePane(p: Pane, records: Record<string, Meta>) {
+  const usable = (v: View) => typeof v?.doc === 'string' && (!v.doc || Object.hasOwn(records, v.doc))
+  function restore({ doc, mode, spot: at, fold }: View): View {
+    return {
+      doc,
+      mode: mode === 'raw' || mode === 'edit' ? mode : 'read',
+      spot: at && [at.offset, at.y, at.dy, at.ratio].every(Number.isFinite) ? at : spot(),
+      fold: Array.isArray(fold) ? fold.filter((n) => Number.isSafeInteger(n) && n >= 0) : [],
+    }
+  }
+  const history = (rows: View[]) => (Array.isArray(rows) ? rows.filter(usable).map(restore) : [])
+  p.past = history(p.past)
+  p.future = history(p.future)
+  if (!p.memory || typeof p.memory !== 'object' || Array.isArray(p.memory)) p.memory = {}
+  for (const [id, v] of Object.entries(p.memory)) {
+    if (id && usable(v) && v.doc === id) p.memory[id] = restore(v)
+    else delete p.memory[id]
+  }
+  if (!usable(p)) p.doc = ''
+  Object.assign(p, restore(p))
+  p.mode = 'read'
 }
 export function cut(l: Layout, id: string, split?: Layout): Layout | null {
   if ('pane' in l) return l.pane.id === id ? split || null : l

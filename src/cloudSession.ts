@@ -8,6 +8,7 @@ import {
   serializeStudy,
   sameStudyValue,
   parsePoint,
+  serializePoint,
   readingStyle,
   type Options,
   type Point,
@@ -240,8 +241,7 @@ export async function sendPoint() {
     cloud.conflicts.some((c) => c.id === point.id)
   )
     return
-  const json = JSON.stringify({ ...point, style: o.style ? point.style : undefined })
-  parsePoint(json)
+  const json = serializePoint(point, o.style)
   await host('cloudPublish', { space: cloud.user.space, kind: 'read', json })
   o.sent = point.time
 }

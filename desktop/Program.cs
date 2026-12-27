@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
@@ -51,6 +52,7 @@ class Window : Form
     CancellationTokenSource exporting;
     bool closeAfterExport;
     bool ready, canClose;
+    int openingCount;
     readonly System.Collections.Generic.List<string> queue = new System.Collections.Generic.List<string>();
     static string[] Args(string[] a)
     {
@@ -169,7 +171,13 @@ class Window : Form
             if (ready && WindowState == FormWindowState.Minimized)
                 Send(new { action = "cancelDrag" });
         };
-        Shown += (s, e) => StartView();
+        Shown += (s, e) =>
+        {
+            // Inspect the workspace while WebView2 starts. Only the first
+            // page may consume this read. Reloads must see the latest write.
+            openingWorkspace = Task.Run(() => Disk.State());
+            StartView();
+        };
         FormClosing += (s, e) =>
         {
             if (exporting != null)
@@ -309,11 +317,43 @@ class Window : Form
         catch (InvalidOperationException) {}
         catch (COMException) {}
     }
+    Task<Disk.Workspace> openingWorkspace;
     Task workspaceWrite = Task.FromResult(true);
-    // A replacement WebView may boot before the previous page's last
-    // write can replace the file. Keep the latest submitted snapshot
-    // until that particular write succeeds, even across a sharing error.
-    string pendingWorkspace;
+    // Keep the immutable parts on either side of the active record.
+    // Each queued writer and recovery read retains its own exact snapshot.
+    byte[][] libraryPrefix;
+    int libraryRevision;
+    Func<string> pendingWorkspace;
+    async Task<bool> SaveWorkspace(Map m)
+    {
+        string json = m.S("json");
+        if (m.ContainsKey("revision"))
+        {
+            if (m.ContainsKey("before"))
+            {
+                libraryPrefix = new[] {
+                    Encoding.UTF8.GetBytes(m.S("before")),
+                    Encoding.UTF8.GetBytes(m.S("record")),
+                    Encoding.UTF8.GetBytes(m.S("after"))
+                };
+            }
+            else if (libraryPrefix == null || Convert.ToInt32(m["prior"]) != libraryRevision)
+                return false; // Ask the page for a complete snapshot.
+            else if (m.ContainsKey("record"))
+                libraryPrefix =
+                    new[] { libraryPrefix[0], Encoding.UTF8.GetBytes(m.S("record")), libraryPrefix[2] };
+            libraryRevision = Convert.ToInt32(m["revision"]);
+        }
+        else libraryPrefix = null;
+        var prefix = libraryPrefix;
+        pendingWorkspace = () => prefix == null ? json :
+            String.Concat(prefix.Select(p => Encoding.UTF8.GetString(p))) + json;
+        var write = workspaceWrite =
+            workspaceWrite.ContinueWith(_ => Disk.SaveWorkspace(prefix, json), TaskScheduler.Default);
+        await write;
+        if (write == workspaceWrite) pendingWorkspace = null;
+        return true;
+    }
     async void Message(object s, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (s != core || e.Source != EntryUrl)
@@ -329,10 +369,15 @@ class Window : Form
             switch (op)
             {
             case "boot":
-                bool damaged = false;
-                result = new { state = pendingWorkspace ?? Disk.State(out damaged),
-                               pendingWorkspace = pendingWorkspace != null,
-                               damaged = damaged,
+                var pending = pendingWorkspace;
+                var opening = openingWorkspace;
+                openingWorkspace = null;
+                var session = pending == null ? await (opening ?? Task.Run(() => Disk.State())) :
+                              await Task.Run(() => new Disk.Workspace { Json = pending() });
+                if (messageGeneration != generation) return;
+                result = new { state = session.Json,
+                               pendingWorkspace = pending != null,
+                               damaged = session.Damaged,
                                args = queue.ToArray(),
                                restarted = generation != 0,
                                home = Disk.Home,
@@ -345,9 +390,13 @@ class Window : Form
                                author = Application.CompanyName,
                                source = Updates.LocalSource(),
                                documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) };
-                queue.Clear();
+                // A retry reloads the page. Keep the requested files until
+                // the page has actually accepted this workspace.
+                openingCount = queue.Count;
                 break;
             case "ready":
+                queue.RemoveRange(0, openingCount);
+                openingCount = 0;
                 ready = true;
                 if (queue.Count > 0 || Directory.GetFiles(Disk.Home, "*.open").Length > 0)
                     Incoming();
@@ -488,12 +537,7 @@ class Window : Form
                 await Clip.Copy(m);
                 break;
             case "state":
-                // Preserve snapshot order while a scanner temporarily pins workspace.json.
-                string snapshot = pendingWorkspace = m.S("json");
-                var write = workspaceWrite =
-                    workspaceWrite.ContinueWith(_ => Disk.SaveWorkspace(snapshot), TaskScheduler.Default);
-                await write;
-                if (write == workspaceWrite) pendingWorkspace = null;
+                result = await SaveWorkspace(m);
                 break;
             default:
                 result = await Task.Run(() => Disk.Execute(op, m));

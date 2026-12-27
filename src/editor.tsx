@@ -651,7 +651,7 @@ function Reader({
       }
     }
     setOffset(p.spot.offset)
-    schedule()
+    schedule('scroll')
   }
   function restore() {
     const sc = scroll.current

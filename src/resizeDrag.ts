@@ -180,13 +180,12 @@ export function resizeDrag(
       if (!code) document.body.classList.add('dragging')
     }
     pending ||= dx !== prevX || dy !== prevY
-    // A grip can already be inside the scroll band at pointerdown. Returning
-    // to that location from the interior is not an outward drag. Only scroll
-    // past the original grab in document space, accounting for earlier edge
-    // travel but excluding correction caused by wrapping or layout.
+    // Use viewport coordinates for direction. Earlier scrolling changes
+    // the requested size, but cannot cancel a drag toward the opposite edge.
+    // Returning to a grip that started in the band still stops at the grab.
     const speed = edgeVelocity(bounds, py, 56) * (code ? 0.46 : 0.65)
     if (py !== lastY) {
-      velocity = speed * (py - lastY) > 0 && speed * (py - y + (intent - start)) > 0 ? speed : 0
+      velocity = speed * (py - lastY) > 0 && speed * (py - y) > 0 ? speed : 0
       lastY = py
     } else if (!speed) velocity = 0
     if (!velocity) last = 0

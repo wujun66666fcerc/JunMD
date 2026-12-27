@@ -201,7 +201,7 @@ export function TagDialog({ id, note }: { id: string; note?: string }) {
           onClick={() => {
             if (target) target.tags = entry.current?.commit() ?? value
             ui.tagEditor = null
-            change()
+            change(m)
           }}
         >
           完成

@@ -147,7 +147,7 @@ export async function importImage(src: string, id: string, reuse = false) {
       ? 'img/' + base(asset.path)
       : source(asset.path, id)
   m.assets.push(asset)
-  change()
+  change(m)
   return 'img/' + base(asset.path)
 }
 const readFile = (file: Blob) =>

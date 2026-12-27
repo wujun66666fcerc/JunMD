@@ -572,7 +572,7 @@ export function useNotes(
     setSel(null)
     window.getSelection()?.removeAllRanges()
     finishBlock()
-    if (!write) change()
+    if (!write) change(m)
   }
   const n = bubble?.note
   // A new selection previews the pen locally until the first text or tag.
@@ -583,7 +583,7 @@ export function useNotes(
       m.notes.push(note)
       setBubble({ ...bubble, draft: false })
     }
-    change()
+    change(m)
   }
   useEffect(() => {
     if (!n || !root.current) return
@@ -692,7 +692,7 @@ export function useNotes(
                   ) {
                     m.notes = m.notes.filter((x) => x !== n)
                     setBubble(null)
-                    change()
+                    change(m)
                   }
                 }}
               >

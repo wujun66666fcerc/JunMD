@@ -18,6 +18,7 @@ import {
   homeId,
   key,
   Layout,
+  libraryParts,
   markdown,
   Meta,
   Mode,
@@ -27,6 +28,8 @@ import {
   panes,
   Prefs,
   prune,
+  restorePane,
+  restoreRecord,
   spot,
   stem,
   uid,
@@ -188,8 +191,21 @@ export const docs: Record<string, Doc> = {}
 export const actions: Record<string, Actions> = {}
 export const meta = (id: string) => s.records[id]
 export const active = () => panes(s.layout).find((p) => p.id === s.active) ?? panes(s.layout)[0]
-export const list = () => flatten(s.tree).map((r) => r.node)
-export const get = (id: string) => list().find((x) => x.id === id)
+// Keep library order, including children hidden by a fold. Selecting one
+// row must not allocate parent paths for the entire library on every key.
+export function list(ids?: ReadonlySet<string>) {
+  const result: Entry[] = []
+  function visit(entries: Entry[]) {
+    for (const item of entries) {
+      if (result.length === ids?.size) return
+      if (!ids || ids.has(item.id)) result.push(item)
+      if (item.children.length) visit(item.children)
+    }
+  }
+  visit(s.tree)
+  return result
+}
+export const get = (id: string): Entry | undefined => list(new Set([id]))[0]
 // Resolve one path without expanding the entire library for each ancestor.
 function findEntry(id: string, entries: Entry[], expand: boolean): Entry | undefined {
   for (const node of entries) {
@@ -239,17 +255,25 @@ export function emit() {
   version++
   listeners.forEach((fn) => fn())
 }
-export function schedule() {
+let libraryRevision = 0
+export let treeRevision = 0
+let writtenLibrary: { revision: number; doc: string; record: string } | undefined
+export function schedule(reason?: 'scroll' | Meta) {
+  // Only the active record is compared on a scheduled write. Editing a
+  // background document, or changing the tree, invalidates the whole copy.
+  if (!reason || (reason !== 'scroll' && reason !== meta(active().doc))) libraryRevision++
   // Continuous typing or scrolling must not postpone recovery indefinitely.
-  const write = () => persist().catch(warn)
+  const write = () => persist(true).catch(warn)
   writeDeadline ||= window.setTimeout(write, 5000)
   clearTimeout(writeTimer)
   writeTimer = window.setTimeout(write, 380)
 }
-export function change() {
+// Pass a record only when the change is confined to it and the session.
+export function change(edited?: Meta) {
+  if (!edited) treeRevision++
   changes++
   emit()
-  schedule()
+  schedule(edited)
 }
 export function toast(t: string) {
   ui.toast = t
@@ -295,7 +319,7 @@ export function ask(title: string, message = '', initial?: string, options?: str
 const pending: Record<string, Draft> = {}
 export const recoveryDraft = (id: string): Readonly<Draft> => pending[id]
 export const dirty = (d: Doc) => !!d && (d.text !== d.clean || (!meta(d.id).path && !!d.text))
-export async function persist() {
+export async function persist(scheduled = false): Promise<void> {
   clearTimeout(writeTimer)
   clearTimeout(writeDeadline)
   writeDeadline = 0
@@ -319,7 +343,33 @@ export async function persist() {
         pendingCopy: meta(d.id).path && (d.copyError || changingPath.has(d.id)) ? true : undefined,
         heldImages: d.heldImages,
       }
-  await host('state', { json: JSON.stringify({ ...s, unsaved }) })
+  // Send all drafts every time. Close, sync and path changes always send
+  // a complete workspace, independent of the last acknowledged write.
+  const doc = active().doc
+  if (!scheduled || cloud.user || changingPath.size || ui.recovery.length || !Object.hasOwn(s.records, doc)) {
+    libraryRevision++
+    await host('state', { json: JSON.stringify({ ...s, unsaved }) })
+    return
+  }
+  const { records, tree, ...session } = s
+  // Typing can move notes and per-block display settings. Compare after
+  // the debounce, with the same JSON representation as the stored copy.
+  const record = JSON.stringify(records[doc])
+  const previous =
+    writtenLibrary?.revision === libraryRevision && writtenLibrary.doc === doc ? writtenLibrary : undefined
+  const parts = previous ? undefined : libraryParts(JSON.stringify({ records, tree }), doc, record)
+  if (!previous && !parts) return persist()
+  const same = previous?.record === record
+  const revision = same ? libraryRevision : ++libraryRevision
+  const written = await host<boolean>('state', {
+    revision,
+    prior: previous?.revision,
+    ...parts,
+    record: same ? undefined : record,
+    json: JSON.stringify({ ...session, unsaved }).slice(1),
+  })
+  if (!written) return persist()
+  if (revision === libraryRevision) writtenLibrary = { revision, doc, record }
 }
 export const capture = () => Object.values(actions).forEach((a) => a.capture())
 export function select(p: Pane) {
@@ -817,10 +867,10 @@ export function edit(d: Doc, text: string, op: Change) {
   // Defer the full render only when every open view already shows the edit.
   if (projected) {
     changes++
-    schedule()
+    schedule(record)
     clearTimeout(projectionTimer)
     projectionTimer = window.setTimeout(emit, 100)
-  } else change()
+  } else change(record)
 }
 export function history(
   p: Pane,
@@ -1030,6 +1080,7 @@ export async function save(
   if (d.copyError && !as && intent !== 'save') return false
   if (!manual && (!m.path || d.error)) return false
   const resume = as && timers.has(d)
+  const sameFile = !as && !!m.path
   const before = d.text
   cancelAutosave(d)
   d.busy = true
@@ -1056,7 +1107,7 @@ export async function save(
   // intact. A failed destination gets its own retry action.
   if (!ok && as && (resume || d.text !== before) && dirty(d) && !timers.has(d))
     scheduleAutosave(d, Date.now())
-  change()
+  change(sameFile ? m : undefined)
   return ok
 }
 async function flush(p: Pane) {
@@ -1450,7 +1501,7 @@ export function mode(p: Pane, m: Mode) {
   a?.capture()
   a?.finish(m === 'read')
   p.mode = m
-  change()
+  change(meta(id))
   if (leaving)
     save(id, 'flush')
       .then((ok) => {
@@ -1724,46 +1775,23 @@ export async function boot() {
     const { unsaved, ...data } = JSON.parse(b.state)
     if (data.version !== 1) throw Error('工作区版本不兼容，请更新 JunMD')
     Object.assign(s, data)
-    // 1.5.13 stored a minimum height, including space gained by scrolling
-    // while dragging. Preserve the width and zoom, discard that layout artifact.
     for (const record of Object.values(s.records)) {
-      record.tags ??= []
-      record.assets ??= []
+      if (restoreRecord(record)) migrated = true
       if (relocateImages(record)) migrated = true
-      for (const note of (record.notes ??= [])) {
-        note.tags ??= []
-        note.memo ??= ''
-        // Older standalone memos used a dotted underline. Keep the same
-        // colour, anchor and private contents under the solid pen.
-        if (note.kind !== 'highlight' && note.kind !== 'pen') {
-          note.kind = 'pen'
-          migrated = true
-        }
-      }
-      if (!record.codeSize) continue
-      for (const size of Object.values(record.codeSize)) {
-        if ('height' in size) {
-          delete size.height
-          size.leading = 1.7
-          migrated = true
-        }
-      }
     }
     const legacy = !s.tree.some((n) => n.id === homeId)
     s.tree = withHome(s.tree)
     if (legacy) migrated = true
-    for (const p of panes(s.layout)) {
-      p.mode = 'read'
-      for (const v of [...p.past, ...p.future, ...Object.values(p.memory)])
-        if (!['raw', 'edit', 'read'].includes(v.mode)) v.mode = 'read'
-    }
     s.prefs = { ...defaults, ...s.prefs }
     delete (s.prefs as Partial<Record<'wrap', boolean>>).wrap
     Object.assign(pending, unsaved)
     // Preserve readable drafts even if a partial workspace lost their
     // record. Only an explicit destination may give them a path again.
     for (const id of Object.keys(pending)) if (!meta(id)) newRecord('', id)
-    const opened = [...new Set(panes(s.layout).map((p) => p.doc))].filter(Boolean)
+    const visible = panes(s.layout)
+    for (const p of visible) restorePane(p, s.records)
+    if (!visible.some((p) => p.id === s.active)) s.active = visible[0].id
+    const opened = [...new Set(visible.map((p) => p.doc))].filter(Boolean)
     await Promise.all(opened.map((id) => load(id)))
     // Pre-fix workspaces may have Home but no entry for the visible linked file.
     // Do not import the whole records cache or revive an explicit removal.
@@ -1786,7 +1814,7 @@ export async function boot() {
     }
   })
   emit()
-  if (b.args.length) await files(b.args)
+  if (b.args.length) await files(b.args).catch(warn)
   const used = await host<string[] | null>('ready')
   const plan = tourPlan(b.tourVersion || '', ui.version)
   if (plan.length) ui.tour = { plan, replay: false }

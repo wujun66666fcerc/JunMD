@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CaseSensitive,
   Code2,
+  FileWarning,
   ClipboardPaste,
   RefreshCw,
   Columns2,
@@ -541,7 +542,7 @@ window.addEventListener('keydown', (e) => {
 })
 document.addEventListener('dragover', (e) => {
   e.preventDefault()
-  if (!e.dataTransfer?.types.includes('Files') || !s.started) return
+  if (!ui.loaded || !e.dataTransfer?.types.includes('Files') || !s.started) return
   const edge = s.side === 'left' ? e.clientX : innerWidth - e.clientX
   if (edge < 42 && (ui.focus || !s.library)) {
     ui.focus = false
@@ -551,17 +552,29 @@ document.addEventListener('dragover', (e) => {
 })
 document.addEventListener('drop', (e) => {
   e.preventDefault()
-  if (e.dataTransfer?.files.length && !document.querySelector('dialog[open]'))
+  if (ui.loaded && e.dataTransfer?.files.length && !document.querySelector('dialog[open]'))
     dropped(e.dataTransfer)
       .then((paths) => files(paths))
       .catch(warn)
 })
 window.addEventListener('unhandledrejection', (e) => warn(e.reason))
 installHints()
-createRoot(document.getElementById('app')!).render(<App />)
+const root = createRoot(document.getElementById('app')!)
+root.render(<App />)
 const start = practicing
   ? import('./practice').then(({ startPractice }) => startPractice())
   : boot().then(startCloud)
 start.catch((e) => {
-  document.getElementById('app')!.textContent = '工作区读取失败 · ' + e.message
+  if (ui.loaded) return warn(e)
+  root.render(
+    <main className="startupError">
+      <FileWarning aria-hidden />
+      <h1>无法打开工作区</h1>
+      <div role="alert">{e instanceof Error ? e.message : String(e)}</div>
+      <button className="primary" autoFocus onClick={() => location.reload()}>
+        <RefreshCw size={15} aria-hidden />
+        重试
+      </button>
+    </main>,
+  )
 })

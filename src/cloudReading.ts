@@ -18,8 +18,26 @@ const number = (v: number, from = 0, to = 1e9) => Number.isFinite(v) && v >= fro
 function check(ok: unknown): asserts ok {
   if (!ok) throw Error('云端阅读数据无效，已保留本机记录')
 }
+// Older clients reject unfamiliar tags inside spot.line. Keep the universal
+// block position and send the more precise anchor separately on those rows.
+const blockTag = /^(TABLE|FORMULA|PRE)$/
+export function serializePoint(p: Point, style: boolean) {
+  const { y, ratio, offset, dy, rawProgress, codeProgress, line } = p.spot
+  const anchor = line && { tag: line.tag, index: line.index, offset: line.offset, y: line.y }
+  const block = anchor && blockTag.test(anchor.tag)
+  const json = JSON.stringify({
+    id: p.id,
+    hash: p.hash,
+    time: p.time,
+    spot: { y, ratio, offset, dy, rawProgress, codeProgress, line: block ? undefined : anchor },
+    blockLine: block ? anchor : undefined,
+    style: style && p.style ? readingStyle(p.style) : undefined,
+  })
+  parsePoint(json)
+  return json
+}
 export function parsePoint(json: string): Point {
-  const p: Point = JSON.parse(json)
+  const p: Point & { blockLine?: Spot['line'] } = JSON.parse(json)
   check(
     p &&
       text(p.id) &&
@@ -33,16 +51,21 @@ export function parsePoint(json: string): Point {
   const { spot: s, style } = p
   check(s && number(s.y) && number(s.offset) && number(s.dy, -1e9) && number(s.ratio, 0, 1.01))
   for (const n of [s.rawProgress, s.codeProgress]) check(n === undefined || number(n, 0, 100))
-  if (s.line !== undefined) {
-    const l = s.line
+  if (s.line !== undefined || p.blockLine !== undefined) {
+    const block = p.blockLine !== undefined
+    const l = block ? p.blockLine : s.line
     check(
       l &&
         text(l.tag) &&
-        /^(P|LI|TD|TH|H[1-6])$/.test(l.tag) &&
+        (block ? s.line === undefined && blockTag.test(l.tag) : /^(P|LI|TD|TH|H[1-6])$/.test(l.tag)) &&
         number(l.index, -1) &&
         number(l.offset) &&
         number(l.y, -1e9),
     )
+    if (block) {
+      s.line = l
+      delete p.blockLine
+    }
   }
   if (style !== undefined)
     check(

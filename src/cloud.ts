@@ -54,6 +54,7 @@ import {
   s,
   save,
   toast,
+  retainedBackup,
   treeBusy,
   ui,
   warn,
@@ -468,7 +469,8 @@ async function pull(
   if (result.ticket) {
     const commit =
       !!m && binding?.writeBack === true && m.path === path && m.cloud === binding && !externalBlocked(m)
-    await host('cloudApply', { space, ticket: result.ticket, commit })
+    const retained = await host<string | null>('cloudApply', { space, ticket: result.ticket, commit })
+    if (retained) retainedBackup(retained)
     if (!commit) {
       cloud.pending = true
       return

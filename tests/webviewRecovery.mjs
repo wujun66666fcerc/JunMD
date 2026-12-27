@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { launch, root } from './driver.mjs'
+import { lockSample } from './fileLock.mjs'
 
+const failed = process.argv.includes('--failed')
+const queued = process.argv.includes('--queued') || failed
+let release
 const dir = fs.mkdtempSync(path.join(root, 'webview-recovery-'))
 const file = path.join(dir, '渲染恢复.md')
 const profile = path.basename(dir) + '/data'
@@ -34,17 +38,42 @@ try {
   const writer = page.locator('.writer')
   await writer.focus()
   await page.keyboard.press('Control+End')
+  if (queued) {
+    // Allow reads of the old file but hold up atomic replacement. Do
+    // not interrupt the page until the new draft is in the native queue.
+    for (let i = 0; i < 40 && !fs.existsSync(state); i++) await delay(50)
+    await delay(500)
+    assert.equal(fs.existsSync(state), true)
+    release = await lockSample(state, true)
+    if (failed)
+      await page.evaluate(() => {
+        const send = chrome.webview.postMessage.bind(chrome.webview)
+        const pending = new Set()
+        chrome.webview.postMessage = (msg) => {
+          if (msg.op === 'state') pending.add(msg.id)
+          send(msg)
+        }
+        chrome.webview.addEventListener('message', ({ data }) => {
+          if (pending.delete(data.id) && data.error) window.failedSnapshot = data.error
+        })
+      })
+  }
   await page.keyboard.insertText('中断前的内容')
   let draft
   for (let i = 0; i < 30 && !draft; i++) {
     await delay(40)
     try {
-      draft = Object.values(JSON.parse(fs.readFileSync(state)).unsaved)[0]?.text
+      draft = Object.values(JSON.parse(fs.readFileSync(queued ? state + '.tmp' : state, 'utf8')).unsaved)[0]
+        ?.text
     } catch (e) {
-      if (!['ENOENT', 'EBUSY', 'EPERM'].includes(e.code)) throw e
+      if (!(e instanceof SyntaxError) && !['ENOENT', 'EBUSY', 'EPERM'].includes(e.code)) throw e
     }
   }
   assert.equal(draft, text)
+  if (failed) {
+    await page.waitForFunction(() => window.failedSnapshot, undefined, { timeout: 6000 })
+    assert.match(await page.evaluate(() => window.failedSnapshot), /workspace\.json/)
+  }
   if (saved) await waitForSave()
   else assert.equal(fs.readFileSync(file, 'utf8'), original)
   const browserFailure = process.argv.includes('--browser')
@@ -55,6 +84,11 @@ try {
   cdp.send(browserFailure ? 'Browser.crash' : 'Page.crash').catch(() => {})
   await crash
   const at = performance.now()
+  if (queued) {
+    if (!failed) await delay(245)
+    await release()
+    console.log('lock released after', Math.round(performance.now() - at), 'ms')
+  }
   await delay(1000)
   observer = await app.reconnect(!browserFailure)
   const pages = () => observer.contexts()[0].pages()
@@ -80,6 +114,12 @@ try {
     assert.equal(await prompt(recovered).count(), 0)
     assert.equal(fs.readFileSync(file, 'utf8'), text)
   } else {
+    if (queued) {
+      const written = () =>
+        Object.values(JSON.parse(fs.readFileSync(state, 'utf8')).unsaved).some((v) => v.text === text)
+      for (let i = 0; i < 60 && !written(); i++) await delay(50)
+      assert(written(), '恢复提示尚未选择之前也应把等待中的草稿写回工作区')
+    }
     await recovered.getByText('恢复编辑', { exact: true }).click()
     await recovered.locator('.paper p').filter({ hasText: text }).waitFor({ timeout: 4000 })
     assert.equal(fs.readFileSync(file, 'utf8'), original)
@@ -93,6 +133,7 @@ try {
     saved ? 'opened saved text without a draft' : 'recovered draft, original untouched until save',
   )
 } finally {
+  await release?.()
   if (recovered)
     await recovered.evaluate(() => chrome.webview.postMessage({ id: 0, op: 'exit' })).catch(() => {})
   await observer?.close().catch(() => {})

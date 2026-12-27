@@ -8,7 +8,7 @@ import type Token from 'markdown-it/lib/token.mjs'
 function escape(s: string) {
   return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
-function run(at: number, text: string, cls = '', html?: string, anchored = false) {
+export function run(at: number, text: string, cls = '', html?: string, anchored = false) {
   return (
     '<span data-run="' +
     at +

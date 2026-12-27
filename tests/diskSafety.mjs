@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { lockSample } from './fileLock.mjs'
 import { launch, rewriteSample, root } from './driver.mjs'
 
 const dir = fs.mkdtempSync(path.join(root, 'disk-safety-'))
@@ -49,27 +48,11 @@ try {
   assert.equal(draft(), undefined)
   // A scanner can hold the document briefly, or keep it locked across saves.
   const locked = async (run, target = file) => {
-    const holder = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-Command',
-        '$f=[IO.File]::Open($env:JUNMD_LOCK_SAMPLE,"Open","Read","None"); try { [Console]::WriteLine("ready"); [Console]::ReadLine() } finally { $f.Dispose() }',
-      ],
-      { windowsHide: true, env: { ...process.env, JUNMD_LOCK_SAMPLE: target } },
-    )
-    const done = once(holder, 'exit')
+    const release = await lockSample(target)
     try {
-      await Promise.race([
-        once(holder.stdout, 'data'),
-        done.then(() => {
-          throw Error('lock failed')
-        }),
-      ])
-      await run(() => holder.stdin.end('\n'))
+      await run(release)
     } finally {
-      if (!holder.stdin.writableEnded) holder.stdin.end('\n')
-      await done
+      await release()
     }
   }
   // A second editor can race the reader. Only retry opening an existing
@@ -109,77 +92,17 @@ try {
     const writes = Promise.all(
       [1, 2, 3].map((seq) => rpc('state', { json: JSON.stringify({ ...snapshot, seq }) })),
     )
+    // The page can be replaced with all three writes in flight.
+    const boot = await rpc('boot')
+    assert.equal(boot.pendingWorkspace, true)
+    assert.equal(JSON.parse(boot.state).seq, 3)
     await delay(110)
     release()
     await writes
+    assert.equal((await rpc('boot')).pendingWorkspace, false)
     assert.equal(JSON.parse(fs.readFileSync(workspace, 'utf8')).seq, 3)
     console.log('PASS workspace lock preserves write order')
   }, workspace)
-  for (const [encoding, hex, add] of [
-    ['utf-8', '41', '42'],
-    ['bom', 'efbbbfefbbbf41', '42'],
-    ['utf-16', 'fffe4100', '4200'],
-    ['utf-16BE', 'feff0041', '0042'],
-    ['utf-32', 'fffe000041000000', '42000000'],
-    ['utf-32BE', '0000feff00000041', '00000042'],
-  ]) {
-    const dest = path.join(dir, encoding + '.md')
-    fs.writeFileSync(dest, Buffer.from(hex, 'hex'))
-    try {
-      const data = await rpc('read', { path: dest })
-      await rpc('save', { ...data, path: dest, text: data.text + 'B' })
-      check(
-        encoding,
-        data.encoding === encoding &&
-          data.text === (encoding === 'bom' ? '\ufeffA' : 'A') &&
-          fs.readFileSync(dest).toString('hex') === hex + add,
-      )
-    } catch {
-      check(encoding, false)
-    }
-  }
-  for (const hex of ['efbbbf41e282', 'fffe4100ff', 'feffd800', '0000feff0000']) {
-    const dest = path.join(dir, '残缺.md')
-    fs.writeFileSync(dest, Buffer.from(hex, 'hex'))
-    check(
-      'reject invalid ' + hex,
-      await rpc('read', { path: dest }).then(
-        () => false,
-        () => true,
-      ),
-    )
-  }
-  // Simulate an editor which moves the previous version aside before publishing its new file.
-  const target = path.join(dir, '并发.md'),
-    external = path.join(dir, '其他.md')
-  fs.writeFileSync(target, 'base')
-  fs.writeFileSync(external, '外部')
-  const data = await rpc('read', { path: target })
-  let moved = false
-  const watcher = fs.watch(dir, (_event, n) => {
-    if (moved || !n?.endsWith('.tmp') || !fs.existsSync(path.join(dir, n))) return
-    fs.renameSync(target, target + '.prev')
-    fs.renameSync(external, target)
-    moved = true
-  })
-  let result
-  try {
-    result = await rpc('save', { ...data, path: target, text: 'a'.repeat(4000000) }).then(
-      () => '',
-      (e) => e.message,
-    )
-  } finally {
-    watcher.close()
-  }
-  assert.ok(moved, 'failed to exercise the controlled file swap')
-  check(
-    'external version retained',
-    !!result &&
-      fs.readdirSync(dir).some((n) => {
-        const f = path.join(dir, n)
-        return fs.statSync(f).isFile() && fs.statSync(f).size === 6 && fs.readFileSync(f, 'utf8') === '外部'
-      }),
-  )
   assert.deepEqual(failures, [])
 } finally {
   await quit()

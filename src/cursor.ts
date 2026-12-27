@@ -83,13 +83,34 @@ function leaf(el: HTMLElement, n: number): Point {
   }
   return { node: el, offset: el.childNodes.length }
 }
+// A cell owns the run at either edge, including any authored trailing
+// spaces. Narrow the search only for unambiguous top-level table hits.
+function runScope(section: HTMLElement, at: number) {
+  const table = section.firstElementChild?.firstElementChild?.firstElementChild
+  if (!(table instanceof HTMLTableElement)) return section
+  const rows = table.rows
+  let lo = 0,
+    hi = rows.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    const start = Number(rows[mid].cells[0]?.dataset.start)
+    if (!Number.isFinite(start)) return section
+    if (start <= at) lo = mid + 1
+    else hi = mid
+  }
+  if (lo)
+    for (const cell of rows[lo - 1].cells) {
+      if (Number(cell.dataset.start) <= at && at <= Number(cell.dataset.limit) && cell.firstChild) return cell
+    }
+  return section
+}
 export function pointAt(
   section: HTMLElement,
   at: number,
   { moved, outside }: { moved?: boolean; outside?: boolean } = {},
 ): Point {
   const off = at - Number(section.dataset.from)
-  const spans = section.querySelectorAll<HTMLElement>('[data-run]')
+  const spans = runScope(section, at).querySelectorAll<HTMLElement>('[data-run]')
   let best: HTMLElement | undefined,
     dist = Infinity,
     index = 0
@@ -193,7 +214,14 @@ export function expose(root: HTMLElement, node: Node | null) {
   active.forEach((el) => el.classList.add('expose'))
   exposed.set(root, active)
 }
-export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll = true, landing = false) {
+export function setLiveRange(
+  root: HTMLElement,
+  from: Point,
+  to = from,
+  scroll = true,
+  landing = false,
+  rowY?: number,
+) {
   expose(root, to.node)
   // Revealing inline delimiters on entry can push the clicked word onto
   // the next line. Keep its reading width until the user edits or leaves it.
@@ -206,11 +234,17 @@ export function setLiveRange(root: HTMLElement, from: Point, to = from, scroll =
   if (!scroll) return
   const end = sel.getRangeAt(0).cloneRange()
   end.collapse(end.startContainer === to.node && end.startOffset === to.offset)
-  revealCaret(root, end)
+  revealCaret(root, end, rowY)
 }
-export function revealCaret(root: HTMLElement, end: Range) {
-  const rect = end.getBoundingClientRect()
+export function revealCaret(root: HTMLElement, end: Range, rowY?: number) {
   const box = root.parentElement!.getBoundingClientRect()
+  // Auto-sized columns can wrap hundreds of earlier rows together. Anchor
+  // the active row first, then reveal a caret that wrapped within it.
+  if (rowY !== undefined) {
+    const cell = cellAt(end.startContainer)
+    if (cell) root.parentElement!.scrollTop += cell.getBoundingClientRect().top - rowY
+  }
+  const rect = end.getBoundingClientRect()
   if (selectedBlockEdge(end)) {
     const frame = edges.get(root)?.getBoundingClientRect()
     if (frame && frame.top < box.bottom && frame.bottom > box.top) return
@@ -219,12 +253,14 @@ export function revealCaret(root: HTMLElement, end: Range) {
     if (rect.top < box.top + 12 || rect.bottom > box.bottom - 15)
       root.parentElement!.scrollTop += rect.top - box.top - box.height * 0.36
     const wide = elementOf(end.startContainer)?.closest('.wide,.mdFence > [data-run]')
-    if (wide) {
-      const bounds = wide.getBoundingClientRect()
-      if (rect.left < bounds.left || rect.right > bounds.right)
-        wide.scrollLeft += rect.left - bounds.left - bounds.width * 0.45
-    }
+    if (wide) revealHorizontal(wide, rect)
   }
+}
+export function revealHorizontal(wide: Element, rect: DOMRect, priorWidth?: number) {
+  const bounds = wide.getBoundingClientRect()
+  const x = rect.left - bounds.left
+  if (priorWidth !== undefined && (x < 0 || x > priorWidth + 1)) return
+  if (x < 0 || rect.right > bounds.right) wide.scrollLeft += x - bounds.width * 0.45
 }
 export function selected(root: HTMLElement) {
   const sel = getSelection()

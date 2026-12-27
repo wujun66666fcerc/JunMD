@@ -65,7 +65,7 @@ static class Publication
             throw new IOException("不支持该图片格式");
         return "data:" + Disk.Mime("image." + ext) + ";base64," + Convert.ToBase64String(bytes);
     }
-    public static async Task Save(Form owner, CoreWebView2Environment env, Map m, CancellationToken token)
+    public static async Task<string> Save(Form owner, CoreWebView2Environment env, Map m, CancellationToken token)
     {
         var format = m.S("format");
         var path = m.S("path");
@@ -80,8 +80,7 @@ static class Publication
         if (format == "pdf" && !encoded)
             bytes = await Print(owner, env, bytes, token);
         token.ThrowIfCancellationRequested();
-        await Task.Run(() => Disk.WriteChecked(path, m.S("hash"),
-            output => output.Write(bytes, 0, bytes.Length), token));
+        return await Task.Run(() => Disk.WriteChecked(path, m.S("hash"), bytes, token));
     }
     public static async Task<string> Render(Form owner, CoreWebView2Environment env, Map m, CancellationToken token)
     {

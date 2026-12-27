@@ -132,6 +132,12 @@
   box-shadow: inset 0 0 0 1.5px var(--accent);
   background-color: color-mix(in srgb, var(--tint) 40%, transparent);
 }
+.rendered table.editingTable {
+  table-layout: fixed;
+}
+.rendered .editingTable :is(td, th) {
+  overflow-wrap: anywhere;
+}
 .tableTools {
   width: max-content;
   display: flex;

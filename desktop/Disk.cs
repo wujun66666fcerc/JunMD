@@ -185,6 +185,7 @@ static class Disk
     static readonly Encoding Plain = new UTF8Encoding(false, true);
     static readonly Encoding Chinese =
         Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+    static readonly Encoding[] Codecs = UnicodeFormats.Concat(new[] { Plain, Chinese }).ToArray();
     internal static Encoding Decode(byte[] bytes)
     {
         foreach (var format in UnicodeFormats)
@@ -205,7 +206,9 @@ static class Disk
     }
     static string Name(Encoding enc)
     {
-        return enc.CodePage == 65001 && enc.GetPreamble().Length != 0 ? "bom" : enc.WebName;
+        if (enc == Plain) return "utf-8";
+        if (enc == Chinese) return "gb18030";
+        return enc.CodePage == 65001 ? "bom" : enc.WebName;
     }
     static object Read(string path, string knownHash = null)
     {
@@ -264,15 +267,27 @@ static class Disk
                                             FileMode mode, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, byte[] data, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, byte[] data, uint size);
+    // A link must never redirect a rename or deletion to its target.
+    // Ordinary cloud placeholders do not redirect their name.
+    static bool RedirectsName(SafeFileHandle file)
+    {
+        const int fileAttributeTagInfo = 9;
+        var info = new byte[8];
+        if (!GetFileInformationByHandleEx(file, fileAttributeTagInfo, info, (uint)info.Length))
+            throw new IOException("无法确认文件链接的目标，请核对原件。");
+        return (BitConverter.ToUInt32(info, 4) & 0x20000000) != 0;
+    }
     static bool RemoveOnClose(SafeFileHandle file)
     {
         const int fileDispositionInfo = 4;
         return SetFileInformationByHandle(file, fileDispositionInfo, new byte[] { 1 }, 1);
     }
-    internal static FileStream OpenOriginal(string path)
+    internal static FileStream OpenOriginal(string path, FileShare share = FileShare.None)
     {
-        const uint readAndDelete = 0x80000000 | 0x10000;
-        var handle = CreateFile(path, readAndDelete, FileShare.None, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
+        const uint readAndDelete = 0x80000000 | 0x10000, openPoint = 0x00200000;
+        var handle = CreateFile(path, readAndDelete, share, IntPtr.Zero, FileMode.Open, openPoint, IntPtr.Zero);
         try
         {
             if (handle.IsInvalid)
@@ -281,6 +296,8 @@ static class Disk
                 throw new IOException(new System.ComponentModel.Win32Exception(code).Message,
                                       unchecked((int)0x80070000) | code);
             }
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 && RedirectsName(handle))
+                throw new IOException("当前文件是符号链接，请打开链接指向的原件或另存。");
             return new FileStream(handle, FileAccess.Read);
         }
         catch
@@ -289,9 +306,9 @@ static class Disk
             throw;
         }
     }
-    static void DeleteVerified(string path, string hash)
+    static void DeleteVerified(string path, string hash, FileShare share = FileShare.None)
     {
-        using (var input = OpenOriginal(path))
+        using (var input = OpenOriginal(path, share))
         {
             if (StreamHash(input) != hash)
                 throw new IOException("文件已变化，请重新核实");
@@ -318,17 +335,28 @@ static class Disk
         if (!Markdown(path))
             throw new IOException("请保留 Markdown 扩展名");
         var enc = m.S("encoding");
-        var codec = enc == "" || enc == "utf-8" ? Plain : enc == "gb18030" ? Chinese :
-            UnicodeFormats.FirstOrDefault(f => String.Equals(Name(f), enc, StringComparison.OrdinalIgnoreCase));
+        var codec = enc == "" ? Plain :
+            Codecs.FirstOrDefault(f => String.Equals(Name(f), enc, StringComparison.OrdinalIgnoreCase));
         if (codec == null)
             throw new IOException("无法保留原编码，未写入文件");
-        var bytes = codec.GetPreamble().Concat(codec.GetBytes(m.S("text"))).ToArray();
+        var text = m.S("text");
+        var preamble = codec.GetPreamble();
+        byte[] bytes;
+        if (preamble.Length == 0) bytes = codec.GetBytes(text);
+        else
+        {
+            bytes = new byte[preamble.Length + codec.GetByteCount(text)];
+            preamble.CopyTo(bytes, 0);
+            codec.GetBytes(text, 0, text.Length, bytes, preamble.Length);
+        }
         if (m.ContainsKey("attachments") && m["attachments"] != null)
             return SaveWithImages(m, path, bytes);
-        WriteChecked(path, m.S("hash"), stream => stream.Write(bytes, 0, bytes.Length));
-        return Hash(bytes);
+        var retained = WriteChecked(path, m.S("hash"), bytes);
+        var hash = Hash(bytes);
+        if (retained == null) return hash;
+        return new { hash = hash, images = new object[0], retained = retained };
     }
-    static SafeFileHandle CreateImage(string path)
+    static SafeFileHandle CreateForWrite(string path)
     {
         const uint writeAndDelete = 0x40000000 | 0x10000;
         var handle = CreateFile(path, writeAndDelete, FileShare.None, IntPtr.Zero,
@@ -377,7 +405,7 @@ static class Disk
                     }
                     else
                     {
-                        var handle = CreateImage(dest);
+                        var handle = CreateForWrite(dest);
                         created.Add(dest, handle);
                         var output = new FileStream(handle, FileAccess.Write);
                         streams.Add(output);
@@ -421,73 +449,126 @@ static class Disk
                 string hash = copies.Copy(src, dest, asset.S("hash"));
                 images.Add(new { path = dest, hash });
             }
-            WriteChecked(path, m.S("hash"), stream => stream.Write(bytes, 0, bytes.Length), installed: copies.Commit);
-            return new { hash = Hash(bytes), images };
+            var retained = WriteChecked(path, m.S("hash"), bytes, installed: copies.Commit);
+            return new { hash = Hash(bytes), images, retained = retained };
         }
     }
     public static long Modified(string path)
     {
         return new DateTimeOffset(File.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds();
     }
-    public static void WriteChecked(string path, string expected, Action<Stream> write,
+    // ReplaceFile can follow an already opened handle to a renamed file
+    // and then overwrite the new occupant of its former name. Use it only
+    // on a private name, to keep the original ACL, streams and creation time.
+    static void ReplaceChecked(string path, string tmp, byte[] bytes, string expected, long? expectedTime,
+                               CancellationToken token)
+    {
+        string staged = tmp + ".stage", backup = tmp + ".bak";
+        if (!File.Exists(path))
+            throw new IOException("原文件已移动或删除，请另存或重新定位");
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReadOnly) != 0)
+            throw new IOException("文件为只读，请另存或解除只读后重试");
+        using (var original = OpenOriginal(path, FileShare.Read))
+        {
+            if (StreamHash(original) != expected || (expectedTime.HasValue && Modified(path) != expectedTime))
+                throw new IOException("外部版本已更改，未覆盖磁盘内容");
+            token.ThrowIfCancellationRequested();
+            MoveOriginal(original, staged);
+        }
+        bool prepared = false;
+        try
+        {
+            File.Replace(tmp, staged, backup, true);
+            prepared = true;
+            File.Move(staged, path); // Never replace a file created in the meantime.
+        }
+        catch (Exception error)
+        {
+            // ReplaceFile itself can fail after renaming the original.
+            string previous = prepared || File.Exists(backup) ? backup : staged;
+            try { File.Move(previous, path); }
+            catch (Exception restore)
+            {
+                if (!File.Exists(previous)) throw new IOException("保存时原件被移走，请核对版本或另存。", restore);
+                var conflict = new IOException("保存时文件已变化，未覆盖新文件。原件保留在 " + previous, restore);
+                conflict.Data["backup"] = previous;
+                throw conflict;
+            }
+            finally
+            {
+                if (prepared && File.Exists(staged)) DeleteVerified(staged, Hash(bytes), FileShare.Read);
+            }
+            // Only retry a transient lock if the input is still in place.
+            if (prepared || !File.Exists(tmp))
+                throw new IOException("写入失败，已还原原件。请重试或另存。", error);
+            throw;
+        }
+    }
+    public static string WriteChecked(string path, string expected, byte[] bytes,
                                     CancellationToken token = default(CancellationToken),
                                     long? modified = null, long? expectedTime = null, Action installed = null)
     {
         var tmp = Path.Combine(Path.GetDirectoryName(path), "." + Guid.NewGuid() + ".tmp");
+        // A write or flush can fail partway through. Discard only the
+        // incomplete file we still have open, never a reopened path.
+        using (var handle = CreateForWrite(tmp))
+        using (var t = new FileStream(handle, FileAccess.Write))
+        {
+            try
+            {
+                t.Write(bytes, 0, bytes.Length);
+                t.Flush(true);
+            }
+            catch
+            {
+                RemoveOnClose(handle);
+                throw;
+            }
+        }
         try
         {
             // Long exports must not block the editor's autosave gate.
-            using (var t = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
-            {
-                write(t);
-                t.Flush(true);
-            }
             if (modified.HasValue)
                 File.SetLastWriteTimeUtc(tmp, DateTimeOffset.FromUnixTimeMilliseconds(modified.Value).UtcDateTime);
-            string previous = tmp + ".bak";
-            bool replaced = FileLocks.Retry(path, () => {
+            FileLocks.Retry(path, () => {
                 lock (Gate)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!File.Exists(path))
+                    if (expected == "")
                     {
-                        if (expected != "")
-                            throw new IOException("原文件已移动或删除，请另存或重新定位");
+                        if (File.Exists(path)) throw new IOException("外部版本已更改，未覆盖磁盘内容");
                         File.Move(tmp, path);
                     }
-                    else
-                    {
-                        // A handle pins the object but cannot pin its name across Replace.
-                        // Keep the version actually displaced until we know it was the one we read.
-                        using (var original = new FileStream(path, FileMode.Open, FileAccess.Read,
-                                                             FileShare.Read | FileShare.Delete))
-                        {
-                            if (StreamHash(original) != expected || (expectedTime.HasValue && Modified(path) != expectedTime))
-                                throw new IOException("外部版本已更改，未覆盖磁盘内容");
-                            token.ThrowIfCancellationRequested();
-                            if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
-                                throw new IOException("文件为只读，请另存或解除只读后重试");
-                            File.Replace(tmp, path, previous, true);
-                        }
-                        return true;
-                    }
-                    return false;
+                    else ReplaceChecked(path, tmp, bytes, expected, expectedTime, token);
+                    return true;
                 }
             });
-            if (installed != null) installed();
-            if (replaced)
-            {
-                using (var displaced = File.OpenRead(previous))
-                    if (StreamHash(displaced) != expected)
-                        throw new IOException("保存时其他程序替换了原件。当前编辑已写入，外部版本保留在 " + previous);
-                File.Delete(previous);
-            }
         }
-        finally
+        catch
         {
-            if (File.Exists(tmp))
-                File.Delete(tmp);
+            if (File.Exists(tmp)) DeleteVerified(tmp, Hash(bytes), FileShare.Read);
+            throw;
         }
+        if (installed != null) installed();
+        // The destination and its assets are committed. A scanner
+        // holding the old file cannot turn success into a stale hash.
+        if (expected == "") return null;
+        string backup = tmp + ".bak";
+        try
+        {
+            FileLocks.Retry(backup, () => {
+                DeleteVerified(backup, expected, FileShare.Read);
+                return true;
+            });
+        }
+        catch (Exception e)
+        {
+            if (!(e is IOException || e is UnauthorizedAccessException ||
+                  e is System.ComponentModel.Win32Exception)) throw;
+            if (File.Exists(backup)) return backup;
+        }
+        return null;
     }
     public static byte[] Fetch(string src, out string ext)
     {

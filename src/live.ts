@@ -18,6 +18,7 @@ import { enter, erase, imageList, listErase, quoteErase, type Edit } from './wri
 import { emit, projectionPending, toast } from './store'
 import { flushSync } from 'react-dom'
 import { localOffset, longRun, needsParts, textPoint } from './textRuns'
+import { cellPlain, continuingCell, projectCell } from './tableProjection'
 
 // An ordinary insertion changes neither the start of this paragraph nor
 // any Markdown delimiters. A later action can use other sections, so refresh
@@ -26,15 +27,23 @@ const simple = /^[\p{L}\p{N}\p{M}\u3000-\u303f，。；：！？、 ]+$/u
 export function projectTyping(
   root: HTMLElement,
   source: string,
-  from: number,
-  text: string,
+  op: Edit,
   composed: boolean,
   projected: WeakSet<Element>,
+  rowY?: number,
 ) {
-  if (!simple.test(text)) return false
+  const { from, to, text } = op
   const r = selected(root)
   const node = r?.startContainer
-  if (!r?.collapsed || !(node instanceof Text)) return false
+  if (!r || !(node instanceof Text)) return false
+  const cell = cellAt(node)
+  if (cell) {
+    if (!projectCell(cell, source, op, r, composed)) return false
+    expose(root, getSelection()!.focusNode)
+    revealCaret(root, getSelection()!.getRangeAt(0), rowY)
+    return true
+  }
+  if (!r.collapsed || from !== to || !simple.test(text)) return false
   const run = node.parentElement
   if (!run?.matches('p > [data-run="0"]:only-child') || run.childElementCount) return false
   if (
@@ -83,13 +92,20 @@ export function projectTyping(
 export function projectReading(
   section: HTMLElement | undefined,
   source: string,
-  at: number,
-  text: string,
+  op: Edit,
   projected: WeakSet<Element>,
 ) {
+  const { from: at, to, text } = op
   if (!section) return false
   const p = section.firstElementChild?.firstElementChild
-  if (!p || p.tagName !== 'P' || p.childElementCount) return false
+  if (p?.classList.contains('wide') && p.firstElementChild instanceof HTMLTableElement) {
+    const active = cellAt(getSelection()?.focusNode ?? null)
+    if (!active) return false
+    const { row, col } = cellIndex(active)
+    const peer = p.firstElementChild.rows[row]?.cells[col]
+    return !!peer && projectCell(peer, source, op)
+  }
+  if (at !== to || !p || p.tagName !== 'P' || p.childElementCount) return false
   const start = Number(section.dataset.from)
   const content = p.textContent!
   const end = start + content.length
@@ -109,14 +125,15 @@ type Context = {
   doc: { text: string }
   block: (node: Node) => Block | undefined
   offsets: () => number[]
+  backwardSelection: () => boolean
   pairComposition: (from: number, to: number, data: string) => boolean
-  commitComposition: (from: number, text: string) => boolean
+  commitComposition: (op: Edit) => boolean
   commit: (op: Edit, merge?: boolean) => void
   begin: (at: number, end?: number, outside?: boolean, afterBlock?: boolean) => void
   setCell: (cell: HTMLTableCellElement | null) => void
   table: (cell: HTMLTableCellElement, action: Command | string[][]) => void
   composing: React.MutableRefObject<boolean>
-  refresh: (at: number, end: number, index: number) => void
+  refresh: (at: number, end: number, index: number, backward: boolean) => void
 }
 
 // Restrict edits to the editable part of a cell. A pasted TSV rectangle becomes one transaction.
@@ -135,11 +152,10 @@ export function cellInput(root: HTMLElement, from: number, to: number, text: str
   return { value: cellText(text) }
 }
 
-function update(c: Context, from: number, to: number, text: string, merge: boolean) {
-  const el = c.root!
-  const target = cellInput(el, from, to, text)
+function update(c: Context, op: Edit, merge = false) {
+  const target = cellInput(c.root!, op.from, op.to, op.text)
   if (target?.rows) return c.table(target.cell, target.rows)
-  c.commit({ from, to, text: target?.value ?? text }, merge)
+  c.commit(target ? { ...op, text: target.value } : op, merge && (!target || cellPlain.test(op.text)))
 }
 
 const rowStart = (row: Element) =>
@@ -413,7 +429,7 @@ function before(c: Context, e: InputEvent) {
     return
   }
   if (kind.startsWith('delete')) {
-    if (from !== to) return update(c, from, to, '', false)
+    if (from !== to) return update(c, { from, to, text: '' })
     const back = kind.endsWith('Backward')
     const marker = elementOf(r.startContainer)?.closest('.mdFence [data-run]')
     if (
@@ -510,7 +526,7 @@ function before(c: Context, e: InputEvent) {
         (!cell || (a >= Number(cell.dataset.start) && b <= Number(cell.dataset.end)))
       ) {
         if (crossesFence(a, b)) return
-        return update(c, a, b, '', false)
+        return update(c, { from: a, to: b, text: '' })
       }
     }
     if (crossesFence(cut.from, cut.to)) return
@@ -538,7 +554,7 @@ function before(c: Context, e: InputEvent) {
         ),
     )
   else if (kind === 'insertText' || kind === 'insertReplacementText')
-    update(c, from, to, e.data ?? e.dataTransfer?.getData('text/plain') ?? '', !cell && from === to)
+    update(c, { from, to, text: e.data ?? e.dataTransfer?.getData('text/plain') ?? '' }, from === to)
 }
 
 export function useLive(
@@ -553,17 +569,34 @@ export function useLive(
   useLayoutEffect(() => {
     const root = ref.current
     if (!live || !root) return
-    let composing: { from: number; to: number; value: string; index: number } | undefined
+    let composing: { from: number; to: number; value: string; index: number; backward: boolean } | undefined
     const down = (e: KeyboardEvent) => {
       if (!(e.target as Element).closest('button,.zoomGrip')) key(now.current, e)
     }
     const boundaries = ['pointerdown', 'paste', 'cut', 'drop', 'contextmenu', 'wheel', 'blur']
     const prepare = (e: KeyboardEvent) => {
+      if (!projectionPending()) return
+      if (
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.key === 'Backspace' || e.key === 'Delete' || (e.key.length === 1 && cellPlain.test(e.key))) &&
+        continuingCell()
+      )
+        return
       if (e.ctrlKey || e.altKey || e.metaKey || e.key.length !== 1 || !simple.test(e.key)) flushProjection()
     }
     const input = (event: Event) => {
       const e = event as InputEvent
-      if (e.inputType !== 'insertText' || !simple.test(e.data ?? '')) flushProjection()
+      if (
+        projectionPending() &&
+        (e.inputType !== 'insertText' || !simple.test(e.data ?? '')) &&
+        !(
+          continuingCell() &&
+          (e.inputType === 'insertText' || /^deleteContent(Backward|Forward)$/.test(e.inputType))
+        )
+      )
+        flushProjection()
       before(now.current, e)
     }
     const watch = () => {
@@ -583,7 +616,7 @@ export function useLive(
       // of a selection that crosses multiple React-managed sections.
       const range = selected(root)
       const index = Number(elementOf(range?.startContainer ?? null)?.closest('section')?.dataset.block ?? -1)
-      composing = { from, to, index, value: c.doc.text }
+      composing = { from, to, index, value: c.doc.text, backward: c.backwardSelection() }
       if (range && !range.collapsed && range.startContainer !== range.endContainer) c.begin(from)
       c.composing.current = true
     }
@@ -591,19 +624,20 @@ export function useLive(
       const c = now.current
       c.composing.current = false
       if (!composing) return
-      const { from, to, value, index } = composing
+      const { from, to, value, index, backward } = composing
       composing = undefined
       // Let the platform own the preedit range. Only commit the final conversion.
       // Reuse an exact plain conversion. Chromium may have changed other
       // nodes on replacement or cancellation, even with identical HTML.
       // Repair the original section in every other case.
-      if (value === c.doc.text && from === to && e.data && c.commitComposition(from, e.data)) return
-      c.refresh(from, to, index)
+      const changed = e.data && value.slice(from, to) !== e.data
+      const op = { from, to, text: e.data, undoEnd: to, undoBackward: backward }
+      if (value === c.doc.text && changed && c.commitComposition(op)) return
+      c.refresh(from, to, index, backward)
       if (value !== c.doc.text) {
         return toast('输入期间文档发生变化，请重新输入')
       }
-      if (e.data && value.slice(from, to) !== e.data && !c.pairComposition(from, to, e.data))
-        update(c, from, to, e.data, false)
+      if (changed && !c.pairComposition(from, to, e.data)) update(c, op)
     }
     window.addEventListener('keydown', prepare, true)
     for (const type of boundaries) window.addEventListener(type, flushProjection, true)

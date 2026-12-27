@@ -57,6 +57,7 @@ export type Doc = FileData & {
   clean: string | null
   error: string
   copyError?: string
+  saveBackup?: string
   heldImages?: HeldImages
   readError?: string
   missing: boolean
@@ -118,6 +119,7 @@ export type Actions = {
   resumeEditor: () => void
   toggleOutline: (keyboard: boolean) => void
   composing: () => boolean
+  holdTable: (at: number) => (() => void) | undefined
   beforeRefresh: (spans: Span[], next: string, move?: Move, projected?: boolean) => boolean
   commitTags: () => void
   closeNote: () => boolean
@@ -260,6 +262,9 @@ export function toast(t: string) {
 }
 export function warn(e: unknown) {
   toast(e instanceof Error ? e.message : String(e))
+}
+export function retainedBackup(path: string) {
+  toast('已写入新版本，旧备份暂留在同一文件夹 · ' + base(path))
 }
 export function menu(x: number, y: number, items: MenuItem[], anchor?: HTMLElement) {
   const visible: MenuItem[] = []
@@ -887,7 +892,7 @@ async function commit(id: string, as: boolean) {
   const staged = !m.path ? m.assets.slice() : []
   const prepared = firstSave || d.heldImages ? prepareImages(m, d.heldImages, snap, path) : undefined
   let line = 0
-  const result = await host<string | { hash: string; images: Asset[] }>('save', {
+  const result = await host<string | { hash: string; images: Asset[]; retained?: string }>('save', {
     path,
     hash,
     attachments: prepared?.images.length ? copySources(prepared.images, d.heldImages) : undefined,
@@ -895,6 +900,7 @@ async function commit(id: string, as: boolean) {
     text: endings ? snap.replaceAll('\n', () => endings[line++] ?? d.eol) : snap.replaceAll('\n', d.eol),
   })
   const images = typeof result === 'string' ? [] : result.images
+  if (typeof result !== 'string' && result.retained) retainedBackup(result.retained)
   if (as && m.path) {
     const old = record()
     // Sizes on the current buffer follow edits even during the write.
@@ -943,6 +949,7 @@ async function commit(id: string, as: boolean) {
   d.error = ''
   changingPath.delete(id)
   delete d.copyError
+  delete d.saveBackup
   delete d.readError
   unavailableSince.delete(d)
   d.missing = false
@@ -1028,11 +1035,15 @@ export async function save(
   d.busy = true
   emit()
   const task = commit(id, as).catch((e) => {
+    // Repeated Ctrl+S now sees a hash mismatch. Keep the path from the
+    // original conflict while retrying the same document, never a copy.
+    const retry = !as && m.path && !d.copyError && d.error
+    d.saveBackup = e.backup || (retry ? d.saveBackup : undefined)
     if (as) {
       cancelAutosave(d)
       d.copyError = e.message || String(e)
     } else d.error = dirty(d) ? e.message : ''
-    if (!as || active().doc !== id) warn(e)
+    if (active().doc !== id || (!as && !(d.saveBackup && d.error))) warn(e)
     return false
   })
   ongoing.set(id, task)
@@ -1786,7 +1797,7 @@ export async function boot() {
   if (b.damaged)
     toast(b.state ? '工作区异常，已从备份恢复并保留损坏的副本' : '工作区无法恢复，已保留损坏的副本')
   else if (b.restarted && !ui.recovery.length) toast('显示进程意外中断，已重新打开工作区。请核对最近的修改。')
-  if (migrated) schedule()
+  if (migrated || b.pendingWorkspace) schedule()
   const auto = () => checkUpdates(true)
   window.setTimeout(auto, 1800)
   window.setInterval(() => {

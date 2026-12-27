@@ -12,6 +12,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { Btn } from './common'
 import { menu } from './store'
 import type { Command } from './table'
+import { revealHorizontal } from './cursor'
 
 export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (action: Command) => void }) {
   const bar = useRef<HTMLDivElement>(null)
@@ -21,6 +22,8 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
     const view = cell.closest('.scroll')
     const table = cell.closest('table')
     if (!cell.isConnected || !view || !table) return
+    const wide = table.parentElement!
+    let width = wide.clientWidth
     const el = bar.current!
     el.style.maxWidth = 'calc(100vw - 16px)'
     let bottom = false
@@ -28,6 +31,15 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
       const frame = view.getBoundingClientRect(),
         row = cell.getBoundingClientRect(),
         box = table.getBoundingClientRect()
+      // A narrowing pane can push a visible caret out past the right
+      // edge. Don't undo an intentional scroll away from the active cell.
+      const current = wide.clientWidth
+      if (current < width) {
+        const sel = getSelection()
+        if (sel?.rangeCount && sel.isCollapsed && cell.contains(sel.focusNode))
+          revealHorizontal(wide, sel.getRangeAt(0).getBoundingClientRect(), width)
+      }
+      width = current
       const min = frame.top + 6
       const height = el.offsetHeight
       const max = Math.min(frame.bottom - height - 6, innerHeight - height - 8)

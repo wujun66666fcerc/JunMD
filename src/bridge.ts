@@ -21,7 +21,7 @@ native?.addEventListener('message', ({ data }) => {
   }
   const p = waiting.get(data.id)
   waiting.delete(data.id)
-  if (data.error) p?.reject(new Error(data.error))
+  if (data.error) p?.reject(Object.assign(new Error(data.error), { backup: data.backup }))
   else p?.resolve(data.result)
 })
 export function host<T = any>(op: string, args: object = {}, files?: File[]): Promise<T> {

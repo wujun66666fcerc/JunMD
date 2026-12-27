@@ -5,14 +5,7 @@ const src = '| 分组 | 说明 |\n| --- | --- |\n| 上一行 | 起点 |\n| 中�
 const { page, quit, errors, frame, key, live, save } = await openTable('长单元格', src)
 const td = live.locator('td').nth(3)
 const position = async (part, cell = td) => {
-  await cell.evaluate((td, part) => {
-    const n = td.querySelector('[data-run]').firstChild
-    getSelection().collapse(n, Math.round(n.length * part))
-    const r = getSelection().getRangeAt(0).getBoundingClientRect()
-    const v = td.closest('.scroll')
-    const b = v.getBoundingClientRect()
-    v.scrollTop += r.top - b.top - b.height / 2
-  }, part)
+  await cell.evaluate((td, part) => window.centerCaret(td, part), part)
   await frame()
 }
 const current = () =>
@@ -24,11 +17,34 @@ const current = () =>
   })
 try {
   await page.setViewportSize({ width: 780, height: 505 })
+  // Reposition immediately after the switch, before the editor's
+  // first animation frame can run its second layout measurement.
+  await page.evaluate(() => {
+    window.centerCaret = (td, part) => {
+      const n = td.querySelector('[data-run]').firstChild
+      getSelection().collapse(n, Math.round(n.length * part))
+      const r = getSelection().getRangeAt(0).getBoundingClientRect()
+      const v = td.closest('.scroll')
+      const b = v.getBoundingClientRect()
+      v.scrollTop += r.top - b.top - b.height / 2
+      return b.top + b.height / 2
+    }
+    const observer = new MutationObserver(() => {
+      const td = document.querySelectorAll('.paper.live td')[3]
+      if (!td) return
+      observer.disconnect()
+      window.landingY = window.centerCaret(td, 0.5)
+    })
+    observer.observe(document.body, { attributes: true, subtree: true, childList: true })
+  })
   await page.locator('.paper.read td').first().dblclick()
   await live.waitFor()
+  await frame()
+  const y = await page.evaluate(() => window.landingY)
+  assert.ok(Math.abs((await current())[3] - y) < 2, 'first paint must keep the new caret in view')
   const mid = []
   for (const k of ['ArrowDown', 'ArrowUp']) {
-    await position(0.5)
+    if (k === 'ArrowUp') await position(0.5)
     const before = await current()
     await key(k)
     const after = await current()

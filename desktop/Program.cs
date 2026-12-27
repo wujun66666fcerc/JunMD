@@ -310,6 +310,10 @@ class Window : Form
         catch (COMException) {}
     }
     Task workspaceWrite = Task.FromResult(true);
+    // A replacement WebView may boot before the previous page's last
+    // write can replace the file. Keep the latest submitted snapshot
+    // until that particular write succeeds, even across a sharing error.
+    string pendingWorkspace;
     async void Message(object s, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (s != core || e.Source != EntryUrl)
@@ -325,8 +329,9 @@ class Window : Form
             switch (op)
             {
             case "boot":
-                bool damaged;
-                result = new { state = Disk.State(out damaged),
+                bool damaged = false;
+                result = new { state = pendingWorkspace ?? Disk.State(out damaged),
+                               pendingWorkspace = pendingWorkspace != null,
                                damaged = damaged,
                                args = queue.ToArray(),
                                restarted = generation != 0,
@@ -404,7 +409,7 @@ class Window : Form
                         if (m.S("op") == "renderPdf")
                             result = await Publication.Render(this, core.Environment, m, job.Token);
                         else
-                            await Publication.Save(this, core.Environment, m, job.Token);
+                            result = await Publication.Save(this, core.Environment, m, job.Token);
                     }
                     finally
                     {
@@ -484,8 +489,11 @@ class Window : Form
                 break;
             case "state":
                 // Preserve snapshot order while a scanner temporarily pins workspace.json.
-                workspaceWrite = workspaceWrite.ContinueWith(_ => Disk.SaveWorkspace(m.S("json")), TaskScheduler.Default);
-                await workspaceWrite;
+                string snapshot = pendingWorkspace = m.S("json");
+                var write = workspaceWrite =
+                    workspaceWrite.ContinueWith(_ => Disk.SaveWorkspace(snapshot), TaskScheduler.Default);
+                await write;
+                if (write == workspaceWrite) pendingWorkspace = null;
                 break;
             default:
                 result = await Task.Run(() => Disk.Execute(op, m));
@@ -495,7 +503,8 @@ class Window : Form
         }
         catch (Exception ex)
         {
-            if (messageGeneration == generation) Send(new { id = id, error = ex.Message });
+            if (messageGeneration == generation)
+                Send(new { id = id, error = ex.Message, backup = ex.Data["backup"] });
         }
     }
 }

@@ -371,7 +371,7 @@ static class Nutstore
     }
     // A download can outlive a user edit. Keep the body off disk until the
     // editor has checked again for composition, unsaved edits and moves.
-    static Action PendingWrite;
+    static Func<string> PendingWrite;
     static string Ticket;
     static byte[] Body;
     static string BodyHash;
@@ -454,7 +454,7 @@ static class Nutstore
             {
                 var data = load(imageHash, image.S("name"));
                 Folder(Path.GetDirectoryName(img));
-                Disk.WriteChecked(img, "", stream => stream.Write(data, 0, data.Length));
+                Disk.WriteChecked(img, "", data);
             }
             available.Add(img);
             if (!image.S("name").Contains("/")) assets.Add(new { path = img, hash = imageHash });
@@ -462,11 +462,10 @@ static class Nutstore
         if (repair) return new { path, assets, available };
         long? modified = m.ContainsKey("modified") ? Convert.ToInt64(m["modified"]) : (long?)null;
         long? expectedTime = m.ContainsKey("expectedTime") ? Convert.ToInt64(m["expectedTime"]) : (long?)null;
-        Action write = () => {
+        Func<string> write = () => {
             Folder(directory);
             if (expected != "") Safe(path);
-            Disk.WriteChecked(path, expected, stream => stream.Write(bytes, 0, bytes.Length),
-                              modified: modified, expectedTime: expectedTime);
+            return Disk.WriteChecked(path, expected, bytes, modified: modified, expectedTime: expectedTime);
         };
         if (expected == "")
         {
@@ -518,8 +517,7 @@ static class Nutstore
                 var write = PendingWrite;
                 PendingWrite = null;
                 Ticket = null;
-                if (m.S("commit") == "True") write();
-                return null;
+                return m.S("commit") == "True" ? write() : null;
             case "cloudPublish":
                 var bytes = Utf8.GetBytes(m.S("json"));
                 if (bytes.Length > IndexLimit) throw new IOException("同步清单已满");

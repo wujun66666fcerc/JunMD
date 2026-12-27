@@ -3,7 +3,7 @@ import { FileText, FileType2, FileCode2 } from 'lucide-react'
 import { Modal } from './common'
 import { host, practicing } from './bridge'
 import { base, dir, stem } from './model'
-import { docs, emit, hide, meta, s, toast, ui } from './store'
+import { docs, emit, hide, meta, retainedBackup, s, toast, ui } from './store'
 
 const choices = [
   ['pdf', 'pdf', FileText, 'PDF', '按阅读样式分页，保留文字、图片和链接'],
@@ -52,16 +52,18 @@ export function ExportDialog({ id }: { id: string }) {
       if (cancel.current) return
       writing.current = true
       setStatus(format === 'pdf' ? '正在生成 PDF…' : '正在写入文件…')
+      let retained: string | null
       if (plan) {
         const raw = await host<string>('renderPdf', { content })
         if (cancel.current) return close()
         setStatus('正在核对页面和批注…')
         const pdf = await (await import('./pdfNotes')).finishPdf(raw, plan)
         if (cancel.current) return close()
-        await host('export', { ...target, format, content: pdf, encoded: true })
-      } else await host('export', { ...target, format, content })
+        retained = await host('export', { ...target, format, content: pdf, encoded: true })
+      } else retained = await host('export', { ...target, format, content })
       close()
-      toast('已导出 · ' + base(target.path))
+      if (retained) retainedBackup(retained)
+      else toast('已导出 · ' + base(target.path))
     } catch (e) {
       if (cancel.current) {
         if (writing.current) close()

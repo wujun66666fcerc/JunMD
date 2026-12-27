@@ -93,6 +93,7 @@ import {
 } from './landing'
 import { Insert, blockTemplates, type BlockKind } from './insert'
 import { TableTools } from './tableTools'
+import { acceptTable, holdColumns, continuingCell } from './tableProjection'
 import {
   runOffset,
   pointAt,
@@ -132,6 +133,7 @@ import { indentLines, styleLines } from './lineCommands'
 import { hint, resolveKey, bindings, type Action } from './shortcuts'
 type Items = Parameters<typeof menu>[2]
 const projectedParagraphs = new WeakSet<Element>()
+const tableScroll = new WeakMap<Element, number>()
 // Rebuilding a decoded image or a complete diagram even for one frame
 // shortens the page. At the top/bottom no scroll correction can make up
 // that difference. Reuse the visual only, never its editing coordinates.
@@ -172,8 +174,12 @@ function updateMedia(root: HTMLElement, html: string) {
   return true
 }
 const Output = memo(function Output({ html }: { html: string }) {
+  const previous = useRef('')
   function render(root: HTMLDivElement | null) {
     if (!root) return
+    const old = previous.current
+    previous.current = html
+    if (old && acceptTable(root, old, html)) return
     const paragraph = root.firstElementChild
     if (paragraph && projectedParagraphs.delete(paragraph)) {
       // A click can flush pending offsets during pointerdown. Replacing its
@@ -192,7 +198,14 @@ const Output = memo(function Output({ html }: { html: string }) {
         return
       }
     }
+    // The table owns its horizontal viewport. Reading and editing use
+    // different markup for the same block, even on a double click.
+    const left = paragraph && tableScroll.get(paragraph)
     if (!updateMedia(root, html)) root.innerHTML = html
+    if (left && root.firstElementChild?.classList.contains('wide')) {
+      tableScroll.set(root.firstElementChild, left)
+      root.firstElementChild.scrollLeft = left
+    }
     if (html.length >= longRun) layoutText(root)
   }
   return <div className="rendered" ref={render} />
@@ -401,7 +414,14 @@ function Reader({
       }
     | null
   >(null)
-  type EditorRange = { at: number; end: number; backward?: boolean; afterBlock?: boolean; outside?: boolean }
+  type EditorRange = {
+    at: number
+    end: number
+    backward?: boolean
+    afterBlock?: boolean
+    outside?: boolean
+    rowY?: number
+  }
   const caret = useRef<
     (EditorRange & { moved?: boolean; background?: boolean; previewDiagram?: boolean }) | null
   >(null)
@@ -441,6 +461,19 @@ function Reader({
     return applied.current?.spot === p.spot && applied.current.y === view.scrollTop
   }
   const [cell, setCell] = useState<HTMLTableCellElement | null>(null)
+  const editingTable = live && cell?.closest('table')
+  useLayoutEffect(() => {
+    if (!editingTable) return
+    holdColumns(editingTable)
+    // Pin reading columns once for this editing session. Releasing
+    // them after every pause forces a second layout on the next key.
+    if (p.id !== s.active || !editingTable.classList.contains('editingTable')) return
+    const at = Number(editingTable.closest('section')?.dataset.from)
+    const release = panes(s.layout)
+      .filter((other) => other !== p && other.doc === p.doc && other.mode === 'read')
+      .map((other) => actions[other.id]?.holdTable(at))
+    return () => release.forEach((resume) => resume?.())
+  }, [editingTable, s.active])
   const [preedit, setPreedit] = useState<string | null>(null)
   type SourceSelection = { at: number; end: number; direction: HTMLTextAreaElement['selectionDirection'] }
   const sourceStart = useRef<(SourceSelection & { text: string }) | null>(null)
@@ -487,7 +520,7 @@ function Reader({
       const back = e.inputType === 'deleteContentBackward'
       if (!back && (e.inputType !== 'insertText' || !pairKey(e.data))) return
       // Pair skipping may move the selection without changing any text.
-      flushProjection()
+      if (!back || !continuingCell()) flushProjection()
       const [from, to] = range()
       if (from === to && tryPair(from, back ? null : e.data)) e.preventDefault()
     }
@@ -499,27 +532,27 @@ function Reader({
     () => restoreZoom(section, m.codeZoom, m.formulaZoom, m.codeSize),
     [blocks, p.mode, live, revision, s.prefs.theme, m.codeZoom, m.formulaZoom, m.codeSize],
   )
-  function project(from: number, text: string, composed = false) {
+  function project(op: Edit, composed = false, rowY?: number) {
     return !!(
       live &&
       !find &&
       !flash &&
       !d.exit &&
       !photo &&
-      !cell &&
       !composing.current &&
       paper.current &&
-      projectTyping(paper.current, d.text, from, text, composed, projectedParagraphs)
+      projectTyping(paper.current, d.text, op, composed, projectedParagraphs, rowY)
     )
   }
   useLive(live, paper, {
     doc: d,
     block: (node) => blocks[Number(elementOf(node)?.closest('section')?.dataset.block)],
     offsets: range,
+    backwardSelection,
     pairComposition,
-    commitComposition: (from, text) => {
-      if (pairKey(text) || !project(from, text, true)) return false
-      commit({ from, to: from, text }, false, undefined, true)
+    commitComposition: (op) => {
+      if (pairKey(op.text) || !project(op, true)) return false
+      commit(op, false, undefined, true)
       return true
     },
     commit,
@@ -527,8 +560,8 @@ function Reader({
     setCell,
     table: operate,
     composing,
-    refresh: (at, end, index) => {
-      caret.current = { at, end }
+    refresh: (at, end, index, backward) => {
+      caret.current = { at, end, backward }
       refresh((old) => ({ index, generation: old.generation + 1 }))
     },
   })
@@ -712,7 +745,16 @@ function Reader({
     if (switchingToRead && live && !targetSpot.current && scroll.current && paper.current) {
       const sc = scroll.current
       const box = sc.getBoundingClientRect()
-      const hit = selected(paper.current)
+      const hit = selected(paper.current)?.cloneRange()
+      // A single selected cell may be many screens from the table's
+      // start. Keep its visible focus even when leaving live editing.
+      if (
+        hit &&
+        !hit.collapsed &&
+        cellAt(hit.startContainer) &&
+        cellAt(hit.startContainer) === cellAt(hit.endContainer)
+      )
+        hit.collapse(backwardSelection())
       const rect = hit?.collapsed && hit.getBoundingClientRect()
       const visible = rect && rect.height && rect.bottom > box.top && rect.top < box.bottom
       const item = visible
@@ -773,7 +815,7 @@ function Reader({
     if (ui.settings || composing.current || !caret.current) return
     const { backward, background } = caret.current
     if (live && paper.current) {
-      const { moved, outside, previewDiagram, afterBlock } = caret.current
+      const { moved, outside, previewDiagram, afterBlock, rowY } = caret.current
       let { at, end } = caret.current
       // Dropping or restoring an object is not a request to edit a
       // neighbouring equation. Use the first typing position after the
@@ -812,6 +854,7 @@ function Reader({
         backward ? left : right,
         reveal && !spot,
         !!spot?.line,
+        rowY,
       )
       setCell(cellAt(right.node) ?? null)
       return
@@ -833,8 +876,11 @@ function Reader({
     op = listEdit(d.text, blocks, op, d.exit, live)
     const current = live && paper.current ? selected(paper.current) : undefined
     const focus = elementOf(current?.startContainer ?? null)
-    const field = focus?.closest<HTMLElement>('td[data-start],th[data-start]')?.dataset
-    if (field) op = guardCell(d.text, { start: Number(field.start), limit: Number(field.limit) }, op)
+    const target = focus?.closest<HTMLElement>('td[data-start],th[data-start]')
+    const field = target?.dataset
+    // A projected IME conversion already checked the preedit bounds.
+    if (field && !composed)
+      op = guardCell(d.text, { start: Number(field.start), limit: Number(field.limit) }, op)
     if (live && op.from === op.to && op.text && !op.separated) {
       const side = insertion ? insertion.edge : selectedBlockEdge(current)
       if (side && (insertion || range()[0] === op.from)) {
@@ -898,6 +944,10 @@ function Reader({
     caret.current = {
       at,
       end,
+      rowY:
+        target && field && from >= Number(field.start) && to <= Number(field.limit) && !op.spans
+          ? target.getBoundingClientRect().top
+          : undefined,
       backward: !!keep && backward,
       background,
       previewDiagram: op.previewDiagram,
@@ -910,7 +960,13 @@ function Reader({
         ? { owner: paper, kind: text ? 'insert' : start > from ? 'backspace' : 'delete', start, end: at }
         : undefined
     const projected =
-      op === original && (composed || !!(typing && from === to && !insertion && project(from, text)))
+      op === original &&
+      (composed ||
+        !!(
+          ((typing && from === to) || (field && at === end && at === from + text.length)) &&
+          !insertion &&
+          project(op, false, caret.current.rowY)
+        ))
     edit(d, next, {
       origin: p,
       spans: op === original ? op.spans : undefined,
@@ -921,7 +977,7 @@ function Reader({
       undoCaret: keep?.[0] ?? start,
       undoEnd:
         keep?.[1] ?? op.undoEnd ?? (prior?.[0] === start && prior[1] === original.to ? prior[1] : undefined),
-      undoBackward: backward,
+      undoBackward: op.undoBackward ?? backward,
       undoAfterBlock: atTail,
       exit: op.exit,
       paragraphBreak: op.paragraphBreak,
@@ -1339,6 +1395,11 @@ function Reader({
       toggleOutline,
       resumeEditor,
       composing: () => composing.current,
+      holdTable(at) {
+        const current = section(at)
+        const table = Number(current?.dataset.from) === at && current?.querySelector('table')
+        return table ? holdColumns(table) : undefined
+      },
       beforeRefresh: (spans, next, move, projected) => {
         if (!refreshed.current) {
           releaseLine.current?.()
@@ -1362,9 +1423,12 @@ function Reader({
             !find &&
             !flash &&
             spans.length === 1 &&
-            from === to &&
-            end > from &&
-            projectReading(section(from), d.text, from, next.slice(from, end), projectedParagraphs)
+            projectReading(
+              section(from),
+              d.text,
+              { from, to, text: next.slice(from, end) },
+              projectedParagraphs,
+            )
           )
         }
         const [at, end] = range()
@@ -1545,6 +1609,9 @@ function Reader({
         ? hit.y
         : item && item.getBoundingClientRect().top - el.getBoundingClientRect().top
     const original = d.text
+    const landing = live && sheet && targetSpot.current ? selected(sheet) : undefined
+    const node = landing?.collapsed ? landing.startContainer : null
+    const offset = landing?.startOffset
     let expected = el.scrollTop
     let settling = true
     const events = new AbortController()
@@ -1552,8 +1619,17 @@ function Reader({
       events.abort()
       releaseLine.current = null
     }
+    function pinned() {
+      // A selection can move before the first paint without a pointer or
+      // key event. A late measurement must not pull it back to the click.
+      if (!events.signal.aborted && sheet && node?.isConnected) {
+        const r = selected(sheet)
+        if (r && (!r.collapsed || r.startContainer !== node || r.startOffset !== offset)) release()
+      }
+      return !events.signal.aborted
+    }
     const realign = () => {
-      if (!block || !item || top == null || events.signal.aborted) return false
+      if (!block || !item || top == null || !pinned()) return false
       // A shorter layout can clamp the scroll offset to the new bottom.
       // Other movement after focus has settled belongs to the reader.
       const moved =
@@ -1658,10 +1734,7 @@ function Reader({
     const id = requestAnimationFrame(() => {
       // Ctrl+E can open an editor without a clicked line. A new scroll
       // before its first frame must win over the previous bookmark.
-      if (
-        !events.signal.aborted &&
-        ((isEdit && targetSpot.current) || el.scrollTop === initialY || restoredHere(el))
-      )
+      if (pinned() && ((isEdit && targetSpot.current) || el.scrollTop === initialY || restoredHere(el)))
         restore()
       expected = el.scrollTop
       targetSpot.current = null
@@ -2898,12 +2971,16 @@ function Reader({
   const error = d.copyError
     ? (dirty(d) && m.path ? '另存未完成，自动保存已暂停。' : '另存未完成。') + d.copyError
     : d.error || (d.readError && '暂时无法读取原件，已保留上次打开的内容。')
+  const backup = (d.copyError || d.error) && d.saveBackup
   return (
     <>
       {error && (
         <div className="problem">
           <TriangleAlert />
-          <span title={d.readError && !d.copyError && !d.error ? d.readError : error}>{error}</span>
+          <span title={d.readError && !d.copyError && !d.error ? d.readError : error}>
+            {backup ? (d.copyError ? '另存未完成，目标文件已变化。' : '外部文件已变化，修改未保存。') : error}
+          </span>
+          {backup && <button onClick={() => host('reveal', { path: backup }).catch(warn)}>定位备份</button>}
           {d.copyError ? (
             <>
               <button disabled={d.busy} onClick={() => save(p.doc, 'copy')}>
@@ -2940,7 +3017,7 @@ function Reader({
             </>
           ) : (
             <>
-              <button onClick={() => save(p.doc, 'save')}>重试</button>
+              {!backup && <button onClick={() => save(p.doc, 'save')}>重试</button>}
               <button
                 onClick={() => {
                   ui.compare = p.doc
@@ -3075,6 +3152,13 @@ function Reader({
                 suppressContentEditableWarning
                 spellCheck={false}
                 ref={paper}
+                onScrollCapture={(e) => {
+                  // Reading scrollLeft while replacing all the tables
+                  // would force layout of the outgoing projection.
+                  const el = e.target
+                  if (el instanceof Element && el.classList.contains('wide'))
+                    tableScroll.set(el, el.scrollLeft)
+                }}
                 onErrorCapture={async (e) => {
                   const i = e.target as HTMLImageElement,
                     el = i.closest<HTMLElement>('.photo')

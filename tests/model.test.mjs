@@ -13,6 +13,8 @@ import {
   move,
   withHome,
   homeId,
+  originalMoves,
+  nameIssue,
   flatten,
   prune,
   tags,
@@ -21,6 +23,57 @@ import {
 test('tag names keep internal spaces and sharp signs, paste deduplicates in input order', () => {
   assert.deepEqual(tags(' #复习, C#，Project A\r\n复习 \n#C#'), ['复习', 'C#', 'Project A'])
   assert.deepEqual(tags(' # ,  ， \n'), [])
+})
+
+test('a directory change only relocates affected originals, never an import or another branch', () => {
+  const root = String.raw`D:\资料\UserData`
+  const entries = ['managed', 'manual', 'external', 'removed'].map((doc) => ({
+    id: 'row-' + doc,
+    doc,
+    children: [],
+  }))
+  const records = Object.fromEntries(
+    [...entries.map((e) => e.doc), 'pending'].map((id) => [
+      id,
+      { id, userFile: true, path: root + '\\Home\\旧\\' + id + '.md' },
+    ]),
+  )
+  delete records.manual.userFile
+  records.removed.removedFromLibrary = true
+  records.external.path = root + '-backup\\旧\\external.md'
+  records.pending.path = root + '\\Home\\临时\\pending.md'
+  const tree = [
+    {
+      id: homeId,
+      name: 'Home',
+      children: [
+        { id: 'dir', name: '旧', children: entries },
+        { id: 'pending', doc: 'pending', children: [] },
+      ],
+    },
+  ]
+  const next = structuredClone(tree)
+  next[0].children.reverse()
+  assert.deepEqual(originalMoves(tree, next, records, root), [])
+  next[0].children[1].name = '新'
+  assert.deepEqual(originalMoves(tree, next, records, root), [
+    {
+      id: 'managed',
+      path: records.managed.path,
+      dest: root + '\\Home\\新\\managed.md',
+      folders: ['Home', '新'],
+    },
+  ])
+})
+
+test('rename identifies a correctable range without cutting an emoji or losing the extension', () => {
+  const max = 255 - '.md'.length
+  const long = '图'.repeat(max - 1) + '🌅'
+  assert.equal(nameIssue('图'.repeat(max), max), undefined)
+  const issue = nameIssue(long, max)
+  assert.equal(long.slice(issue.start, issue.end), '🌅')
+  for (const s of ['.书目', 'COM12', '春日 · 旅行📚']) assert(!nameIssue(s))
+  for (const s of ['记录.', '相片/原图', '合并\u202E名', 'LPT².txt', 'nul.原件']) assert(nameIssue(s))
 })
 
 test('Windows paths and Chinese names round trip', () => {

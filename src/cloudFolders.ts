@@ -1,4 +1,4 @@
-import { homeId, uid, type Entry } from './model.ts'
+import { homeId, nameIssue, uid, type Entry } from './model.ts'
 
 // Each document's folder has an independent logical clock so a move on one
 // computer and a text edit on another can both be applied.
@@ -11,13 +11,7 @@ export function validPath(path: string[]) {
     path.length > 0 &&
     path.length <= 100 &&
     path.every(
-      (name) =>
-        typeof name === 'string' &&
-        name.length > 0 &&
-        name.length <= 255 &&
-        name === name.trim() &&
-        !/[<>:"/\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|\.$/.test(name) &&
-        !/^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)/i.test(name),
+      (name) => typeof name === 'string' && name.length > 0 && name === name.trim() && !nameIssue(name),
     )
   )
 }
@@ -30,18 +24,6 @@ export function locations(library: Record<string, { folders: Places }>) {
   }
   return latest
 }
-export function paths(tree: Entry[]) {
-  const folders = new Map<string, string[]>()
-  function visit(nodes: Entry[], path: string[]) {
-    for (const n of nodes) {
-      if (n.doc) folders.set(n.doc, path)
-      else visit(n.children, [...path, n.name])
-    }
-  }
-  visit(tree, [])
-  return folders
-}
-export const equalPath = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i])
 export function destination(tree: Entry[], path: string[]) {
   let list = tree
   let parent = tree[0]

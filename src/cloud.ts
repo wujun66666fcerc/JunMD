@@ -1,6 +1,6 @@
 import { matchOriginals, newIdentity, type Approval } from './cloudMatches'
 import { checkIncoming, inspect, missingPictures, protectedPictures, showPictures } from './cloudImages'
-import { locations, paths, validPath, destination, equalPath, relocate } from './cloudFolders'
+import { locations, validPath, destination, relocate } from './cloudFolders'
 import { host } from './bridge'
 import {
   candidates,
@@ -23,7 +23,7 @@ import {
   studyChanged,
 } from './cloudSession'
 import type { Options, Point } from './cloudReading'
-import { base, key, panes, type Asset, type Meta } from './model'
+import { base, documentFolders, equalPath, key, panes, type Asset, type Meta } from './model'
 import {
   advance,
   combined,
@@ -308,7 +308,7 @@ export async function addCloud(...ids: string[]) {
   )
     return toast('文档正忙或位置已变化，请重新选择')
   const added: Meta[] = []
-  const current = paths(s.tree)
+  const current = documentFolders(s.tree)
   const taken = new Set(
     members().map((m) => nameKey(current.get(m.id) || m.cloud?.folders || ['Home'], m.name)),
   )
@@ -539,7 +539,7 @@ async function reconcile(
     if (!erased.has(id)) for (const row of rows) for (const key of objects(row)) uploaded.add(key)
   }
   const local = new Map<string, Meta>()
-  const currentPaths = paths(s.tree)
+  const currentPaths = documentFolders(s.tree)
   const occupied = new Set([...latest.keys(), ...erased, ...members().map((m) => m.cloud!.id)])
   for (const m of members().sort((a, b) => Number(!!b.cloud!.base) - Number(!!a.cloud!.base))) {
     const link = m.cloud!
@@ -602,7 +602,7 @@ async function reconcile(
     folderWrites.clear()
   }
   async function publishBatch() {
-    const current = paths(s.tree)
+    const current = documentFolders(s.tree)
     for (const [id, row] of staged) {
       if (own[id] && !erased.has(id))
         device.history[id] = [...new Set([...(device.history[id] || []), ...objects(own[id])])]
@@ -909,7 +909,7 @@ async function reconcile(
     }
   }
   if (staged.size) await publishBatch()
-  const current = paths(s.tree)
+  const current = documentFolders(s.tree)
   const moves = new Map<string, string[]>()
   const connected = new Set<string>()
   for (const m of members()) {
@@ -937,7 +937,7 @@ async function reconcile(
   if (moves.size) {
     if (treeBusy() || !(await applyTree(relocate(s.tree, moves), ui.selected, undefined, true)))
       throw Error('分类暂未更新，请检查同名文件后重试')
-    const actual = paths(s.tree)
+    const actual = documentFolders(s.tree)
     for (const id of moves.keys()) {
       const link = meta(id)?.cloud
       if (link) link.folders = actual.get(id)

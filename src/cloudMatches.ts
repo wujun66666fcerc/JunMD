@@ -1,9 +1,8 @@
 import { host } from './bridge'
-import { paths } from './cloudFolders'
 import { nameKey } from './cloudLinks'
 import { same, type Revision } from './cloudVersions'
 import { inspect } from './cloudImages'
-import type { Meta } from './model'
+import { documentFolders, type Meta } from './model'
 import { ask, change, externalBlocked, meta, s, ui } from './store'
 
 export type Approval = {
@@ -40,7 +39,7 @@ export async function matchOriginals(
   const blocked = new Set<string>()
   const approvals: Approval[] = []
   const initialTree = s.tree,
-    initialPaths = paths(initialTree)
+    initialPaths = documentFolders(initialTree)
   const originals = new Map<string, Meta[]>()
   for (const [doc, folder] of initialPaths) {
     const m = meta(doc)

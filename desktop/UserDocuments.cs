@@ -16,11 +16,12 @@ static class UserDocuments
         Environment.GetEnvironmentVariable("JUNMD_PROFILE") ?? AppDomain.CurrentDomain.BaseDirectory, "UserData");
     static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
 
-    static void CheckName(string name)
+    internal static void CheckName(string name)
     {
-        if (String.IsNullOrWhiteSpace(name) || name != name.Trim() || name.EndsWith(".") ||
+        if (String.IsNullOrWhiteSpace(name) || name.Length > 255 || name != name.Trim() || name.EndsWith(".") ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(\.|$)", RegexOptions.IgnoreCase))
+            Regex.IsMatch(name, @"[\u202a-\u202e\u2066-\u2069]|^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)",
+                          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             throw new IOException("无法用这个名称保存文件，请检查分类或文件名");
     }
     static void CheckPath(string path)
@@ -65,28 +66,21 @@ static class UserDocuments
         CheckPath(path);
         return path;
     }
-    static void CopyImages(string from, string to, string[] assets)
+    static string TargetImage(Map item, string path)
     {
-        // Keep the old copy for any other document referencing the same image.
-        var images = Path.Combine(from, "img");
-        foreach (string path in assets)
+        return Path.Combine(Path.GetDirectoryName(item.S("dest")), "img", Path.GetFileName(path));
+    }
+    static void CopyImages(Disk.ImageCopies copies, Map item)
+    {
+        // Leave source copies in place for other documents and Undo.
+        string from = Path.Combine(Path.GetDirectoryName(item.S("path")), "img");
+        foreach (string path in item.List("assets"))
         {
-            if (!Paths.Equals(Path.GetDirectoryName(path), images) || !Disk.Image(path) ||
-                !Regex.IsMatch(Path.GetFileName(path), @"^jun-[0-9a-f]{32}\.\w+$") || !File.Exists(path))
-                continue;
-            CheckPath(images);
+            if (!Paths.Equals(Path.GetDirectoryName(path), from))
+                throw new IOException("随文图片位置已变化，请检查原图");
+            CheckPath(from);
             CheckPath(path);
-            var folder = Path.Combine(to, "img");
-            Directory.CreateDirectory(folder);
-            CheckPath(folder);
-            var target = Path.Combine(folder, Path.GetFileName(path));
-            if (!File.Exists(target)) File.Copy(path, target);
-            else
-            {
-                CheckPath(target);
-                if (Disk.Hash(File.ReadAllBytes(path)) != Disk.Hash(File.ReadAllBytes(target)))
-                    throw new IOException("目标目录已有不同的同名图片，未移动文档");
-            }
+            copies.Copy(path, TargetImage(item, path));
         }
     }
     static void CleanEmpty(string path)
@@ -103,13 +97,15 @@ static class UserDocuments
             path = Path.GetDirectoryName(path);
         }
     }
-    public static void Move(Map request)
+    public static string[] Move(Map request)
     {
         var moves = ((IEnumerable)request["moves"]).Cast<Map>().ToArray();
         var targets = new HashSet<string>(Paths);
-        var done = new Stack<Map>();
+        var originals = new Dictionary<Map, FileStream>();
         try
         {
+            // Hold the exact originals from inspection through rollback. A
+            // sharing violation must stop the whole group before the first move.
             foreach (var item in moves)
             {
                 string path = Original(item.S("path"));
@@ -117,27 +113,50 @@ static class UserDocuments
                 if (!Paths.Equals(dest, item.S("dest"))) throw new IOException("文档位置已变化，请重新操作");
                 if (File.Exists(dest) || Directory.Exists(dest) || !targets.Add(dest))
                     throw new IOException("目标目录已有同名文件，请先改名再移动");
+                var file = FileLocks.Retry(path, () => Disk.OpenOriginal(path));
+                originals.Add(item, file);
+                string expected = item.S("hash");
+                if (expected != "" && Disk.StreamHash(file) != expected)
+                    throw new IOException("整理期间「" + Path.GetFileName(path) + "」已变化，请重新移动");
             }
-            foreach (var item in moves)
-                CopyImages(Path.GetDirectoryName(item.S("path")), Path.GetDirectoryName(item.S("dest")),
-                           item.List("assets"));
-            foreach (var item in moves)
+            using (var copies = new Disk.ImageCopies())
             {
-                File.Move(item.S("path"), item.S("dest"));
-                done.Push(item);
+                foreach (var item in moves) CopyImages(copies, item);
+                var done = new Stack<Map>();
+                try
+                {
+                    foreach (var item in moves)
+                    {
+                        Disk.MoveOriginal(originals[item], item.S("dest"));
+                        done.Push(item);
+                    }
+                    copies.Commit();
+                }
+                catch
+                {
+                    var remaining = new List<string>();
+                    foreach (var item in done)
+                    {
+                        try { Disk.MoveOriginal(originals[item], item.S("path")); }
+                        catch (Exception)
+                        {
+                            // Another app may have recreated the old path.
+                            // Keep only the attachments of stranded originals.
+                            remaining.Add(item.S("dest"));
+                            foreach (string path in item.List("assets")) copies.Keep(TargetImage(item, path));
+                        }
+                    }
+                    if (remaining.Count > 0) return remaining.ToArray();
+                    throw;
+                }
             }
         }
-        catch
+        finally
         {
-            var remaining = new List<string>();
-            foreach (var item in done)
-                try { File.Move(item.S("dest"), item.S("path")); }
-                catch (Exception) { remaining.Add(item.S("dest")); }
-            if (remaining.Count > 0)
-                throw new IOException("部分文件无法退回，请在这些位置核对原件：" + String.Join("、", remaining));
-            throw;
+            foreach (var file in originals.Values) file.Dispose();
         }
         foreach (var item in moves) CleanEmpty(Path.GetDirectoryName(item.S("path")));
+        return new string[0];
     }
 }
 }

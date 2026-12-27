@@ -118,6 +118,44 @@ export function flatten(
     ...(all || !node.fold ? flatten(node.children, all, [...path, node.id]) : []),
   ])
 }
+export function documentFolders(tree: Entry[]) {
+  const folders = new Map<string, string[]>()
+  function visit(nodes: Entry[], path: string[]) {
+    for (const n of nodes) {
+      if (n.doc) folders.set(n.doc, path)
+      else visit(n.children, [...path, n.name])
+    }
+  }
+  visit(tree, [])
+  return folders
+}
+export const equalPath = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i])
+
+// A failed rollback can leave an original in a different physical folder.
+// Do not try to move it again just because an unrelated branch was edited.
+export type OriginalMove = {
+  id: string
+  path: string
+  dest: string
+  folders: string[]
+  hash?: string
+  assets?: string[]
+}
+export function originalMoves(tree: Entry[], next: Entry[], records: Record<string, Meta>, root: string) {
+  const before = documentFolders(tree)
+  const prefix = key(root) + '\\'
+  const moves: OriginalMove[] = []
+  for (const [id, folders] of documentFolders(next)) {
+    const m = records[id]
+    if (!m?.userFile || m.removedFromLibrary || !key(m.path).startsWith(prefix)) continue
+    const from = before.get(id)
+    if (from && equalPath(from, folders)) continue
+    const dest = [root, ...folders, base(m.path)].join('\\')
+    if (key(dest) !== key(m.path)) moves.push({ id, path: m.path, dest, folders })
+  }
+  return moves
+}
+
 export function prune(tree: Entry[], ids: string[]): Entry[] {
   return tree.filter((x) => !ids.includes(x.id)).map((x) => ({ ...x, children: prune(x.children, ids) }))
 }
@@ -201,6 +239,28 @@ export const base = (s: string) => s.split(/[\\/]/).pop() || ''
 export const dir = (s: string) =>
   s.slice(0, Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')) + 1).replace(/(?<!:)\\$/, '')
 export const stem = (s: string) => base(s).replace(/\.[^.]+$/, '')
+// The library can contain empty folders long before Windows sees a file in
+// them. Use the same component rules for local names and incoming paths.
+export function nameIssue(name: string, max = 255) {
+  const bad = /[<>:"/\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|\.$/.exec(name)
+  if (bad)
+    return {
+      start: bad.index,
+      end: bad.index + 1,
+      reason:
+        bad[0] === '.'
+          ? '末尾不能用英文句点'
+          : /[<>:"/\\|?*]/.test(bad[0])
+            ? '请替换「' + bad[0] + '」'
+            : '请去除控制字符',
+    }
+  const device = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)/i.exec(name)
+  if (device) return { start: 0, end: device[1].length, reason: '请避开 Windows 保留名称' }
+  if (name.length > max) {
+    const start = /[\uDC00-\uDFFF]/.test(name[max]) ? max - 1 : max
+    return { start, end: name.length, reason: '名称过长，请缩短' }
+  }
+}
 export const key = (s: string) => s.replaceAll('/', '\\').toLowerCase()
 export const markdown = (s: string) => /\.(md|markdown|mdown|mdx|mkd)$/i.test(s)
 export function image(s: string) {
@@ -253,8 +313,7 @@ export function relative(file: string, folder: string) {
   }
   return [...a.map(() => '..'), ...b].join('/')
 }
-export const imgUrl = (src: string) =>
-  web(src) ? src : 'https://img.junmd.test/?' + encodeURIComponent(src)
+export const imgUrl = (src: string) => (web(src) ? src : 'https://img.junmd.test/?' + encodeURIComponent(src))
 export function anchor(n: Mark, text: string, at: number) {
   n.at = at
   n.before = text.slice(Math.max(0, at - 40), at)

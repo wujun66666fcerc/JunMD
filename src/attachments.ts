@@ -60,10 +60,16 @@ export function prepareImages(m: Meta, held: HeldImages | undefined, text: strin
     const id = key(name)
     const asset = available[id]
     if (!asset) continue
-    images.push(held?.[id] === asset ? asset : { path: asset.path, hash: '' })
+    images.push(asset)
     delete available[id]
   }
   const remaining = Object.keys(available).length
   const reuse = !moving && held && remaining === Object.keys(held).length
   return { moving, images, held: reuse ? held : remaining ? available : undefined }
+}
+
+// A current picture can be edited outside JunMD. A picture restored from
+// history must still match the version the user removed.
+export function copySources(images: Asset[], held?: HeldImages) {
+  return images.map((a) => (held?.[key(base(a.path))] === a ? a : { path: a.path, hash: '' }))
 }

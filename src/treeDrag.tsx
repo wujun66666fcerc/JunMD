@@ -386,6 +386,7 @@ export function useTreeDrag(layout: TreeLayout, addFiles: AddFiles) {
       !e.isPrimary ||
       n.id === homeId ||
       ui.rename ||
+      ui.pendingTree ||
       (e.target as Element).closest('button,input')
     )
       return
@@ -419,6 +420,7 @@ export function useTreeDrag(layout: TreeLayout, addFiles: AddFiles) {
     if (!e.dataTransfer.types.includes('Files') || !paint.current || abort.current) return
     e.preventDefault()
     e.stopPropagation()
+    if (ui.pendingTree) return
     if (!activeDrag.current) {
       // Windows withholds file names until drop. Avoid persisting a fake entry.
       const count = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file').length

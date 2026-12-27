@@ -1,5 +1,5 @@
 import { choose, host, messages } from './bridge'
-import { afterRefresh, prepareImages, relocateImages, type HeldImages } from './attachments'
+import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImages } from './attachments'
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
 import type { ListExit } from './writing'
@@ -21,6 +21,7 @@ import {
   markdown,
   Meta,
   Mode,
+  originalMoves,
   Pane,
   pane,
   panes,
@@ -161,6 +162,7 @@ export const ui = {
   toast: '',
   selecting: false,
   selected: [] as string[],
+  pendingTree: null as Entry[] | null,
   rename: '',
   prefs: false,
   settings: false,
@@ -878,7 +880,7 @@ async function commit(id: string, as: boolean) {
   const result = await host<string | { hash: string; images: Asset[] }>('save', {
     path,
     hash,
-    attachments: prepared?.images.length ? prepared.images : undefined,
+    attachments: prepared?.images.length ? copySources(prepared.images, d.heldImages) : undefined,
     encoding: d.encoding,
     text: endings ? snap.replaceAll('\n', () => endings[line++] ?? d.eol) : snap.replaceAll('\n', d.eol),
   })
@@ -906,6 +908,10 @@ async function commit(id: string, as: boolean) {
     delete m.userFile
     const item = managed(id)
     if (item) {
+      // Rename and Undo may have taken an independent tree snapshot.
+      // Both trees still represent the original at its current location.
+      const pendingItem = ui.pendingTree && findEntry(id, ui.pendingTree, false)
+      if (pendingItem) pendingItem.doc = old.id
       item.doc = old.id
       if (!ui.selecting && active().doc === id && ui.selected.length === 1 && ui.selected[0] === item.id)
         ui.selected = []
@@ -954,6 +960,13 @@ async function commit(id: string, as: boolean) {
 }
 export async function renameFile(id: string, name: string) {
   const m = meta(id)
+  // F2 can follow the drop before the disk has acknowledged its new path.
+  // A rejected drop must not rename the original back in the old folder.
+  if (ui.pendingTree && renames.get(id) === organizing) {
+    const destination = ui.pendingTree
+    await organizing
+    if (s.tree !== destination || meta(id) !== m) return
+  }
   const path = m.path
   if (!name || name === stem(path)) return
   // A save may still be writing the old path even after an undo to clean.
@@ -1198,20 +1211,12 @@ export function treeBusy() {
 // the native batch and all in-memory paths have been committed.
 export async function applyTree(next: Entry[], selected: string[], label?: string, fromCloud = false) {
   if (treeBusy()) return false
-  const rows = flatten(next)
-  const groups = new Map(rows.map(({ node }) => [node.id, node.name]))
-  const moves = rows.flatMap(({ node, parents }) => {
-    const m = node.doc && meta(node.doc)
-    if (!m || !m.userFile || m.removedFromLibrary || !key(m.path).startsWith(key(userData) + '\\')) return []
-    const folders = parents.map((id) => groups.get(id)!)
-    const dest = [userData, ...folders, base(m.path)].join('\\')
-    if (key(dest) === key(m.path)) return []
-    return [{ id: m.id, path: m.path, dest, folders, assets: m.assets.map((a) => a.path) }]
-  })
+  const moves = originalMoves(s.tree, next, s.records, userData)
   function commitTree() {
     rememberTree(label)
     s.tree = next
-    ui.selected = selected
+    if (ui.pendingTree === next) ui.pendingTree = null
+    else ui.selected = selected
     change()
     if (!fromCloud && cloud.user) {
       const linked = Object.values(s.records).find((m) => m.cloud?.space === cloud.user!.space)
@@ -1227,21 +1232,61 @@ export async function applyTree(next: Entry[], selected: string[], label?: strin
     return false
   }
   const original = s.tree
+  const previousSelection = ui.selected
   const relocate = async () => {
     const pending = moves.flatMap(({ id }) => [ongoing.get(id), reads.get(id)?.task]).filter(Boolean)
+    // Start pending writes before taking the path locks. In particular a
+    // just-deleted picture must not travel because autosave has not run yet.
+    const hasImages = (id: string) => meta(id).assets.length || docs[id]?.heldImages
+    for (const { id } of moves) {
+      if (!hasImages(id) || !dirty(docs[id]) || ongoing.has(id) || fromCloud) continue
+      if (viewsOf(id).some((p) => actions[p.id]?.composing())) throw Error('请先完成输入再移动')
+      pending.push(save(id, 'flush'))
+    }
     if (pending.length) await Promise.all(pending)
     const occupied = new Set(Object.values(s.records).map((m) => key(m.path)))
-    for (const { id, path, dest } of moves) {
+    const plans = new Map<string, ReturnType<typeof prepareImages>>()
+    const scanned = moves.filter(({ id, path, dest }) => {
       if (original !== s.tree || meta(id)?.path !== path || !meta(id).userFile)
         throw Error('文件位置已变化，请重新整理')
       if (inserting(docs[id])) throw Error('正在插入内容，请稍后再移动')
       if (occupied.has(key(dest))) throw Error('目标目录已有同名文档，请先改名再移动')
+      if (hasImages(id) && editing(docs[id])) throw Error('请先完成保存再移动')
+      return meta(id).assets.length
+    })
+    // Only inspect originals with an attachment history. Bound the number of
+    // simultaneously decoded files without serializing every disk round trip.
+    for (let i = 0; i < scanned.length; i += 4) {
+      await Promise.all(
+        scanned.slice(i, i + 4).map(async (move) => {
+          const { id, path, dest } = move
+          const disk = await host<FileData>('read', { path })
+          const plan = prepareImages(meta(id), undefined, disk.text, dest)
+          plans.set(id, plan)
+          move.hash = disk.hash
+          move.assets = plan?.images.map((a) => a.path)
+        }),
+      )
     }
-    await host('moveDocuments', { moves })
+    if (original !== s.tree) throw Error('分类已变化，请重新整理')
+    const remaining = new Set(await host<string[]>('moveDocuments', { moves }))
     for (const { id, dest } of moves) {
+      if (remaining.size && !remaining.has(dest)) continue
       const m = meta(id)
+      const plan = plans.get(id)
+      if (plan) {
+        m.assets = plan.images
+        if (docs[id] && plan.held) docs[id].heldImages = { ...docs[id].heldImages, ...plan.held }
+      }
       m.path = dest
       relocateImages(m)
+    }
+    if (remaining.size) {
+      // The old name is now occupied. Continue tracking the original, never
+      // the other application's new file. Do not claim the group was moved.
+      change()
+      await persist().catch(warn)
+      throw Error('部分文件无法退回，已保留在 ' + [...remaining].join('、'))
     }
     commitTree()
     await persist().catch(warn)
@@ -1253,12 +1298,24 @@ export async function applyTree(next: Entry[], selected: string[], label?: strin
   })
   organizing = operation
   for (const { id } of moves) renames.set(id, operation)
+  // Keep the row at the drop point while the filesystem catches up. Only
+  // commitTree may persist the new hierarchy or replace the Undo target.
+  if (!fromCloud) {
+    ui.pendingTree = next
+    ui.selected = selected
+    emit()
+  }
   try {
     await operation
     return ok
   } finally {
     for (const { id } of moves) renames.delete(id)
     organizing = undefined
+    if (ui.pendingTree === next) {
+      ui.pendingTree = null
+      if (ui.selected === selected) ui.selected = previousSelection
+      emit()
+    }
   }
 }
 // A removed file can stay open and in history without being added back.

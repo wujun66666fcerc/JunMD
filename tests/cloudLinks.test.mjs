@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { cleanupPlan, nameKey, readLibrary, status, week } from '../src/cloudLinks.ts'
 import { same, contentKey } from '../src/cloudVersions.ts'
-import { locations, paths, relocate, validPath } from '../src/cloudFolders.ts'
+import { locations, relocate, validPath } from '../src/cloudFolders.ts'
+import { documentFolders } from '../src/model.ts'
 const a = 'a'.repeat(32),
   b = 'b'.repeat(32),
   id = 'c'.repeat(32)
@@ -83,7 +84,7 @@ test('relocation keeps local siblings, Home and leaf identity, and reuses matchi
     ]),
   )
   assert.equal(next.length, 2)
-  assert.deepEqual(paths(next).get('local'), ['Home'])
+  assert.deepEqual(documentFolders(next).get('local'), ['Home'])
   assert.equal(next[1].children[0].children[0].children[1].id, 'entry' + b)
   assert.equal(tree[0].children.length, 3)
   assert.equal(

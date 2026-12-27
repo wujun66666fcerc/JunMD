@@ -27,7 +27,20 @@ import {
   sync,
 } from './cloud'
 import { openExport } from './exportDialog'
-import { Asset, type Pane, panes, base, Entry, flatten, homeId, move, prune, stem, uid } from './model'
+import {
+  Asset,
+  type Pane,
+  panes,
+  base,
+  Entry,
+  flatten,
+  homeId,
+  move,
+  nameIssue,
+  prune,
+  stem,
+  uid,
+} from './model'
 import { editTags } from './tags'
 import {
   active,
@@ -118,6 +131,9 @@ function addGroup(parent?: Entry) {
 }
 function Rename({ entry }: { entry: Entry }) {
   const ref = useRef<HTMLInputElement>(null)
+  const [issue, setIssue] = useState('')
+  const original = entry.doc ? meta(entry.doc).name : entry.name
+  const value = entry.doc ? stem(original) : original
   useEffect(() => {
     const input = ref.current!
     input.select()
@@ -128,9 +144,27 @@ function Rename({ entry }: { entry: Entry }) {
     window.addEventListener('pointerdown', outside, true)
     return () => window.removeEventListener('pointerdown', outside, true)
   }, [])
-  function finish(cancel = false) {
+  function finish(action: 'cancel' | 'enter' | 'blur') {
     if (ui.rename !== entry.id) return
-    const name = ref.current!.value.trim()
+    const input = ref.current!
+    const name = input.value.trim()
+    const cancel = action === 'cancel'
+    if (!cancel && name && name !== value) {
+      const problem = nameIssue(name, 255 - (original.length - value.length))
+      if (problem) {
+        const message = (entry.doc ? '文件名无效，' : '分类名无效，') + problem.reason
+        toast(message)
+        if (action === 'enter') {
+          setIssue(message)
+          const at = input.value.indexOf(name)
+          input.setSelectionRange(at + problem.start, at + problem.end)
+          return
+        }
+        ui.rename = ''
+        return emit()
+      }
+    }
+    if (issue && ui.toast === issue) ui.toast = ''
     ui.rename = ''
     if (cancel) ui.selected = []
     if (cancel || !name) return emit()
@@ -155,16 +189,22 @@ function Rename({ entry }: { entry: Entry }) {
       autoFocus
       aria-label={entry.doc ? '重命名文件' : '重命名分类'}
       title="回车或点击其他位置保存，Esc 取消"
-      defaultValue={entry.doc ? stem(meta(entry.doc).name) : entry.name}
+      defaultValue={value}
+      aria-invalid={!!issue}
+      onChange={() => {
+        if (!issue) return
+        setIssue('')
+        if (ui.toast === issue) toast('')
+      }}
       onClick={(e) => e.stopPropagation()}
-      onBlur={() => finish()}
+      onBlur={() => finish('blur')}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return
+        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
         if (e.key !== 'Escape' && e.key !== 'Enter') return
         e.preventDefault()
         e.stopPropagation()
-        finish(e.key === 'Escape')
-        document.getElementById(entry.id)?.focus({ preventScroll: true })
+        finish(e.key === 'Escape' ? 'cancel' : 'enter')
+        if (!ui.rename) document.getElementById(entry.id)?.focus({ preventScroll: true })
       }}
     />
   )
@@ -388,7 +428,7 @@ export function fileMenu(p: Pane, x: number, y: number, anchor?: HTMLElement) {
 }
 
 export function Library() {
-  const layout = layoutTree(s.tree)
+  const layout = layoutTree(ui.pendingTree ?? s.tree)
   const { rows } = layout
   const drag = useTreeDrag(layout, addFiles)
   const last = useRef(''),
@@ -618,6 +658,7 @@ export function Library() {
         className="tree scroller"
         role="tree"
         aria-label="文档目录"
+        aria-busy={!!ui.pendingTree}
         aria-multiselectable="true"
         {...drag.events}
         style={

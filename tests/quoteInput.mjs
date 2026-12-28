@@ -1,3 +1,4 @@
+import { copyProbe } from './copyProbe.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -290,16 +291,9 @@ try {
   await key('Enter')
   await type('const b = 2;')
   await check(inserted.replace('a = 1;', 'a = 1;\n>    const b = 2;'))
-  await page.evaluate(() => {
-    const send = chrome.webview.postMessage.bind(chrome.webview)
-    chrome.webview.postMessage = (m) => {
-      if (m.op !== 'copy') return send(m)
-      window.copied = m.text
-      chrome.webview.dispatchEvent(new MessageEvent('message', { data: { id: m.id, result: true } }))
-    }
-  })
-  await quote.locator('li .codebox [data-act=code]').click()
-  assert.equal(await page.evaluate(() => window.copied), code.replace('a = 1;', 'a = 1;\nconst b = 2;'))
+  const { capture } = await copyProbe(page)
+  const copied = await capture(() => quote.locator('li .codebox [data-act=code]').click())
+  assert.equal(copied.text, code.replace('a = 1;', 'a = 1;\nconst b = 2;'))
   await key('Control+z')
   await key('Control+z')
   await check(inserted)

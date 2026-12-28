@@ -1,5 +1,5 @@
 import { textIndex, textNodes } from './content'
-import { pointAt, runOffset, type Point } from './cursor'
+import { elementOf, pointAt, runOffset, type Point } from './cursor'
 import type { Block } from './markdown'
 import type { Spot } from './model'
 
@@ -189,17 +189,71 @@ export function readingText(owner: Element) {
     },
   })
 }
+// Source runs for one reading-mode code body. The opening language,
+// quote/list prefixes and fence indentation are not part of its rows.
+export function codeRuns(pre: HTMLElement, block: Block, source: string) {
+  const at = Number(pre.closest<HTMLElement>('.codebox')?.dataset.codeAt)
+  const code = block.code?.[at]
+  if (!code) return
+  let row = block.from + at
+  if (pre.hasAttribute('data-fence')) row = source.indexOf('\n', row) + 1
+  if (
+    source.startsWith(code, row) &&
+    (row + code.length === source.length || source[row + code.length] === '\n')
+  )
+    return [row - block.from, code.length]
+
+  const runs: number[] = []
+  const lines = code.split('\n')
+  for (const [i, line] of lines.entries()) {
+    const lf = source.indexOf('\n', row)
+    const end = lf < 0 ? source.length : lf
+    const raw = source.slice(row, end)
+    let start = end - line.length
+    if (!raw.endsWith(line)) {
+      // Part of a tab may indent the fence or list. The remaining
+      // display columns all correspond to that same source tab.
+      const spaces = [1, 2, 3].find(
+        (n) => line.startsWith(' '.repeat(n)) && raw.endsWith('\t' + line.slice(n)),
+      )
+      if (!spaces) return
+      start += spaces
+      for (let j = 0; j < spaces; j++) runs.push(start - 1 - block.from, 1)
+    }
+    runs.push(start - block.from, end - start + Number(i + 1 < lines.length))
+    row = end + 1
+  }
+  return runs
+}
+
 export function readingOffset(
   node: Node,
   offset: number,
   section: HTMLElement,
-  origin?: number[],
+  block?: Block,
+  source?: string,
   edge?: 'start' | 'end',
 ) {
+  const owner = elementOf(node)?.closest<HTMLElement>('li,p,h1,h2,h3,h4,h5,h6,td,th,pre')
+  if (!owner) return
+  if (owner.tagName === 'PRE' && block && source) {
+    const rows = codeRuns(owner, block, source)
+    if (!rows) return
+    const prefix = new Range()
+    prefix.selectNodeContents(owner)
+    prefix.setEnd(node, offset)
+    let left = prefix.toString().length
+    for (let i = 0; i < rows.length; i += 2) {
+      if (!left && edge === 'end' && i && rows[i] === rows[i - 2]) return block.from + rows[i] + 1
+      if (left < rows[i + 1] || (left === rows[i + 1] && i + 2 === rows.length))
+        return block.from + rows[i] + left
+      left -= rows[i + 1]
+    }
+    return
+  }
   if (!(node instanceof Text)) return
-  const owner = node.parentElement?.closest<HTMLElement>('li,p,h1,h2,h3,h4,h5,h6,td,th,pre')
-  const runs = origin ?? owner?.dataset.origin?.split(',').map(Number)
-  if (!owner || !runs) return
+  const runs = block?.origin ?? owner.dataset.origin?.split(',').map(Number)
+  if (!runs) return
   const walker = readingText(owner)
   let count = offset
   while (walker.nextNode() && walker.currentNode !== node) count += (walker.currentNode as Text).length

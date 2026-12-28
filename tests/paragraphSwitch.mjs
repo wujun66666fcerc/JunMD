@@ -1,3 +1,4 @@
+import { copyProbe } from './copyProbe.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -70,25 +71,6 @@ async function selectAcross(root) {
     const [a, b] = paper.querySelectorAll('p')
     getSelection().setBaseAndExtent(t(b), 5, t(a), 2)
   })
-}
-async function copy(root, raw) {
-  await root.evaluate((paper, raw) => {
-    window.packet = null
-    paper.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'c',
-        code: 'KeyC',
-        ctrlKey: true,
-        shiftKey: raw,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
-  }, raw)
-  await page.waitForFunction(() => window.packet)
-  const { text, html } = await page.evaluate(() => window.packet)
-  if (html) assert(!html.includes('\u200b') && !html.includes('data-run'))
-  return text
 }
 const rect = (el, offset) =>
   el.evaluate((p, offset) => {
@@ -167,14 +149,12 @@ async function checkContent() {
 try {
   page.setDefaultTimeout(3600)
   await read.locator('p').first().waitFor()
-  await page.evaluate(() => {
-    const send = chrome.webview.postMessage.bind(chrome.webview)
-    chrome.webview.postMessage = (m) => {
-      if (m.op !== 'copy') return send(m)
-      window.packet = m
-      chrome.webview.dispatchEvent(new MessageEvent('message', { data: { id: m.id, result: true } }))
-    }
-  })
+  const { selection } = await copyProbe(page)
+  async function copy(root, raw) {
+    const { text, html } = await selection(root, raw)
+    if (html) assert(!html.includes('\u200b') && !html.includes('data-run'))
+    return text
+  }
   await checkContent()
   const text = first.slice(2) + '\n\n' + second.slice(0, 5)
   await selectAcross(read)

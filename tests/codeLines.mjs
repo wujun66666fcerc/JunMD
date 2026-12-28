@@ -1,3 +1,4 @@
+import { copyProbe } from './copyProbe.mjs'
 import { launch, root } from './driver.mjs'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -176,16 +177,9 @@ try {
   console.log('PASS syntax highlight, mouse, literal boundaries, local select all')
   const sample = '/* alpha\n\n中🙂文\n\n*/\n'
   await reset(wrap(sample))
-  await page.evaluate(() => {
-    const send = chrome.webview.postMessage.bind(chrome.webview)
-    chrome.webview.postMessage = (m) => {
-      if (m.op !== 'copy') return send(m)
-      window.copiedCode = m.text
-      chrome.webview.dispatchEvent(new MessageEvent('message', { data: { id: m.id, result: true } }))
-    }
-  })
-  await live.locator('[data-act="code"]').click()
-  assert.equal(await page.evaluate(() => window.copiedCode), sample)
+  const { capture } = await copyProbe(page)
+  const copied = await capture(() => live.locator('[data-act="code"]').click())
+  assert.equal(copied.text, sample)
   await clickRow(1)
   await check(6, 1)
   await key('k')

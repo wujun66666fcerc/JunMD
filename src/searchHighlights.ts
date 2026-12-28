@@ -1,5 +1,5 @@
 import { paperBlocks } from './cursor'
-import { readingText } from './landing'
+import { codeRuns, readingText } from './landing'
 import type { Block } from './markdown'
 
 type Fragment = { node: Text; offset: number; start: number; end: number }
@@ -59,21 +59,8 @@ export function fragments(block: Block, section: Element, source: string, live: 
         const start = Number(owner.dataset.start)
         add(owner, [start - block.from, Number(owner.dataset.end) - start])
       } else {
-        // Skip the language line and any quote/list prefixes on each row.
-        const at = Number(owner.closest<HTMLElement>('.codebox')!.dataset.codeAt)
-        const code = block.code?.[at]
-        if (!code) continue
-        let row = block.from + at
-        if (owner.hasAttribute('data-fence')) row = source.indexOf('\n', row) + 1
-        const runs: number[] = []
-        for (const line of code.split('\n')) {
-          const lf = source.indexOf('\n', row)
-          const end = lf < 0 ? source.length : lf
-          if (!source.slice(row, end).endsWith(line)) break
-          runs.push(end - line.length - block.from, line.length + Number(lf >= 0))
-          row = end + 1
-        }
-        add(owner, runs)
+        const runs = codeRuns(owner, block, source)
+        if (runs) add(owner, runs)
       }
     }
   }
@@ -265,6 +252,122 @@ export function revealMatch(view: HTMLElement, target: AbstractRange, overlay?: 
       wide.scrollLeft += rect.left - bounds.left - bounds.width / 3
   }
   return true
+}
+
+// WebView2 reports boxes for tab characters but skips them in custom
+// highlights. A source match can cross sibling text nodes in the mirror.
+function matchedTabs(view: HTMLElement, targets: AbstractRange[]) {
+  const walker = document.createTreeWalker(view, NodeFilter.SHOW_TEXT)
+  const parts: { node: Text; from: number; to: number }[] = []
+  for (const target of targets) {
+    walker.currentNode = target.startContainer
+    do {
+      const node = walker.currentNode
+      if (!(node instanceof Text)) break
+      const offset = node === target.startContainer ? target.startOffset : 0
+      const end = node === target.endContainer ? target.endOffset : node.length
+      const text = node.data.slice(offset, end)
+      const first = text.indexOf('\t')
+      if (first >= 0) parts.push({ node, from: offset + first, to: offset + text.lastIndexOf('\t') + 1 })
+    } while (walker.currentNode !== target.endContainer && walker.nextNode())
+  }
+  return parts
+}
+
+// A regexp can cover a whole file. Limit measurements to the viewport,
+// even when the entire hit is a single line wrapped thousands of times.
+function* tabBoxes(parts: ReturnType<typeof matchedTabs>, box: DOMRect, single: boolean) {
+  const range = new Range()
+  function glyph(node: Text, index: number) {
+    range.setStart(node, index)
+    range.setEnd(node, index + 1)
+    return range.getBoundingClientRect()
+  }
+  const top = single ? -Infinity : box.top,
+    bottom = single ? Infinity : box.bottom
+  const first = lowerBound(parts.length, (i) => glyph(parts[i].node, parts[i].to - 1).bottom < top)
+  for (let i = first; i < parts.length; i++) {
+    const { node, from, to } = parts[i]
+    const head = glyph(node, from)
+    if (head.top > bottom) break
+    const a =
+      head.bottom < top ? from + lowerBound(to - from, (j) => glyph(node, from + j).bottom < top) : from
+    const b =
+      glyph(node, to - 1).top > bottom ? a + lowerBound(to - a, (j) => glyph(node, a + j).top < bottom) : to
+    const clip = node.parentElement?.closest('.wide,pre')?.getBoundingClientRect() ?? box
+    for (const tab of node.data.slice(a, b).matchAll(/\t+/g)) {
+      range.setStart(node, a + tab.index)
+      range.setEnd(node, a + tab.index + tab[0].length)
+      for (const rect of range.getClientRects()) {
+        const left = Math.max(rect.left, clip.left, box.left)
+        const right = Math.min(rect.right, clip.right, box.right)
+        if (right > left && rect.height)
+          yield { x: left - box.left, y: rect.top - box.top, width: right - left, height: rect.height }
+      }
+    }
+  }
+}
+
+// The usual one-tab hit scrolls with the text. For many tabs, repaint a
+// single surface without editing the DOM (which invalidates CSS highlights).
+export function markTabs(view: HTMLElement, targets: AbstractRange[], panel?: Element | null) {
+  const parts = matchedTabs(view, targets)
+  if (!parts.length) return
+  const single = parts.length === 1 && parts[0].to === parts[0].from + 1
+  const mark = single ? document.createElement('span') : document.createElement('canvas')
+  mark.className = 'findTab'
+  mark.setAttribute('aria-hidden', 'true')
+  function size() {
+    if (!(mark instanceof HTMLCanvasElement)) return
+    const width = Math.ceil(view.clientWidth * devicePixelRatio)
+    const height = Math.ceil(view.clientHeight * devicePixelRatio)
+    if (mark.width !== width) mark.width = width
+    if (mark.height !== height) mark.height = height
+    return mark.getContext('2d')
+  }
+  size()
+  if (single) view.append(mark)
+  else view.after(mark)
+  function update(event?: Event) {
+    if (single && event?.target === view) return
+    const box = view.getBoundingClientRect()
+    if (!box.width || !box.height) return
+    const boxes = tabBoxes(parts, box, single)
+    if (single) {
+      const rect = boxes.next().value
+      mark.hidden = !rect
+      if (!rect) return
+      mark.style.left = rect.x + view.scrollLeft + 'px'
+      mark.style.top = rect.y + view.scrollTop + 'px'
+      mark.style.width = rect.width + 'px'
+      mark.style.height = rect.height + 'px'
+      return
+    }
+    const ctx = size()
+    if (!ctx) return
+    ctx.setTransform(ctx.canvas.width / box.width, 0, 0, ctx.canvas.height / box.height, 0, 0)
+    ctx.clearRect(0, 0, box.width, box.height)
+    const { color, outlineColor } = getComputedStyle(mark)
+    for (const { x, y, width, height } of boxes) {
+      ctx.fillStyle = color
+      ctx.fillRect(x, y, width, height)
+      ctx.fillStyle = outlineColor
+      ctx.fillRect(x, y + height - 2, width, 2)
+    }
+  }
+  const resize = new ResizeObserver(() => update())
+  resize.observe(view)
+  if (panel) resize.observe(panel)
+  resize.observe(view.firstElementChild!)
+  const contrast = matchMedia('(forced-colors: active)')
+  contrast.addEventListener('change', update)
+  view.addEventListener('scroll', update, true)
+  return () => {
+    resize.disconnect()
+    contrast.removeEventListener('change', update)
+    view.removeEventListener('scroll', update, true)
+    mark.remove()
+  }
 }
 
 export function clearSearchGap(view: HTMLElement) {

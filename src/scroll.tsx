@@ -367,7 +367,7 @@ export function passage(
   if (!hit || !item.contains(hit.startContainer)) return
   const at = live
     ? runOffset(hit.startContainer, hit.startOffset)
-    : readingOffset(hit.startContainer, hit.startOffset, item, block.origin)
+    : readingOffset(hit.startContainer, hit.startOffset, item, block, source)
   const rect = hit.getBoundingClientRect()
   if (at === undefined || !rect.height) return
   const line = readingLine(view, item, hit, rect.top + rect.height / 2)

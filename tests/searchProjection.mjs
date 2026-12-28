@@ -15,6 +15,7 @@ const text =
     '- [x] hit\n  - nested hit',
     '| A | B |\n| --- | --- |\n|hit| **hit** |',
     '~~~js\nconst hit = "hit"\n~~~',
+    '  ~~~text\n\t制表行\n  后一行\n  ~~~',
     '$a+b$ hit',
     '$$\nx+y\n$$',
   ].join('\n\n') + '\n'
@@ -68,6 +69,10 @@ try {
     }
     await key('Enter')
     assert.deepEqual(await fragments(), [])
+    await query.fill('制表行')
+    assert.equal((await fragments()).join(''), '制表行')
+    await query.fill('后一行')
+    assert.equal((await fragments()).join(''), '后一行')
     await query.fill('const hit')
     assert.equal((await fragments()).join(''), 'const hit', 'all syntax tokens must be current')
     await pattern.click()
@@ -75,6 +80,14 @@ try {
     await count.getByText('1/1').waitFor()
     assert.equal((await fragments()).join(''), 'const hit')
     if (process.argv.includes('--shots')) await shot('search-projection-' + mode)
+    await query.fill('\\t')
+    await page.waitForFunction(() =>
+      [...(CSS.highlights.get('find-current') || [])].some((r) =>
+        r.startContainer.textContent.includes('制表行'),
+      ),
+    )
+    assert.equal((await fragments()).join(''), mode === 'read' ? '  ' : '\t')
+    if (process.argv.includes('--shots')) await shot('search-projection-tab-' + mode)
     await pattern.click()
     await key('Escape')
     assert.deepEqual(await fragments('find-matches'), [])

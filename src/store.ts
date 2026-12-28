@@ -9,6 +9,7 @@ import {
   displacement,
   extendUndo,
   remapEndings,
+  restoreEndings,
   reverseSpans,
   textBudget,
   type Span,
@@ -47,6 +48,7 @@ import {
 import { type Move, movedOffset, moveSpans, reverseMove } from './mediaMove'
 import { tourPlan, type Step } from './tourSteps'
 export type FileData = { text: string; encoding: string; hash: string }
+type Revision = { text: string; endings?: string[] }
 export type Snapshot = {
   spans?: Span[]
   paragraphBreak?: number
@@ -57,7 +59,9 @@ export type Snapshot = {
   afterBlock?: boolean
   exit?: ListExit
   move?: Move
-  endings?: string[]
+  // null means the disk changed just the separators. Remap this edit
+  // against the new ones lazily, on undo or redo.
+  endings?: string[] | null
 }
 type Typing = { owner: object; kind: string; start: number; end: number }
 export type Doc = FileData & {
@@ -67,7 +71,8 @@ export type Doc = FileData & {
   id: string
   eol: string
   endings?: string[]
-  clean: string | null
+  clean: Revision | null
+  writing?: Revision
   error: string
   copyError?: string
   saveBackup?: string
@@ -345,7 +350,7 @@ export function ask(title: string, message = '', initial?: string, options?: str
 }
 const pending: Record<string, Draft> = {}
 export const recoveryDraft = (id: string): Readonly<Draft> => pending[id]
-export const dirty = (d: Doc) => !!d && (d.text !== d.clean || (!meta(d.id).path && !!d.text))
+export const dirty = (d: Doc) => !!d && (d.text !== d.clean?.text || (!meta(d.id).path && !!d.text))
 // Keep untouched recovery drafts in workspace snapshots. Only an edit or
 // an explicit save should let them replace the source file.
 const needsWrite = (d: Doc) => dirty(d) && !d.review
@@ -470,7 +475,7 @@ function hydrate(id: string, f: FileData) {
   docs[id] = {
     ...data,
     id,
-    clean: data.text,
+    clean: data,
     error: '',
     busy: false,
     missing: false,
@@ -624,7 +629,15 @@ function applyRefresh(d: Doc, data: FileData) {
     // a disk version. An Undo to it would autosave an empty file.
     // A BOM or EOL-only change still determines the next save.
     cancelAutosave(d)
-    Object.assign(d, disk, { clean: disk.text, missing: false, changed: 0, error: '' })
+    if (
+      disk.eol !== d.eol ||
+      d.endings?.some((e, i) => e !== (disk.endings?.[i] ?? disk.eol)) ||
+      (!d.endings && disk.endings)
+    ) {
+      for (const step of d.undo) step.endings = null
+      for (const step of d.redo) step.endings = null
+    }
+    Object.assign(d, disk, { clean: disk, missing: false, changed: 0, error: '' })
     change()
     return
   }
@@ -792,7 +805,7 @@ type Change = {
   undoBackward?: boolean
   undoAfterBlock?: boolean
   insertion?: Insertion
-  endings?: string[]
+  endings?: Snapshot['endings']
   exit?: ListExit
   move?: Move
 }
@@ -862,8 +875,17 @@ export function edit(d: Doc, text: string, op: Change) {
       } else target.invalid = true
     }
   }
-  if (!history) d.endings = op.endings
-  else if (d.endings && !op.disk) d.endings = remapEndings(d.endings, d.eol, d.text, text, spans(), move)
+  // The same visible text must recover the same line separators. A manual
+  // Delete/Enter round trip can happen even while a save is in flight.
+  const clean = text === d.clean?.text
+  if (clean) d.endings = d.clean?.endings
+  else if (text === d.writing?.text) d.endings = d.writing.endings
+  else if (!history && op.endings !== null) d.endings = op.endings
+  else if (d.endings && !op.disk) {
+    const mapped = remapEndings(d.endings, d.eol, d.text, text, spans(), move)
+    const previous = history && mapped !== d.endings && d.undo.at(-2)
+    d.endings = previous && previous.endings !== null && previous.text === text ? previous.endings : mapped
+  }
   const record = meta(d.id)
   if (record?.codeZoom) record.codeZoom = shiftAnchors(record.codeZoom, spans(), move)
   if (record?.codeSize) record.codeSize = shiftAnchors(record.codeSize, spans(), move)
@@ -885,8 +907,8 @@ export function edit(d: Doc, text: string, op: Change) {
   d.exit = exit
   cancelAutosave(d)
   if (op.disk) {
-    Object.assign(d, op.disk, { clean: text, changed: 0, missing: false, error: '' })
-  } else if (!d.busy && text === d.clean) {
+    Object.assign(d, op.disk, { clean: op.disk, changed: 0, missing: false, error: '' })
+  } else if (!d.busy && clean) {
     // A failed write must not keep autosave disabled after the user
     // undoes that change. New edits still go through the disk hash check.
     d.error = ''
@@ -972,15 +994,16 @@ async function commit(id: string, as: boolean) {
   // keystrokes received before the disk acknowledges the write.
   d.last = undefined
   const endings = d.endings
+  const revision = { text: snap, endings }
+  d.writing = revision
   const staged = !m.path ? m.assets.slice() : []
   const prepared = firstSave || d.heldImages ? prepareImages(m, d.heldImages, snap, path) : undefined
-  let line = 0
   const result = await host<string | { hash: string; images: Asset[]; retained?: string }>('save', {
     path,
     hash,
     attachments: prepared?.images.length ? copySources(prepared.images, d.heldImages) : undefined,
     encoding: d.encoding,
-    text: endings ? snap.replaceAll('\n', () => endings[line++] ?? d.eol) : snap.replaceAll('\n', d.eol),
+    text: restoreEndings(snap, d.eol, endings),
   })
   const images = typeof result === 'string' ? [] : result.images
   if (typeof result !== 'string' && result.retained) retainedBackup(result.retained)
@@ -989,7 +1012,9 @@ async function commit(id: string, as: boolean) {
     // Sizes on the current buffer follow edits even during the write.
     // Project them back to the unchanged original's own offsets.
     const sizes =
-      d.clean !== null && (m.codeZoom || m.codeSize || m.formulaZoom) ? changedSpans(d.text, d.clean) : []
+      d.clean !== null && (m.codeZoom || m.codeSize || m.formulaZoom)
+        ? changedSpans(d.text, d.clean.text)
+        : []
     Object.assign(old, {
       path: m.path,
       name: m.name,
@@ -1028,7 +1053,7 @@ async function commit(id: string, as: boolean) {
   cloudChanged(m)
   if (active().doc === m.id) rememberReading(active())
   stamps.delete(d)
-  d.clean = snap
+  d.clean = revision
   delete d.review
   d.error = ''
   changingPath.delete(id)
@@ -1139,6 +1164,7 @@ export async function save(
   const ok = await task
   changingPath.delete(id)
   ongoing.delete(id)
+  delete d.writing
   d.busy = false
   if (!as) delete d.copyError
   // Cancelling the picker leaves the original document and its save policy
@@ -1643,7 +1669,7 @@ export async function recover(id: string, yes: boolean) {
         // An older draft without a hash must never inherit the identity
         // of the new file we just read for comparison.
         hash: draft.hash || '',
-        clean: d.missing ? null : d.text,
+        clean: d.missing ? null : d.clean,
         missing: false,
         copyError: draft.pendingCopy ? '已恢复上次的草稿。' : undefined,
         heldImages: draft.heldImages,

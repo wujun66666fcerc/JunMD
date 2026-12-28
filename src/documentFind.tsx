@@ -7,7 +7,7 @@ import { useMatches } from './useMatches'
 import { combine, textBudget } from './textEdits'
 import { escapePattern } from './search'
 import { excerptEdge } from './graphemes'
-import { clearSearchGap, projectMatches, revealMatch } from './searchHighlights'
+import { clearSearchGap, markTabs, projectMatches, revealMatch } from './searchHighlights'
 
 function preview(text: string, from: number, to: number) {
   if (to - from > 100) {
@@ -55,6 +55,7 @@ type Props = {
   scroll: React.RefObject<HTMLDivElement | null>
   input: React.RefObject<HTMLTextAreaElement | null>
   jump: (offset: number) => void
+  pairedScroll: (a: HTMLElement, b: HTMLElement) => void
   closeFind: () => void
   apply: (op: NonNullable<ReturnType<typeof combine>>, from: number, to: number, backward: boolean) => void
 }
@@ -68,6 +69,7 @@ export function useDocumentFind({
   scroll,
   input,
   jump,
+  pairedScroll,
   closeFind,
   apply,
 }: Props) {
@@ -122,7 +124,14 @@ export function useDocumentFind({
   useLayoutEffect(() => {
     if (!searching || !scroll.current) return
     const view = scroll.current
-    return () => clearSearchGap(view)
+    const other = !raw && input.current?.closest<HTMLElement>('.sourceScroll')
+    return () => {
+      clearSearchGap(view)
+      if (other) {
+        clearSearchGap(other)
+        pairedScroll(view, other)
+      }
+    }
   }, [searching, raw, live])
   const sourceRange = useRef<Range | undefined>(undefined)
   useLayoutEffect(() => {
@@ -168,18 +177,34 @@ export function useDocumentFind({
     for (const range of ranges) current.add(range)
     CSS.highlights.set('find-current', current)
     const view = scroll.current
+    const other = !raw && input.current?.closest<HTMLElement>('.sourceScroll')
     const panel = queryInput.current?.closest('.find')
     const reveal = () => {
       if (!view) return
+      const overlay = panel?.getBoundingClientRect()
       const range = raw ? sourceRange.current : ranges[0]
-      if (range && revealMatch(view, range, panel?.getBoundingClientRect())) return
-      if (!raw) jump(currentMatch)
+      const shown = range && revealMatch(view, range, overlay)
+      // If only the source contains the match (e.g. a link destination),
+      // let it lead normal scroll sync, without an extra jump in the preview.
+      if (other && sourceRange.current && revealMatch(other, sourceRange.current, overlay)) {
+        if (shown) pairedScroll(view, other)
+      } else if (!shown && !raw) jump(currentMatch)
     }
     const observer = new ResizeObserver(reveal)
     if (view) observer.observe(view)
+    if (other) observer.observe(other)
     if (panel) observer.observe(panel)
+    // Reveal may add padding above the first result to avoid the panel.
+    // Measure tab boxes in both columns after applying that correction.
+    const tabs = text.slice(currentMatch, matchEnd).includes('\t')
+    const clearTab = tabs && view && !raw ? markTabs(view, ranges, panel) : undefined
+    const sheet = raw ? view : other
+    const clearSourceTab =
+      tabs && sheet && sourceRange.current ? markTabs(sheet, [sourceRange.current], panel) : undefined
     return () => {
       observer.disconnect()
+      clearTab?.()
+      clearSourceTab?.()
       if (CSS.highlights.get('find-current') === current) CSS.highlights.delete('find-current')
     }
   }, [hit, hits, searching, layout])

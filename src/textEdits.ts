@@ -120,6 +120,19 @@ export function mappedSelection(
   return { at: pos, end: pos }
 }
 
+export function restoreEndings(text: string, eol: string, endings?: string[]) {
+  if (!endings) return eol === '\n' ? text : text.replaceAll('\n', eol)
+  let line = 0,
+    afterCR = -1
+  return text.replaceAll('\n', (_, at: number) => {
+    const end = endings[line++] ?? eol
+    // Deleting all text between CR and LF must leave two breaks. Keep
+    // the earlier CR and spell the next break as CRLF to disambiguate.
+    if (end === '\r') afterCR = at + 1
+    return end === '\n' && at === afterCR ? '\r\n' : end
+  })
+}
+
 function breaks(value: string, start: number, end: number) {
   let count = 0
   for (let i = start; i < end; i++) if (value.charCodeAt(i) === 10) count++

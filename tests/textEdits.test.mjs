@@ -6,6 +6,7 @@ import {
   mappedOffset,
   mappedSelection,
   remapEndings,
+  restoreEndings,
   reverseSpans,
   extendUndo,
 } from '../src/textEdits.ts'
@@ -117,4 +118,28 @@ test('Disjoint insertions and removals retain each untouched newline, even with 
           assert.deepEqual(actual, expected)
           if (left.length === 1 && right.length === 1) assert.equal(actual, endings)
         }
+})
+
+test('emptying a line between CR and LF preserves both breaks without changing other separators', () => {
+  assert.equal(restoreEndings('甲\n\n乙', '\r', ['\r', '\n']), '甲\r\r\n乙')
+  assert.equal(restoreEndings('甲\n\n乙', '\n', ['\r']), '甲\r\r\n乙')
+  assert.equal(restoreEndings('甲\n\n乙', '\n'), '甲\n\n乙')
+  const formats = ['\r', '\n', '\r\n']
+  // Try all five-break sequences with every combination of blank lines.
+  for (let code = 0; code < 3 ** 5; code++) {
+    const endings = Array.from({ length: 5 }, (_, i) => formats[Math.floor(code / 3 ** i) % 3])
+    for (let mask = 0; mask < 16; mask++) {
+      const lines = Array.from({ length: 6 }, (_, i) =>
+        i > 0 && i < 5 && mask & (1 << (i - 1)) ? '文🌷' : '',
+      )
+      const text = lines.join('\n')
+      const disk = restoreEndings(text, '\n', endings)
+      assert.equal(disk.replace(/\r\n?/g, '\n'), text)
+      const actual = disk.match(/\r\n?|\n/g)
+      for (const [i, sep] of endings.entries()) {
+        if (i && !lines[i] && endings[i - 1] === '\r' && sep === '\n') continue
+        assert.equal(actual[i], sep)
+      }
+    }
+  }
 })

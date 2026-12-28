@@ -24,6 +24,12 @@ export function runOffset(node: Node, offset: number) {
   if (!el || !section) return
   const base = Number(section.dataset.from)
   const run = el.closest<HTMLElement>('[data-run]')
+  // A literal newline between nested rows has no enclosing run.
+  // Its far edge belongs after the next row's quote/list prefix.
+  if (!run && node instanceof Text && offset && node.data === '\n' && el.matches('pre.nestedCode > code')) {
+    const next = node.nextElementSibling
+    if (next instanceof HTMLElement && next.dataset.run !== undefined) return base + Number(next.dataset.run)
+  }
   if (run) {
     // A visible table pipe has a hidden backslash. Its left edge is
     // before both source characters, including at the start of a cell.

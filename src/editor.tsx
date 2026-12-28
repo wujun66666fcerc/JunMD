@@ -490,12 +490,17 @@ function Reader({
     [blocks, d.text, raw, live, noteKey, p.mode, s.prefs.theme, revision],
   )
   const alignColumns = useEffectEvent((from: HTMLElement, to: HTMLElement) => align(from, to, layout))
+  function pairedScroll(a: HTMLElement, b: HTMLElement) {
+    // Both panes have already been positioned. Ignore only the matching
+    // scroll events, so a subsequent wheel or drag can still lead.
+    sync.current.set(a, a.scrollTop)
+    sync.current.set(b, b.scrollTop)
+  }
   function alignRestored(from: HTMLElement | null, to: HTMLElement | null) {
     if (!from || !to) return
     scrollLeader.current = from
     align(from, to, layout)
-    sync.current.set(from, from.scrollTop)
-    sync.current.set(to, to.scrollTop)
+    pairedScroll(from, to)
   }
   function couple(view: HTMLDivElement) {
     const sc = scroll.current,
@@ -1106,7 +1111,7 @@ function Reader({
     if (!el) return 0
     if (!live && (el.tagName === 'SECTION' || el.dataset.origin)) {
       const section = el.closest<HTMLElement>('section')!
-      const at = readingOffset(node, offset, section, blocks[Number(section.dataset.block)]?.origin, edge)
+      const at = readingOffset(node, offset, section, blocks[Number(section.dataset.block)], d.text, edge)
       if (at !== undefined) return at
     }
     const from = Number(el.dataset.start ?? el.dataset.from)
@@ -1188,7 +1193,6 @@ function Reader({
     quiet = false,
   ): Promise<boolean | void> {
     const r = selection()
-    let el = document.createElement('div')
     const all = wholePaper(r)
     const single = photo && photo.isConnected && !r
     if (single) {
@@ -1203,8 +1207,16 @@ function Reader({
       if (a !== b) await copyText(d.text.slice(a, b))
       return
     }
-    if (r && !all) el.append(r.cloneContents())
-    else el = fromRaw(all ? d.text : d.text.slice(writer!.selectionStart, writer!.selectionEnd), p.doc)
+    let el: HTMLElement
+    if (r && !all) {
+      const owner = elementOf(r.commonAncestorContainer)
+      const literal = owner?.closest('.codebox pre,.codebox .mdLiteral')
+      if (literal && owner?.closest('[data-ui]')) return
+      // cloneContents omits its common ancestor. Keep the whitespace
+      // context without adding a new wrapper to the HTML clipboard.
+      el = document.createElement(literal ? 'pre' : 'div')
+      el.append(r.cloneContents())
+    } else el = fromRaw(all ? d.text : d.text.slice(writer!.selectionStart, writer!.selectionEnd), p.doc)
     if (r)
       for (const i of el.querySelectorAll('img'))
         if (!i.closest('.photo')) {
@@ -1625,8 +1637,7 @@ function Reader({
         restore()
         applied.current = { spot: p.spot, y: el.scrollTop }
         alignColumns(el, source)
-        sync.current.set(el, el.scrollTop)
-        sync.current.set(source, source.scrollTop)
+        pairedScroll(el, source)
       } else if (source && scrollLeader.current === source) {
         alignColumns(source, el)
         sync.current.set(el, el.scrollTop)
@@ -2578,7 +2589,8 @@ function Reader({
               hit.startContainer,
               hit.startOffset,
               section,
-              blocks[Number(section.dataset.block)]?.origin,
+              blocks[Number(section.dataset.block)],
+              d.text,
             )
           : undefined
       const at = mathRow ?? math?.from ?? edge?.at ?? mapped ?? (item ? atPoint(el, hit) : d.text.length)
@@ -2803,6 +2815,7 @@ function Reader({
     scroll,
     input,
     closeFind,
+    pairedScroll,
     jump: (offset) => jump({ offset }),
     apply(op, currentMatch, matchEnd, backward) {
       // A source replacement must never run typing rules (list cleanup,

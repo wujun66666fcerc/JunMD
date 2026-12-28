@@ -483,6 +483,7 @@ export async function transfer(root: HTMLElement, kind = 'both', doc = '', marku
     imgs.push(/^data:/i.test(src) ? await embeddedImage(src) : src)
     ;(photo || img).replaceWith(clean)
   }
+  const code = root.querySelectorAll('pre,.indentedCode > .mdLiteral')
   root.querySelectorAll('*').forEach((el) => {
     for (const attr of [...el.attributes])
       if (!['data-picture', 'alt', 'src', 'href', 'colspan', 'rowspan'].includes(attr.name))
@@ -494,6 +495,14 @@ export async function transfer(root: HTMLElement, kind = 'both', doc = '', marku
   const separator = imgs.length ? crypto.randomUUID() : ''
   root.querySelectorAll('img').forEach((img) => img.replaceWith(separator))
   root.querySelectorAll('br').forEach((n) => n.replaceWith('\n'))
+  // Normalize layout breaks only outside literal code. The HTML
+  // fragment was captured above, with all syntax still in place.
+  const token = code.length ? crypto.randomUUID() : ''
+  const literals = Array.from(code, (pre) => {
+    const content = pre.textContent!
+    pre.textContent = token
+    return content
+  })
   const soleTable = root.children.length === 1 && root.firstElementChild?.matches('table')
   for (const table of root.querySelectorAll('table')) {
     const rows = [...table.rows].map((row) =>
@@ -502,7 +511,12 @@ export async function transfer(root: HTMLElement, kind = 'both', doc = '', marku
     table.replaceWith(rows.join('\n') + '\n')
   }
   root.querySelectorAll('p,section,div,h1,h2,h3,h4,h5,h6,tr,li,blockquote,pre').forEach((n) => n.append('\n'))
-  let text = (root.textContent || '').replace(/\n{3,}/g, '\n\n').trim()
+  let text = root.textContent || ''
+  if (root.tagName !== 'PRE') text = text.replace(/\n{3,}/g, '\n\n').trim()
+  if (token) {
+    let i = 0
+    text = text.replaceAll(token, () => literals[i++])
+  }
   if (soleTable) text = root.textContent!.replace(/\n$/, '')
   const parts = imgs.length ? text.split(separator) : []
   if (imgs.length)

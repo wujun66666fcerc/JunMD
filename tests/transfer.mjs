@@ -1,3 +1,4 @@
+import { copyProbe } from './copyProbe.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
@@ -37,18 +38,9 @@ try {
     return photos.length === 3 && photos.every((img) => img.naturalWidth)
   })
   // Inspect the actual clipboard payload without writing the desktop clipboard.
-  await page.evaluate(() => {
-    const send = chrome.webview.postMessage.bind(chrome.webview)
-    chrome.webview.postMessage = (m) => {
-      if (m.op !== 'copy') return send(m)
-      window.copied = m
-      chrome.webview.dispatchEvent(new MessageEvent('message', { data: { id: m.id, result: true } }))
-    }
-  })
+  const { selection } = await copyProbe(page)
   await key('Control+a')
-  await key('Control+c')
-  await page.waitForFunction(() => !!window.copied)
-  const html = await page.evaluate(() => window.copied.html)
+  const { html } = await selection(page.locator('.paper.read'))
   check('web link', html.includes('href="' + href.replace('&', '&amp;') + '"'), true)
   check('mail', html.includes('href="mailto:help@example.org"'), true)
   check('local path', html.includes('private.md'), false)

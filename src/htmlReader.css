@@ -124,8 +124,3 @@ body.movingPane .htmlFrame {
   color: var(--ink);
   word-break: break-word;
 }
-@container (max-width: 520px) {
-  .htmlBar .docBadge {
-    display: none;
-  }
-}

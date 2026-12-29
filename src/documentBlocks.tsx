@@ -116,46 +116,120 @@ const Output = memo(function Output({ html, plain }: Pick<Block, 'html' | 'plain
 type Repair = { index: number; generation: number }
 const groupSize = 16
 
+// A cached read projection is immutable. Store only measured dimensions,
+// with the same lifetime as the parsed blocks, never live editor nodes.
+const measurements = new WeakMap<Block[], { style: string; width: number; heights: number[] }>()
 export function usePaperLayout(
   paper: React.RefObject<HTMLDivElement | null>,
   count: number,
   { size, line, width, theme }: Prefs,
+  reading?: Block[],
 ) {
   // Let the browser remember real heights at the current width before it
   // can skip offscreen groups. Guessed heights shift the scroll anchor.
   const large = count > 2 * groupSize
+  const mounted = useRef(false)
   useLayoutEffect(() => {
     const root = paper.current
     if (!large || !root) return
     let frame = 0,
       last = -1
+    const style = [size, line, width, theme, devicePixelRatio].join('/')
+    // A mode change keeps the group nodes and their previous layout. Allow
+    // one complete layout on them before enabling offscreen skipping again.
+    const prior = !mounted.current && reading && measurements.get(reading)
+    mounted.current = true
+    const groups = reading
+      ? Array.from(root.querySelectorAll<HTMLElement>(':scope > .paperGroup[data-static]'))
+      : []
+    const apply = (heights: number[]) => {
+      for (const [i, group] of groups.entries())
+        group.style.containIntrinsicBlockSize = 'auto ' + heights[i] + 'px'
+    }
+    if (prior && prior.style === style && groups.length === prior.heights.length) {
+      apply(prior.heights)
+      root.dataset.measured = ''
+      const actual = groups[0]?.getBoundingClientRect().width
+      // ResizeObserver and DOMRect use different subpixel rounding under DPI scaling.
+      if (Math.abs(actual - prior.width) < 0.02) last = prior.width
+      else delete root.dataset.measured
+    }
     const observer = new ResizeObserver(([entry]) => {
       const w = entry.contentRect.width
-      if (w === last) return
+      if (Math.abs(w - last) < 0.02) return
       last = w
       delete root.dataset.measured
       cancelAnimationFrame(frame)
       if (w > 0)
         frame = requestAnimationFrame(() => {
-          root.dataset.measured = ''
+          if (reading && groups.length && root.isConnected) {
+            const heights = groups.map((g) => g.getBoundingClientRect().height)
+            if (heights.every((h) => h > 0)) {
+              measurements.set(reading, { style, width: w, heights })
+              apply(heights)
+            }
+          }
+          frame = requestAnimationFrame(() => {
+            root.dataset.measured = ''
+          })
         })
     })
     observer.observe(root)
     return () => {
       cancelAnimationFrame(frame)
       delete root.dataset.measured
+      for (const group of groups) group.style.containIntrinsicBlockSize = ''
       observer.disconnect()
     }
-  }, [paper, large, size, line, width, theme])
+  }, [paper, large, size, line, width, theme, reading])
 }
 
 // Only reconcile groups whose rendered content changed. Inserting text
 // often shifts every following offset without changing any of their HTML.
 const BlockGroup = memo(
-  function BlockGroup({ blocks, first, repair }: { blocks: Block[]; first: number; repair?: Repair }) {
+  function BlockGroup({
+    blocks,
+    first,
+    repair,
+    batch,
+  }: {
+    blocks: Block[]
+    first: number
+    repair?: Repair
+    batch: boolean
+  }) {
     const plain = blocks.every((b) => b.plain)
+    const stable = blocks.every(
+      (b) => !b.hasDiagram && !/class="(?:photo|formula|inlineFormula)|<img\b/.test(b.html),
+    )
+    // Large static reading groups can be mounted in one HTML parse. Keep the
+    // per-block reconciler for editing, media, tables and split text runs.
+    if (
+      batch &&
+      !plain &&
+      stable &&
+      blocks.every(
+        (b) => b.html.length < longRun && /^(paragraph_open|heading_open|fence|code_block)$/.test(b.type),
+      )
+    ) {
+      const html = blocks
+        .map((b, i) => {
+          const body = b.plain ? b.html.replace(/^<p(?=[ >])/, '<p data-run="0"') : b.html
+          return (
+            '<section class="paperBlock" data-block="' +
+            (first + i) +
+            '" data-from="' +
+            b.from +
+            '"><div class="rendered">' +
+            body +
+            '</div></section>'
+          )
+        })
+        .join('')
+      return <div className="paperGroup" data-static="true" dangerouslySetInnerHTML={{ __html: html }} />
+    }
     return (
-      <div className="paperGroup" data-plain={plain || undefined}>
+      <div className="paperGroup" data-plain={plain || undefined} data-static={stable || undefined}>
         {blocks.map((b, i) => (
           <section key={i} className="paperBlock" data-block={first + i} data-from={b.from}>
             <Output key={repair?.index === first + i ? repair.generation : 0} html={b.html} plain={b.plain} />
@@ -165,6 +239,7 @@ const BlockGroup = memo(
     )
   },
   (a, b) =>
+    a.batch === b.batch &&
     a.first === b.first &&
     a.repair === b.repair &&
     a.blocks.length === b.blocks.length &&
@@ -173,11 +248,13 @@ const BlockGroup = memo(
 export const RenderedBlocks = memo(function RenderedBlocks({
   blocks,
   theme,
+  batch,
   revision,
   paper,
 }: {
   blocks: Block[]
   theme: string
+  batch: boolean
   revision: Repair
   paper: React.RefObject<HTMLDivElement | null>
 }) {
@@ -219,6 +296,7 @@ export const RenderedBlocks = memo(function RenderedBlocks({
     groups.push(
       <BlockGroup
         key={i + '-' + theme}
+        batch={batch}
         repair={revision.index >= i && revision.index < i + groupSize ? revision : undefined}
         first={i}
         blocks={blocks.slice(i, i + groupSize)}

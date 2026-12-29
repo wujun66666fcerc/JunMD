@@ -4,7 +4,18 @@ import { trackPointer } from './common'
 import { practicing } from './bridge'
 import { exchange, s } from './store'
 
-type Slot = { pane: HTMLElement; box: DOMRect }
+type Slot = { pane: HTMLElement; box: DOMRect; center: DOMRect }
+function dropEdge({ center: r }: Slot, x: number, y: number) {
+  // Preserve exchanges on titles and outlines. Only the narrow bands
+  // inside the document body split a destination.
+  if (x < r.left || x > r.right || y < r.top + 38 || y > r.bottom) return
+  const dx = Math.min(64, r.width * 0.16)
+  const dy = Math.min(64, (r.height - 38) * 0.18)
+  if (y < r.top + 38 + dy) return 'top'
+  if (y > r.bottom - dy) return 'bottom'
+  if (x < r.left + dx) return 'left'
+  if (x > r.right - dx) return 'right'
+}
 const settling = new Map<HTMLElement, Animation>()
 
 // Slide the same mounted pane into its final rectangle after a swap or cancel.
@@ -74,7 +85,11 @@ export function dragPane(e: React.PointerEvent<HTMLButtonElement>, moved: React.
     // pane can cover the entire drop target without intercepting the pointer.
     others = Array.from(split.querySelectorAll<HTMLElement>(':scope > .paneSlot > .pane'))
       .filter((item) => item !== pane)
-      .map((item) => ({ pane: item, box: item.parentElement!.getBoundingClientRect() }))
+      .map((item) => ({
+        pane: item,
+        box: item.parentElement!.getBoundingClientRect(),
+        center: item.querySelector('.center')!.getBoundingClientRect(),
+      }))
     const rect = slot.getBoundingClientRect()
     pane.style.transformOrigin = `${x0 - rect.left}px ${y0 - rect.top}px`
     slot.dataset.lifted = ''
@@ -87,7 +102,10 @@ export function dragPane(e: React.PointerEvent<HTMLButtonElement>, moved: React.
     if (next !== target) {
       if (target) delete target.pane.dataset.exchange
       target = next
-      if (target) target.pane.dataset.exchange = ''
+    }
+    if (target) {
+      const action = dropEdge(target, x, y) || ''
+      if (target.pane.dataset.exchange !== action) target.pane.dataset.exchange = action
     }
     pane.style.translate = `${x - x0}px ${y - y0}px`
   }
@@ -118,7 +136,7 @@ export function dragPane(e: React.PointerEvent<HTMLButtonElement>, moved: React.
     if (!pane.isConnected) return
     if (destination?.pane.isConnected) {
       if (s.active !== from && document.activeElement instanceof HTMLElement) document.activeElement.blur()
-      flushSync(() => exchange(from, destination.pane.dataset.pane!))
+      flushSync(() => exchange(from, destination.pane.dataset.pane!, dropEdge(destination, x, y)))
     }
     if (reduced || document.hidden) return
     const end = slot.getBoundingClientRect()

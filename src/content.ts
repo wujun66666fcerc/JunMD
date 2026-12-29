@@ -2,10 +2,25 @@ import DOMPurify from 'dompurify'
 import Turndown from 'turndown'
 import { isSynced } from './cloud'
 import { choose, copyText, host } from './bridge'
-import { detectLanguage, suggestions } from './codeLanguage'
-import { labelPastedFences, parse } from './markdown'
+import { detectLanguage, diagramSource, suggestions } from './codeLanguage'
+import { labelPastedFences, pastedDiagrams, parse } from './markdown'
 import { cellText, tableRows } from './table'
-import { Asset, base, decode, html, image, key, markdown, Pane, pdf, relative, resolve, web, panes } from './model'
+import {
+  Asset,
+  base,
+  decode,
+  html,
+  image,
+  key,
+  markdown,
+  Pane,
+  pdf,
+  relative,
+  resolve,
+  web,
+  webpage,
+  panes,
+} from './model'
 import {
   actions,
   ask,
@@ -14,6 +29,7 @@ import {
   folder,
   meta,
   open,
+  openBrowser,
   type Pasted,
   navigationRequest,
   record,
@@ -66,8 +82,9 @@ export async function lookup(src: string, id: string, wiki = false) {
 }
 export async function follow(src: string, p: Pane, wiki = false) {
   if (web(src)) {
-    if (image(src)) light(src)
-    else if (!src.startsWith('data:')) await host('launch', { path: src })
+    if (webpage(src)) openBrowser(src, p, true)
+    else if (/^mailto:/i.test(src)) await host('launch', { path: src })
+    else if (/^data:image\//i.test(src)) light(src)
     return
   }
   const [file, ...hash] = src.split('#')
@@ -92,11 +109,7 @@ export async function follow(src: string, p: Pane, wiki = false) {
   else if (markdown(path) || pdf(path) || html(path)) {
     const dest = record(path).id
     const pageMatch = pdf(path) ? heading.match(/^page=(\d+)$/i) : null
-    const jump = pageMatch
-      ? { offset: Number(pageMatch[1]) }
-      : heading
-        ? { heading }
-        : { offset: 0 }
+    const jump = pageMatch ? { offset: Number(pageMatch[1]) } : heading ? { heading } : { offset: 0 }
     if (dest === p.doc) actions[p.id]?.jump({ ...jump, remember: true })
     else await open(dest, p, jump)
   } else await host('launch', { path })
@@ -184,11 +197,64 @@ function webFence(pre: HTMLElement) {
     const label = bar.textContent?.trim().toLowerCase()
     if (label) lang = suggestions('').find((item) => item.keys.includes(label))?.id
   }
+  if (
+    (!lang || /^(md|markdown|mermaid)$/i.test(lang)) &&
+    /^ {0,3}(?:`{3,}|~{3,})[ \t]*mermaid\b/i.test(value) &&
+    pastedDiagrams(value).length
+  )
+    return '\n\n' + value + '\n\n'
   lang ||= detectLanguage(value)
   let width = 3
   for (const match of value.matchAll(/^ {0,3}(\x60{3,})/gm)) width = Math.max(width, match[1].length + 1)
   const marker = '`'.repeat(width)
   return '\n\n' + marker + lang + '\n' + value + '\n' + marker + '\n\n'
+}
+
+// Keep Mermaid source when a site exposes it alongside its rendered graphic.
+// When only the SVG survives the clipboard, keep the illustration as an image.
+function restoreWebDiagrams(root: DocumentFragment, diagrams: string[], plain: string) {
+  let i = 0
+  for (const svg of root.querySelectorAll('svg')) {
+    const wrapper = svg.closest<HTMLElement>(
+      '.mermaid,[data-mermaid],[data-source],[data-language="mermaid"],.language-mermaid',
+    )
+    if (
+      !wrapper &&
+      !svg.matches('[id^="mermaid"],[aria-roledescription]') &&
+      !(diagrams.length && svg.querySelector('text,.node'))
+    )
+      continue
+    const source =
+      diagrams[i++] ||
+      [wrapper?.querySelector('code')?.textContent, plain].find((value) => value && diagramSource(value))
+    if (source) {
+      const pre = document.createElement('pre')
+      pre.dataset.language = 'mermaid'
+      pre.textContent = source
+      const dest = wrapper?.closest('pre') ?? wrapper ?? svg
+      dest.replaceWith(pre)
+    } else {
+      const img = document.createElement('img')
+      img.alt = '图表'
+      svg.querySelectorAll('a').forEach((el) => el.replaceWith(...el.childNodes))
+      svg.querySelectorAll('image,use,foreignObject,animate,set').forEach((el) => el.remove())
+      const data = new XMLSerializer().serializeToString(svg)
+      img.setAttribute('src', 'data:image/svg+xml,' + encodeURIComponent(data))
+      svg.replaceWith(img)
+    }
+  }
+  for (const el of root.querySelectorAll<HTMLElement>(
+    '.mermaid,code.language-mermaid,[data-language="mermaid"]',
+  )) {
+    if (el.closest('pre') || el.querySelector('img')) continue
+    for (const br of el.querySelectorAll('br')) br.replaceWith('\n')
+    const value = el.textContent || ''
+    if (!diagramSource(value)) continue
+    const pre = document.createElement('pre')
+    pre.dataset.language = 'mermaid'
+    pre.textContent = value
+    el.replaceWith(pre)
+  }
 }
 
 // A single column has no tabs. Use the clipboard table to disambiguate it
@@ -289,17 +355,44 @@ export async function paste(
     const url = plain.trim()
     return { link: '[' + label + '](' + (/[()]/.test(url) ? '<' + url + '>' : url) + ')' }
   }
-  const semantic =
+  const diagrams = rich && !inCell ? pastedDiagrams(plain) : []
+  // A copied answer may have both Markdown and an HTML rendering containing
+  // only the SVG labels. Prefer the intact source unless there are attachments.
+  if (diagrams.length && !htmlImages && !files.length) return labelPastedFences(plain)
+  const hasDiagram =
     rich &&
     !inCell &&
-    (/<pre\b/i.test(html) || (!/\t/.test(plain) && !/<table\b/i.test(html))) &&
-    /<(?:strong|b|em|i|h[1-6]|ul|ol|blockquote|pre|code|a)\b/i.test(html)
+    /mermaid|aria-roledescription="(?:flowchart|sequence)|<svg[^>]+id="(?:graph|diagram)/i.test(html)
+  const semantic =
+    hasDiagram ||
+    (rich &&
+      !inCell &&
+      (/<pre\b/i.test(html) || (!/\t/.test(plain) && !/<table\b/i.test(html))) &&
+      /<(?:strong|b|em|i|h[1-6]|ul|ol|blockquote|pre|code|a)\b/i.test(html))
   if (html && (semantic || htmlImages)) {
     const root = document.createElement('template')
-    root.innerHTML = DOMPurify.sanitize(html, {
+    // Preserve source attributes as text before the sanitizer drops arrows
+    // such as "-->" from XML-sensitive attribute values. The inert template
+    // never enters the live document.
+    let input = html
+    if (hasDiagram && /data-(?:source|mermaid)\s*=/i.test(html)) {
+      root.innerHTML = html
+      for (const el of root.content.querySelectorAll<HTMLElement>('[data-source],[data-mermaid]')) {
+        const source = el.dataset.mermaid || el.dataset.source
+        if (source && diagramSource(source) && (el.matches('svg,.mermaid') || el.querySelector('svg'))) {
+          const pre = document.createElement('pre')
+          pre.dataset.language = 'mermaid'
+          pre.textContent = source
+          el.replaceWith(pre)
+        }
+      }
+      input = root.innerHTML
+    }
+    root.innerHTML = DOMPurify.sanitize(input, {
       FORBID_TAGS: ['style', 'script', 'iframe', 'object'],
       ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|file|blob):|[a-z]:[\\/]|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
     })
+    if (hasDiagram || diagrams.length) restoreWebDiagrams(root.content, diagrams, plain)
     const pics = [...root.content.querySelectorAll('img')]
     let i = 0
     for (const pic of pics) {

@@ -15,7 +15,17 @@ import {
 import { formatCode, formatRange } from './codeBlock'
 import { resizeDrag, trimResizeEnd } from './resizeDrag'
 import { zoomKey, zoomDrag, restoreZoom } from './codeZoom'
-import { ClipboardPaste, Code, Link2, Maximize2, Minimize2, Sigma, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
+import {
+  ClipboardPaste,
+  Code,
+  Link2,
+  Maximize2,
+  Minimize2,
+  Sigma,
+  MoreHorizontal,
+  TriangleAlert,
+  X,
+} from 'lucide-react'
 import React, { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
@@ -42,7 +52,7 @@ import { Library, fileMenu } from './library'
 import { DocumentTitle } from './documentTitle'
 import { Block, diagrams, imageSources, liveParser, retryPhoto } from './markdown'
 import { RenderedBlocks, SourceMirror, rememberTableScroll, usePaperLayout } from './documentBlocks'
-import { image, imgUrl, markdown, Pane, panes, web } from './model'
+import { image, imgUrl, markdown, Pane, panes, web, webpage } from './model'
 import { annotate, useNotes } from './notes'
 import { MarginNotes } from './marginNotes'
 import {
@@ -175,6 +185,7 @@ export function PaneView({ p }: { p: Pane }) {
     !!m && !!d && !isBrowser && !d.missing,
     isPdf || isHtml ? (customOutline ?? []) : undefined,
   )
+  const setOffset = React.useCallback((n: number) => notify.current?.(n), [notify])
   const titled = multi && !ui.focus
   const lib = !multi && !s.outer && s.library && !ui.focus ? <Library /> : null
   const side = (side: 'left' | 'right') => (
@@ -248,7 +259,7 @@ export function PaneView({ p }: { p: Pane }) {
           <PdfReader
             key={p.doc}
             p={p}
-            setOffset={(n) => notify.current?.(n)}
+            setOffset={setOffset}
             setOutlineItems={setCustomOutline}
             toggleOutline={toggleOutline}
           />
@@ -256,18 +267,12 @@ export function PaneView({ p }: { p: Pane }) {
           <HtmlReader
             key={p.doc}
             p={p}
-            setOffset={(n) => notify.current?.(n)}
+            setOffset={setOffset}
             setOutlineItems={setCustomOutline}
             toggleOutline={toggleOutline}
           />
         ) : (
-          <Reader
-            key={p.doc}
-            p={p}
-            blocks={blocks}
-            toggleOutline={toggleOutline}
-            setOffset={(n) => notify.current?.(n)}
-          />
+          <Reader key={p.doc} p={p} blocks={blocks} toggleOutline={toggleOutline} setOffset={setOffset} />
         )}
       </div>
       {side('right')}
@@ -309,7 +314,14 @@ function Reader({
   function rewrapping() {
     return !!sourceView.current && !!scroll.current && scroll.current.clientWidth !== columnWidth.current
   }
-  usePaperLayout(paper, raw || d.missing ? 0 : blocks.length, s.prefs)
+  usePaperLayout(
+    paper,
+    raw || d.missing ? 0 : blocks.length,
+    s.prefs,
+    !isEdit && !d.missing && blocks.length >= 240 && !m.codeSize && !m.codeZoom && !m.formulaZoom
+      ? blocks
+      : undefined,
+  )
   // A blank-area double click has no reading row to preserve. Reveal the
   // insertion point instead of restoring the old scroll offset after mounting.
   const targetSpot = useRef<
@@ -504,9 +516,22 @@ function Reader({
     return item.offsetTop + (raw ? input.current!.parentElement!.offsetTop : item.parentElement!.offsetTop)
   }
   function nearest(value: number, byHeight = false) {
-    const list = raw
+    let list = raw
       ? input.current?.parentElement?.querySelector('.mirror')?.children
       : paper.current && paperBlocks(paper.current)
+    // A lookup inside an offscreen content-visibility group forces WebView
+    // to lay it out. Search the outer boxes before touching actual sections.
+    const groups = paper.current?.children
+    if (!raw && byHeight && groups && groups.length > 2) {
+      let start = 0,
+        end = groups.length
+      while (start + 1 < end) {
+        const mid = (start + end) >>> 1
+        if ((groups[mid] as HTMLElement).offsetTop <= value) start = mid
+        else end = mid
+      }
+      list = groups[start].children
+    }
     if (!list?.length) return
     let lo = 0,
       hi = list.length
@@ -2310,6 +2335,8 @@ function Reader({
         return show(insertItems(at, valid), at, at, true)
       return insertMenu(at)
     }
+    const href = a?.dataset.href || a?.getAttribute('href')
+    if (href && webpage(href)) items.push(['在系统浏览器打开', () => host('launch', { path: href })])
     if (r) {
       items.push(['复制', () => copy(), 'Ctrl C'])
       if (paper.current && mixedSelection(paper.current, wholePaper(r) ? null : r))
@@ -3168,6 +3195,7 @@ function Reader({
                     key={live ? 'read' : p.mode}
                     paper={paper}
                     blocks={blocks}
+                    batch={!isEdit && blocks.length >= 1200}
                     theme={s.prefs.theme}
                     revision={revision}
                   />

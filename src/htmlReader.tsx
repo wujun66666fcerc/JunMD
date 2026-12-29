@@ -15,7 +15,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { host } from './bridge'
 import { Btn, usePopupPosition } from './common'
-import { decode, dir, type Mark, type Pane, pdf, resolve, supported, uid } from './model'
+import { decode, dir, type Mark, type Pane, pdf, resolve, supported, uid, webpage } from './model'
 import {
   colors,
   colorsBar,
@@ -36,6 +36,7 @@ import {
   docs,
   emit,
   managed,
+  menu,
   meta,
   open,
   openBrowser,
@@ -231,12 +232,7 @@ export function HtmlReader({
       if (!data || data.__junmd !== d.channel) return
       const box = frameRef.current?.getBoundingClientRect()
       const toScreen = (rect: FrameSelection['rect']) =>
-        new DOMRect(
-          (box?.left ?? 0) + rect.left,
-          (box?.top ?? 0) + rect.top,
-          rect.width,
-          rect.height,
-        )
+        new DOMRect((box?.left ?? 0) + rect.left, (box?.top ?? 0) + rect.top, rect.width, rect.height)
       switch (data.type) {
         case 'ready':
           readyRef.current = true
@@ -302,10 +298,25 @@ export function HtmlReader({
           rememberReading(p)
           break
         }
+        case 'linkMenu': {
+          const href = data.href
+          if (
+            box &&
+            typeof href === 'string' &&
+            webpage(href) &&
+            Number.isFinite(data.x) &&
+            Number.isFinite(data.y)
+          )
+            menu(box.left + data.x, box.top + data.y, [
+              ['在系统浏览器打开', () => host('launch', { path: href })],
+            ])
+          break
+        }
         case 'link':
           if (typeof data.href === 'string') {
-            if (data.external) openBrowser(data.href, p, true)
-            else if (typeof data.rawHref === 'string' && m?.path) {
+            if (data.external) {
+              if (webpage(data.href)) openBrowser(data.href, p, true)
+            } else if (typeof data.rawHref === 'string' && m?.path) {
               const [filePart, ...hashParts] = data.rawHref.split('#')
               const heading = decode(hashParts.join('#'))
               if (!filePart) break
@@ -365,7 +376,21 @@ export function HtmlReader({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [d?.channel, m, p, post, pushNotes, zoom, darkFilter, setOffset, setOutlineItems, toggleOutline, findOpen, sel, bubble])
+  }, [
+    d?.channel,
+    m,
+    p,
+    post,
+    pushNotes,
+    zoom,
+    darkFilter,
+    setOffset,
+    setOutlineItems,
+    toggleOutline,
+    findOpen,
+    sel,
+    bubble,
+  ])
 
   const commitTags = () => entryRef.current?.commit()
   const cancelAttach = () => {
@@ -400,7 +425,12 @@ export function HtmlReader({
     note.at = sel.at
     const box = frameRef.current?.getBoundingClientRect()
     const area = wrapRef.current?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight)
-    const rect = new DOMRect((box?.left ?? 0) + sel.rect.left, (box?.top ?? 0) + sel.rect.top, sel.rect.width, sel.rect.height)
+    const rect = new DOMRect(
+      (box?.left ?? 0) + sel.rect.left,
+      (box?.top ?? 0) + sel.rect.top,
+      sel.rect.width,
+      sel.rect.height,
+    )
     if (write) {
       const existing = m.notes.findLast((item) => item.at === note.at && item.quote === note.quote)
       setBubble({ note: existing ?? note, ...point({ rect, area }), draft: !existing })
@@ -472,7 +502,12 @@ export function HtmlReader({
   const area = wrapRef.current?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight)
   const selOrigin = sel
     ? {
-        rect: new DOMRect((box?.left ?? 0) + sel.rect.left, (box?.top ?? 0) + sel.rect.top, sel.rect.width, sel.rect.height),
+        rect: new DOMRect(
+          (box?.left ?? 0) + sel.rect.left,
+          (box?.top ?? 0) + sel.rect.top,
+          sel.rect.width,
+          sel.rect.height,
+        ),
         area,
       }
     : null
@@ -531,9 +566,6 @@ export function HtmlReader({
         >
           <ExternalLink />
         </Btn>
-        <span className="docBadge html" title="HTML 文件以只读交互方式打开，支持批注与云端同步">
-          HTML · 交互
-        </span>
       </div>
 
       <div className="htmlBody" ref={wrapRef}>

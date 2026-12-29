@@ -21,7 +21,7 @@ sealed class BrowserHost
     CoreWebView2Environment browserEnv;
     Task<CoreWebView2Environment> creatingEnv;
     readonly Dictionary<string, WebView2> views = new Dictionary<string, WebView2>(StringComparer.Ordinal);
-    readonly HashSet<string> pending = new HashSet<string>(StringComparer.Ordinal);
+    readonly Dictionary<string, string> pending = new Dictionary<string, string>(StringComparer.Ordinal);
 
     public BrowserHost(Form owner, Action<object> emit)
     {
@@ -75,18 +75,22 @@ sealed class BrowserHost
         if (!String.IsNullOrEmpty(url) && !AllowedUrl(url))
             throw new IOException("内置浏览器仅支持 http:// 或 https:// 网页地址");
         WebView2 view;
+        if (pending.ContainsKey(id))
+        {
+            pending[id] = url;
+            return true;
+        }
         if (views.TryGetValue(id, out view))
         {
             if (!String.IsNullOrEmpty(url) && view.CoreWebView2 != null)
                 view.CoreWebView2.Navigate(url);
             return true;
         }
-        if (pending.Contains(id)) return true;
-        pending.Add(id);
+        pending[id] = url;
         try
         {
             var env = await EnsureEnv();
-            if (owner.IsDisposed || !pending.Contains(id)) return false;
+            if (owner.IsDisposed || !pending.ContainsKey(id)) return false;
             view = new WebView2 { Visible = false, Bounds = new Rectangle(0, 0, 100, 100) };
             owner.Controls.Add(view);
             view.BringToFront();
@@ -156,7 +160,7 @@ sealed class BrowserHost
                     emit(new { action = "browserShortcut", data = shortcut });
                 }
             };
-            if (!String.IsNullOrEmpty(url)) core.Navigate(url);
+            if (pending.TryGetValue(id, out url) && !String.IsNullOrEmpty(url)) core.Navigate(url);
             return true;
         }
         finally

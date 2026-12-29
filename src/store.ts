@@ -119,6 +119,8 @@ type Session = {
   library: boolean
   side: 'left' | 'right'
   outer: boolean
+  dock?: string
+  dockOrder?: number
   width: number
   prefs: Prefs
   shortcuts?: import('./shortcuts').Overrides
@@ -365,7 +367,8 @@ export function ask(title: string, message = '', initial?: string, options?: str
 }
 const pending: Record<string, Draft> = {}
 export const recoveryDraft = (id: string): Readonly<Draft> => pending[id]
-export const dirty = (d: Doc) => !!d && d.kind === 'md' && (d.text !== d.clean?.text || (!meta(d.id).path && !!d.text))
+export const dirty = (d: Doc) =>
+  !!d && d.kind === 'md' && (d.text !== d.clean?.text || (!meta(d.id).path && !!d.text))
 // Keep untouched recovery drafts in workspace snapshots. Only an edit or
 // an explicit save should let them replace the source file.
 const needsWrite = (d: Doc) => dirty(d) && !d.review
@@ -642,7 +645,9 @@ function applyRefresh(d: Doc, data: FileData) {
   stamps.delete(d)
   if (d.kind !== 'md') {
     const versionedUrl =
-      data.url && data.hash ? data.url + (data.url.includes('?') ? '&' : '?') + 'v=' + data.hash.slice(0, 12) : data.url
+      data.url && data.hash
+        ? data.url + (data.url.includes('?') ? '&' : '?') + 'v=' + data.hash.slice(0, 12)
+        : data.url
     Object.assign(d, {
       hash: data.hash,
       encoding: data.encoding,
@@ -721,7 +726,11 @@ export async function relink(id: string) {
     const [path] = await choose(false, false, dir(prior), wantKind)
     if (!path) return
     if (wantKind && docKind(path) !== wantKind)
-      return toast('请选择相同类型的文件（' + (wantKind === 'pdf' ? 'PDF' : wantKind === 'html' ? 'HTML' : 'Markdown') + '）')
+      return toast(
+        '请选择相同类型的文件（' +
+          (wantKind === 'pdf' ? 'PDF' : wantKind === 'html' ? 'HTML' : 'Markdown') +
+          '）',
+      )
     const current = () => {
       const other = known(path)
       if (meta(id) === m && docs[id] === d && dirty(d)) toast('请先另存当前修改')
@@ -1295,6 +1304,7 @@ export async function open(
   if (p.browser) {
     void host('browserClose', { paneId: p.id }).catch(() => {})
     delete p.browser
+    delete p.browserFor
   }
   if (p.doc) p.memory[p.doc] = view(p)
   if (batch && batch.length > 1) {
@@ -1602,7 +1612,13 @@ export async function create(parent = s.tree[0], p = active()) {
   }
 }
 export function mode(p: Pane, m: Mode) {
-  if (p.mode === m || p.browser || docs[p.doc]?.missing || (m !== 'read' && docs[p.doc]?.kind !== 'md') || waitForInsertion(p))
+  if (
+    p.mode === m ||
+    p.browser ||
+    docs[p.doc]?.missing ||
+    (m !== 'read' && docs[p.doc]?.kind !== 'md') ||
+    waitForInsertion(p)
+  )
     return
   const id = p.doc,
     leaving = m === 'read' && (needsWrite(docs[id]) || docs[id]?.busy)
@@ -1627,14 +1643,26 @@ function slot(l: Layout, id: string): { pane: Pane } | undefined {
   if ('pane' in l) return l.pane.id === id ? l : undefined
   return slot(l.a, id) ?? slot(l.b, id)
 }
-export function exchange(from: string, to: string) {
+export function exchange(from: string, to: string, edge?: 'top' | 'bottom' | 'left' | 'right') {
   const a = slot(s.layout, from),
     b = slot(s.layout, to)
   if (!a || !b || a === b) return
   capture()
   const source = a.pane
-  a.pane = b.pane
-  b.pane = source
+  if (edge) {
+    const rest = cut(s.layout, from)!
+    const before = edge === 'top' || edge === 'left'
+    s.layout = cut(rest, to, {
+      id: uid(),
+      axis: edge === 'left' || edge === 'right' ? 'row' : 'column',
+      ratio: 0.5,
+      a: before ? a : b,
+      b: before ? b : a,
+    })!
+  } else {
+    a.pane = b.pane
+    b.pane = source
+  }
   if (s.active === source.id) change()
   else select(source)
 }
@@ -1663,15 +1691,30 @@ export function rememberBrowserUrl(url: string, title = '') {
   if (!/^https?:\/\//i.test(url)) return
   const list = (s.browserHistory ??= []).filter((item) => item.url !== url)
   list.unshift({ url, title: title || url, time: Date.now() })
-  if (list.length > 12) list.length = 12
-  schedule()
+  s.browserHistory = list.slice(0, 12)
+  schedule('scroll')
 }
 export function openBrowser(url = '', p = active(), splitMode = false) {
   capture()
+  // Subsequent links from the same document pane share one navigation history.
+  if (url && splitMode) {
+    const views = panes(s.layout)
+    const target =
+      views.find((v) => v.browser && v.browserFor === p.id) ?? views.find((v) => v.browser && !v.browser.url)
+    if (target) {
+      target.browserFor = p.id
+      target.browser = { url, title: '' }
+      ui.maximizedPane = ''
+      select(target)
+      change()
+      return
+    }
+  }
   if (splitMode && (p.doc || p.browser)) {
     const next = pane()
     next.doc = ''
     next.browser = { url, title: '' }
+    if (!p.browser) next.browserFor = p.id
     s.layout = cut(s.layout, p.id, { id: uid(), axis: 'row', ratio: 0.5, a: { pane: p }, b: { pane: next } })!
     ui.maximizedPane = ''
     s.started = true
@@ -1731,11 +1774,39 @@ export async function saveBrowserPage(paneId: string) {
     warn(e)
   }
 }
+function removePane(p: Pane) {
+  const index = panes(s.layout).findIndex((row) => row.id === p.id)
+  s.layout = cut(s.layout, p.id)!
+  const remaining = panes(s.layout)
+  if (ui.maximizedPane === p.id || remaining.length <= 1) ui.maximizedPane = ''
+  for (const item of [s, ...remaining]) {
+    if (item.dock === p.id) delete item.dock
+  }
+  for (const item of remaining) if (item.browserFor === p.id) delete item.browserFor
+  if (remaining.length === 1 && (s.dock || remaining[0].dock)) {
+    const last = remaining[0]
+    const libraryInside = s.dock === last.id
+    const outlineInside = last.dock !== 'window'
+    s.outer = libraryInside === outlineInside ? (s.dockOrder ?? 0) <= (last.dockOrder ?? 0) : !libraryInside
+    for (const item of [s, last]) {
+      delete item.dock
+      delete item.dockOrder
+    }
+  }
+  if (s.active === p.id) {
+    s.active = (remaining[index] ?? remaining.at(-1)!).id
+    ui.selected = []
+    followLibrary(active().doc)
+  }
+  change()
+}
+
 export async function close(p: Pane) {
   cancelOpen(p)
   if (p.browser) {
     void host('browserClose', { paneId: p.id }).catch(() => {})
     delete p.browser
+    delete p.browserFor
     if (panes(s.layout).length === 1) {
       ui.maximizedPane = ''
       p.doc = ''
@@ -1743,16 +1814,7 @@ export async function close(p: Pane) {
       change()
       return
     }
-    const index = panes(s.layout).findIndex((row) => row.id === p.id)
-    s.layout = cut(s.layout, p.id)!
-    if (ui.maximizedPane === p.id || panes(s.layout).length <= 1) ui.maximizedPane = ''
-    if (s.active === p.id) {
-      const remaining = panes(s.layout)
-      s.active = (remaining[index] ?? remaining.at(-1)!).id
-      ui.selected = []
-      followLibrary(active().doc)
-    }
-    change()
+    removePane(p)
     return
   }
   const id = p.doc
@@ -1762,16 +1824,7 @@ export async function close(p: Pane) {
     if (id && (waitForInsertion(p) || !(await readyToLeave(p)))) return
     if (p.doc !== id || !panes(s.layout).includes(p) || waitForInsertion(p)) return
     if (panes(s.layout).length === 1) return close(p)
-    const index = panes(s.layout).findIndex((row) => row.id === p.id)
-    s.layout = cut(s.layout, p.id)!
-    if (ui.maximizedPane === p.id || panes(s.layout).length <= 1) ui.maximizedPane = ''
-    if (s.active === p.id) {
-      const remaining = panes(s.layout)
-      s.active = (remaining[index] ?? remaining.at(-1)!).id
-      ui.selected = []
-      followLibrary(active().doc)
-    }
-    change()
+    removePane(p)
   }
   // Explicitly closing the last view releases its clean cache. Navigating
   // back and forth in a pane still keeps the fast in-memory path.
@@ -2065,7 +2118,9 @@ export async function boot() {
     // Do not import the whole records cache or revive an explicit removal.
     const unlisted = opened
       .map(meta)
-      .filter((m) => m?.path && supported(m.path) && !m.removedFromLibrary && (legacy || !docs[m.id]?.missing))
+      .filter(
+        (m) => m?.path && supported(m.path) && !m.removedFromLibrary && (legacy || !docs[m.id]?.missing),
+      )
     if (unlisted.length && insertRecords(unlisted)) migrated = true
     for (const [id, d] of Object.entries(pending))
       if (!docs[id]?.missing && docs[id]?.text === d.text) delete pending[id]

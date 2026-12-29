@@ -423,6 +423,13 @@ div.filename {
   position: absolute;
   inset: -3px;
 }
+.split > i.adjusting,
+.sizer.adjusting {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  will-change: transform;
+  z-index: 12;
+}
 .split > i:hover,
 .sizer:hover {
   background: var(--accent);
@@ -437,6 +444,12 @@ div.filename {
   --sidebar-ratio: 0.29;
   max-width: calc(100% * var(--sidebar-ratio));
   background: var(--panel);
+}
+.pane:has(> .sidebar:nth-of-type(3)),
+.work:has(> .sidebar:nth-of-type(3)) {
+  & > .sidebar:not(.transient) {
+    max-width: 19%;
+  }
 }
 .sidebar.left {
   border-right: 1px solid var(--edge);
@@ -563,6 +576,9 @@ div.filename {
 }
 .right .sizer {
   left: -2px;
+}
+.draggingLayout {
+  user-select: none;
 }
 .dragging * {
   user-select: none !important;
@@ -1064,6 +1080,21 @@ body.movingPane::after {
     scale: 1;
   }
 }
+.pane[data-exchange='left']::after {
+  right: 50%;
+}
+.pane[data-exchange='right']::after {
+  left: 50%;
+}
+.pane[data-exchange='top']::after {
+  bottom: 50%;
+}
+.pane[data-exchange='bottom']::after {
+  top: 50%;
+}
+.pane[data-exchange]:not([data-exchange=''])::after {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
 button[aria-haspopup='true'][aria-expanded='true'] {
   color: var(--accent);
   background: var(--tint);
@@ -1076,6 +1107,7 @@ button[aria-haspopup='true'][aria-expanded='true'] {
 .scroll {
   position: relative;
   overflow-anchor: none;
+  will-change: scroll-position;
 }
 .center:before {
   content: '';
@@ -1109,7 +1141,13 @@ button[aria-haspopup='true'][aria-expanded='true'] {
 /* Keep the document ends for native Home/End, and the hovered group for
    clicks that arrive before the first paint after a scrollbar jump. */
 @supports (contain-intrinsic-block-size: auto none) {
-  .paper[data-measured] .paperGroup[data-plain]:not(:first-child, :last-child, :hover, :active) {
+  .paper[data-measured]
+    .paperGroup:is([data-plain], [data-static][style*='contain-intrinsic-block-size']):not(
+      :first-child,
+      :last-child,
+      :hover,
+      :active
+    ) {
     content-visibility: auto;
   }
 }

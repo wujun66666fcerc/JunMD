@@ -17,12 +17,14 @@ export function Rail({ view, label }: { view: React.RefObject<HTMLDivElement | n
     function update() {
       const size = sc!.clientHeight,
         limit = sc!.scrollHeight - size
-      track.hidden = limit <= 0
+      const y = sc!.scrollTop
+      if (track.hidden !== limit <= 0) track.hidden = limit <= 0
       if (limit <= 0) return
-      const h = Math.min(size * 0.8, Math.max(52, (size * size) / sc!.scrollHeight))
+      const h = Math.min(size * 0.8, Math.max(52, (size * size) / (limit + size)))
       thumb.style.height = h + 'px'
-      thumb.style.transform = 'translateY(' + ((size - h) * sc!.scrollTop) / limit + 'px)'
-      track.setAttribute('aria-valuenow', String(Math.round((100 * sc!.scrollTop) / limit)))
+      thumb.style.transform = 'translateY(' + ((size - h) * y) / limit + 'px)'
+      const position = String(Math.round((100 * y) / limit))
+      if (track.getAttribute('aria-valuenow') !== position) track.setAttribute('aria-valuenow', position)
     }
     function wheel(e: WheelEvent) {
       e.preventDefault()
@@ -32,8 +34,9 @@ export function Rail({ view, label }: { view: React.RefObject<HTMLDivElement | n
     obs.observe(sc)
     if (sc.firstElementChild) obs.observe(sc.firstElementChild)
     sc.addEventListener('scroll', update)
+    // The observer runs before first paint, after the parent has restored
+    // cached group heights. Reading scrollHeight here would lay out every block.
     track.addEventListener('wheel', wheel, { passive: false })
-    update()
     return () => {
       obs.disconnect()
       sc.removeEventListener('scroll', update)

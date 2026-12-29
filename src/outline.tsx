@@ -59,7 +59,7 @@ export function useOutline(
     else if (entry?.doc !== p.doc) setEntry({ doc: p.doc, empty })
   }, [editing, p.doc, entry, empty])
   const plain = editing && entry?.doc === p.doc ? entry.empty : empty
-  const transient = ui.focus || (multi && (compact || plain))
+  const transient = ui.focus || (multi && ((!p.dock && compact) || plain))
   const [peek, setPeek] = useState<{ doc: string; focus: boolean }>()
   const here = peek?.doc === p.doc && s.active === p.id
   const showOutline = ready && (transient ? here && peek?.focus === ui.focus : p.outline)
@@ -79,7 +79,8 @@ export function useOutline(
   function toggleOutline(keyboard: boolean) {
     if (!ready) return
     if (showOutline) {
-      if (transient || paneRef.current?.querySelector('.outline')?.contains(document.activeElement)) dismiss()
+      if (transient || document.activeElement?.closest<HTMLElement>('.outline')?.dataset.owner === p.id)
+        dismiss()
     } else {
       restore.current = document.activeElement as HTMLElement
       focusOnOpen.current = keyboard
@@ -94,7 +95,10 @@ export function useOutline(
   useLayoutEffect(() => {
     if (!showOutline || !focusOnOpen.current) return
     focusOnOpen.current = false
-    const panel = paneRef.current!.querySelector('.outline')!
+    const panel = [...document.querySelectorAll<HTMLElement>('.outline[data-owner]')].find(
+      (el) => el.dataset.owner === p.id,
+    )
+    if (!panel) return
     const target =
       panel.querySelector<HTMLElement>('.heading.current > button:last-child') ||
       panel.querySelector<HTMLElement>('.heading > button:last-child') ||
@@ -309,6 +313,7 @@ function Outline({
           const i = indexOf(e.target)
           if (!items[i]) return
           if ((e.target as Element).closest('.btn')) return toggle(i)
+          select(p)
           actions[p.id]?.jump({ offset: items[i].from, remember: true, focus: e.detail === 0 })
           dismiss?.(true)
         }}

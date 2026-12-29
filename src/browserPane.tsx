@@ -1,18 +1,8 @@
-import {
-  ArrowLeft,
-  ArrowRight,
-  BookmarkPlus,
-  ExternalLink,
-  Globe,
-  Quote,
-  RotateCw,
-  X,
-} from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookmarkPlus, ExternalLink, Globe, Quote, RotateCw, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { copyText, host, messages } from './bridge'
 import { Btn } from './common'
 import type { Pane } from './model'
-import { resolveKey } from './shortcuts'
 import {
   actions,
   active,
@@ -63,23 +53,33 @@ function anyOverlayOpen() {
     ui.tour ||
     ui.pendingTree ||
     document.body.classList.contains('draggingLayout') ||
-    document.body.classList.contains('movingPane')
+    document.body.classList.contains('movingPane') ||
+    document.body.classList.contains('docking')
   )
 }
 
 let layoutFrame = 0
+let lastLayout = ''
 let listenersInstalled = false
 
 export function syncBrowserLayouts() {
-  cancelAnimationFrame(layoutFrame)
+  if (layoutFrame) return
   layoutFrame = requestAnimationFrame(() => {
+    layoutFrame = 0
     const viewports = [...document.querySelectorAll<HTMLElement>('.browserViewport[data-browser-pane]')]
-    if (!viewports.length) return
+    if (!viewports.length) {
+      lastLayout = ''
+      return
+    }
     const occluded = anyOverlayOpen()
     const views = viewports.map((el) => {
+      if (occluded) return { id: el.dataset.browserPane!, x: 0, y: 0, width: 0, height: 0, visible: false }
       const rect = el.getBoundingClientRect()
       const slot = el.closest<HTMLElement>('.paneSlot')
-      const hidden = !el.checkVisibility({ visibilityProperty: true }) || (slot ? slot.hidden : false)
+      const hidden =
+        !el.checkVisibility({ visibilityProperty: true }) ||
+        slot?.hidden ||
+        slot?.hasAttribute('data-settling')
       return {
         id: el.dataset.browserPane!,
         x: rect.left,
@@ -89,7 +89,13 @@ export function syncBrowserLayouts() {
         visible: !occluded && !hidden && rect.width >= 8 && rect.height >= 8,
       }
     })
-    void host('browserLayout', { vw: window.innerWidth, vh: window.innerHeight, views }).catch(() => {})
+    const bounds = { vw: window.innerWidth, vh: window.innerHeight, views }
+    const key = JSON.stringify(bounds)
+    if (key === lastLayout) return
+    lastLayout = key
+    void host('browserLayout', bounds).catch(() => {
+      lastLayout = ''
+    })
   })
 }
 
@@ -115,7 +121,7 @@ export function installBrowserEvents() {
       if (data.canForward !== undefined) state.canForward = data.canForward
       if (data.error !== undefined) state.error = data.error
       runtimeMap.set(data.id, state)
-      const paneEl = document.querySelector(`[data-pane="${data.id}"]`)
+      const paneEl = document.querySelector(`[data-pane="${CSS.escape(data.id)}"]`)
       if (paneEl) {
         const event = new CustomEvent('junmd-browser-update', { detail: { ...data, ...state } })
         paneEl.dispatchEvent(event)
@@ -148,7 +154,6 @@ export function installBrowserEvents() {
   })
 
   window.addEventListener('resize', syncBrowserLayouts)
-  void resolveKey
 }
 
 export function BrowserLayoutSync() {
@@ -177,16 +182,17 @@ export function BrowserPane({ p }: { p: Pane }) {
   const occluded = anyOverlayOpen()
 
   useEffect(() => {
+    // Redirects and history changes update the current state in place.
+    // An explicit navigation supplies a new state object.
     setAddress(browser.url)
-  }, [browser.url])
-
-  // Open or navigate the child WebView2 only when a real URL is requested.
-  useEffect(() => {
     if (!browser.url) return
     host('browserOpen', { paneId: p.id, url: browser.url })
-      .then(() => syncBrowserLayouts())
+      .then(() => {
+        lastLayout = ''
+        syncBrowserLayouts()
+      })
       .catch(warn)
-  }, [p.id, browser.url])
+  }, [p.id, browser])
 
   // Receive host navigation state updates for this pane.
   useEffect(() => {
@@ -194,15 +200,17 @@ export function BrowserPane({ p }: { p: Pane }) {
     if (!paneEl) return
     const onUpdate = (e: Event) => {
       const detail = (e as CustomEvent).detail as RuntimeState & { url?: string; title?: string }
-      if (detail.url && /^https?:\/\//i.test(detail.url)) {
+      if (p.browser !== browser) return
+      if (detail.url && /^https?:\/\//i.test(detail.url) && browser.url !== detail.url) {
         browser.url = detail.url
         if (document.activeElement !== urlInputRef.current) setAddress(detail.url)
-        rememberBrowserUrl(detail.url, detail.title || browser.title || detail.url)
       }
-      if (typeof detail.title === 'string') {
+      if (typeof detail.title === 'string' && browser.title !== detail.title) {
         browser.title = detail.title
         emit()
       }
+      if (browser.url && !detail.loading && !detail.error && detail.url)
+        rememberBrowserUrl(browser.url, browser.title)
       setRuntime({
         loading: detail.loading,
         canBack: detail.canBack,
@@ -221,11 +229,15 @@ export function BrowserPane({ p }: { p: Pane }) {
     syncBrowserLayouts()
     const observer = new ResizeObserver(() => syncBrowserLayouts())
     observer.observe(el)
+    const slot = el.closest('.paneSlot')
+    const movement = new MutationObserver(() => syncBrowserLayouts())
+    if (slot) movement.observe(slot, { attributes: true, attributeFilter: ['data-settling'] })
     return () => {
+      movement.disconnect()
       observer.disconnect()
       syncBrowserLayouts()
     }
-  }, [browser.url, occluded, ui.maximizedPane])
+  }, [p.id])
 
   useEffect(() => {
     actions[p.id] = {
@@ -255,13 +267,8 @@ export function BrowserPane({ p }: { p: Pane }) {
   function navigate(raw: string) {
     const targetUrl = normalizeUrl(raw)
     if (!targetUrl) return
-    browser.url = targetUrl
-    setAddress(targetUrl)
-    rememberBrowserUrl(targetUrl, browser.title || targetUrl)
+    p.browser = { url: targetUrl, title: '' }
     change()
-    host('browserOpen', { paneId: p.id, url: targetUrl })
-      .then(() => syncBrowserLayouts())
-      .catch(warn)
   }
 
   async function saveSnapshot() {

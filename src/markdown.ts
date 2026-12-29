@@ -692,6 +692,16 @@ function closedFence(token: Token) {
   return token.map[1] - token.map[0] === lines + 2
 }
 
+// Look through Markdown tokens, so examples nested in longer code fences
+// keep their original outer language.
+export function pastedDiagrams(text: string) {
+  if (!/^ {0,3}(?:`{3,}|~{3,})[ \t]*mermaid\b/im.test(text)) return []
+  return md
+    .parse(text, {})
+    .filter((t) => closedFence(t) && /^mermaid(?:\s|$)/i.test(t.info.trim()))
+    .map((t) => t.content)
+}
+
 export function labelPastedFences(source: string) {
   if (!source.includes('```') && !source.includes('~~~')) return source
   // Parse real fences so an inner example cannot relabel a literal line
@@ -957,7 +967,7 @@ const previews = new Map<
   string,
   { text: string; base: string; held?: object; blocks: Block[]; cost: number }
 >()
-const budget = 4_000_000
+const budget = 12_000_000
 export function preview(text: string, id: string) {
   const base = folder(id)
   const held = docs[id]?.heldImages
@@ -1028,6 +1038,11 @@ export function diagrams(root: HTMLElement, dark: boolean) {
       return showDiagramProblem(el, undefined, '请在源码中输入 Mermaid 语句，例如 flowchart LR。', true)
     serial = serial.then(async () => {
       if (!el.isConnected) return
+      // Let the compositor and pending user input run between diagrams.
+      if (engine && root.classList.contains('paper')) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        if (!el.isConnected) return
+      }
       try {
         engine ||= (await import('mermaid')).default
         engine.initialize({

@@ -64,7 +64,16 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
 `
   ;(document.head || document.documentElement).appendChild(style)
 
-  const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION'])
+  const skipTags = new Set([
+    'SCRIPT',
+    'STYLE',
+    'NOSCRIPT',
+    'TEMPLATE',
+    'TEXTAREA',
+    'INPUT',
+    'SELECT',
+    'OPTION',
+  ])
 
   function visibleTextNodes(root: Node = document.body || document.documentElement) {
     const nodes: Text[] = []
@@ -150,7 +159,7 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
       for (const node of nodes) {
         const end = pos + node.length
         let fragment: DocumentFragment | undefined
-        for (let at = pos; at < end; ) {
+        for (let at = pos; at < end;) {
           if (stack.length) stack = stack.filter((seg) => seg.to > at)
           while (next < spans.length && spans[next].from <= at) {
             stack.push(spans[next++])
@@ -260,7 +269,9 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
   }
 
   function flashNote(id: string) {
-    const marks = [...document.querySelectorAll<HTMLElement>(`mark.junmd-mark[data-note="${CSS.escape(id)}"]`)]
+    const marks = [
+      ...document.querySelectorAll<HTMLElement>(`mark.junmd-mark[data-note="${CSS.escape(id)}"]`),
+    ]
     if (!marks.length) return
     marks[0].scrollIntoView({ block: 'center', behavior: 'auto' })
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -296,7 +307,14 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
       at,
       before: idx.plain.slice(Math.max(0, at - 40), at),
       after: idx.plain.slice(at + quote.length, at + quote.length + 40),
-      rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+      rect: {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      },
     })
   }
 
@@ -305,6 +323,13 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
   })
   document.addEventListener('keyup', (e) => {
     if (e.shiftKey) window.setTimeout(sendSelection, 10)
+  })
+
+  document.addEventListener('contextmenu', (e) => {
+    const link = (e.target as Element | null)?.closest<HTMLAnchorElement>('a[href]')
+    if (!link || !/^https?:/i.test(link.href) || link.origin === location.origin) return
+    e.preventDefault()
+    send({ type: 'linkMenu', href: link.href, x: e.clientX, y: e.clientY })
   })
 
   document.addEventListener('click', (e) => {
@@ -337,7 +362,14 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
       send({
         type: 'openNote',
         id: mark.dataset.note,
-        rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+        rect: {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
       })
     }
   })
@@ -437,7 +469,9 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
         break
       }
       case 'scrollHeadingText': {
-        const want = String(data.title || '').trim().toLowerCase()
+        const want = String(data.title || '')
+          .trim()
+          .toLowerCase()
         const el = [...document.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')].find(
           (h) => (h.innerText || h.textContent || '').trim().toLowerCase() === want,
         )

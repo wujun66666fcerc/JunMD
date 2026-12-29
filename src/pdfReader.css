@@ -53,25 +53,13 @@
   color: var(--muted);
   white-space: nowrap;
 }
-.docBadge {
-  margin-left: auto;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  white-space: nowrap;
-  flex: none;
-  letter-spacing: 0.02em;
+.pdfLink {
+  position: absolute;
+  z-index: 3;
+}
+.pdfLink:hover,
+.pdfLink:focus-visible {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-.docBadge.pdf {
-  background: color-mix(in srgb, var(--type-pdf, #b84a39) 13%, transparent);
-  color: var(--type-pdf, #b84a39);
-}
-.docBadge.html {
-  background: color-mix(in srgb, var(--type-html, #2f6db5) 13%, transparent);
-  color: var(--type-html, #2f6db5);
 }
 .pdfBody {
   flex: 1;
@@ -109,7 +97,9 @@
 .pdfPage {
   position: relative;
   background: #fff;
-  box-shadow: 0 2px 10px #162e3816, 0 0 0 1px color-mix(in srgb, var(--edge) 90%, transparent);
+  box-shadow:
+    0 2px 10px #162e3816,
+    0 0 0 1px color-mix(in srgb, var(--edge) 90%, transparent);
   border-radius: 3px;
   overflow: hidden;
   user-select: text;
@@ -224,11 +214,6 @@
   padding: 0 5px;
   margin-right: 6px;
   vertical-align: baseline;
-}
-@container (max-width: 520px) {
-  .pdfBar .docBadge {
-    display: none;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .pdfPageNumber {

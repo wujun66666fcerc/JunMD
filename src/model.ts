@@ -66,6 +66,9 @@ export type View = { doc: string; mode: Mode; spot: Spot; fold: number[] }
 export type Pane = View & {
   id: string
   browser?: BrowserState
+  browserFor?: string
+  dock?: string
+  dockOrder?: number
   outline: boolean
   side: Side
   width: number
@@ -369,6 +372,10 @@ export function image(s: string) {
   if (/^data:image\//i.test(s)) return true
   const path = /^https?:/i.test(s) ? s.split(/[?#]/, 1)[0] : s
   return /\.(png|svg|jpg|jpeg|gif|bmp|webp|ico|avif|jfif)$/i.test(path)
+}
+export function webpage(value: string) {
+  if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) return false
+  return !/(^|\.)junmd\.test\.?$/i.test(new URL(value).hostname)
 }
 export const web = (s: string) => /^(https?:|mailto:|data:image\/)/i.test(s)
 export function decode(s: string) {

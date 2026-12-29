@@ -50,6 +50,7 @@ fs.writeFileSync(
   <p id="intro">这是一段可用于批注测试的 HTML 正文，支持网页交互与划线笔记。</p>
   <p>安全状态：<strong id="isolation">checking</strong></p>
   <button id="inc">点击计数</button> <span id="count">0</span>
+  <a href="https://example.org/manual">手册</a>
   <h2>选项卡区域</h2>
   <div>
     <button class="tab" data-tab="p1">标签一</button>
@@ -71,12 +72,22 @@ try {
 
   const frame = page.frameLocator('.htmlFrame')
   await frame.locator('#isolation').waitFor()
-  await page.waitForFunction(() => {
-    const f = document.querySelector('.htmlFrame')?.contentDocument
-    return true
-  }).catch(() => {})
+  assert.equal(await page.locator('.docBadge').count(), 0)
+  await frame.getByText('手册').click({ button: 'right' })
+  await page.getByText('在系统浏览器打开', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await page
+    .waitForFunction(() => {
+      const f = document.querySelector('.htmlFrame')?.contentDocument
+      return true
+    })
+    .catch(() => {})
   await delay(260)
-  assert.equal(await frame.locator('#isolation').innerText(), 'ISOLATED', 'HTML iframe must stay isolated from host RPC')
+  assert.equal(
+    await frame.locator('#isolation').innerText(),
+    'ISOLATED',
+    'HTML iframe must stay isolated from host RPC',
+  )
 
   // Verify real webpage interactivity: click counter & tab switching.
   await frame.locator('#inc').click()
@@ -136,7 +147,9 @@ try {
   await frame2.locator('mark.junmd-mark[data-note]').waitFor({ timeout: 5000 })
   assert.ok((await app.page.locator('.htmlSideNotes').innerText()).includes('HTML 交互页心得笔记'))
   assert.equal(app.errors.length, 0, 'no page errors: ' + app.errors.join('; '))
-  console.log('PASS htmlReader: isolation, interactivity, outline, highlight+memo, side notes, search, persistence')
+  console.log(
+    'PASS htmlReader: isolation, interactivity, outline, highlight+memo, side notes, search, persistence',
+  )
 } finally {
   await app?.quit()
 }

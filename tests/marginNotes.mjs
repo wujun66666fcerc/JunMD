@@ -483,6 +483,19 @@ try {
   await card(0).press('Home')
   const box = () => card(0).boundingBox()
   const startBox = await box()
+  const resetGrip = async (index, expected) => {
+    await grip(index).dblclick()
+    // Placement is applied on the next animation frame after the React commit.
+    await page.waitForFunction(
+      ({ y, height }) => {
+        const rect = document.querySelector('[data-memo="n0"] button').getBoundingClientRect()
+        return rect.y === y && rect.height === height
+      },
+      expected,
+      { timeout: 1200 },
+    )
+    assert.deepEqual(await box(), expected)
+  }
   const dragMemo = async (dy, cancel = false) => {
     const g = await grip(0).boundingBox()
     const x = g.x + g.width / 2,
@@ -520,12 +533,8 @@ try {
   await page.mouse.up()
   await check()
   assert.deepEqual(await card(3).boundingBox(), priority)
-  await grip(3).dblclick()
-  await delay(90)
-  assert.deepEqual(await box(), grown)
-  await grip(0).dblclick()
-  await delay(90)
-  assert.deepEqual(await box(), startBox)
+  await resetGrip(3, grown)
+  await resetGrip(0, startBox)
   await grip(0).press('Home')
   const min = await box()
   assert.ok(min.height < startBox.height)
@@ -534,9 +543,7 @@ try {
   await grip(0).press('End')
   await check()
   assert.ok((await box()).height > grown.height)
-  await grip(0).dblclick()
-  await delay(90)
-  assert.deepEqual(await box(), startBox)
+  await resetGrip(0, startBox)
   console.log(
     'PASS complete memo, wheel isolation, live resize, cancel, keyboard and reset',
     startBox.height,

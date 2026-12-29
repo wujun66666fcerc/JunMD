@@ -654,7 +654,8 @@ export function useLive(
       if (changed && !c.pairComposition(from, to, e.data)) update(c, op)
     }
     window.addEventListener('keydown', prepare, true)
-    for (const type of boundaries) window.addEventListener(type, flushProjection, true)
+    for (const type of boundaries)
+      window.addEventListener(type, flushProjection, { capture: true, passive: true })
     root.addEventListener('keydown', down)
     root.addEventListener('beforeinput', input)
     root.addEventListener('compositionstart', start)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib'
 import { launch, root } from './driver.mjs'
 
 const dir = fs.mkdtempSync(path.join(root, 'pdf-reader-'))
@@ -21,6 +21,19 @@ for (const [title, body] of texts) {
   page.drawText(title, { x: 60, y: 760, size: 22, font: bold, color: rgb(0.08, 0.25, 0.23) })
   page.drawText(body, { x: 60, y: 700, size: 14, font, color: rgb(0.15, 0.18, 0.2) })
 }
+const pdfPages = pdfDoc.getPages()
+pdfPages[0].node.set(
+  PDFName.of('Annots'),
+  pdfDoc.context.obj([
+    {
+      Type: 'Annot',
+      Subtype: 'Link',
+      Rect: [60, 635, 150, 655],
+      A: { S: 'URI', URI: PDFString.of('https://example.org/manual') },
+    },
+    { Type: 'Annot', Subtype: 'Link', Rect: [60, 605, 150, 625], Dest: [pdfPages[1].ref, 'Fit'] },
+  ]),
+)
 fs.writeFileSync(pdfFile, await pdfDoc.save())
 
 let app
@@ -34,6 +47,15 @@ try {
   assert.equal(await page.locator('.sourceToggle').count(), 0, 'PDF must not show source toggle')
   assert.equal(await page.locator('.saveDot').count(), 0, 'PDF must never show unsaved dot')
   assert.equal(await page.locator('.pdfPageCount').innerText(), '/ 2')
+
+  assert.equal(await page.locator('.docBadge').count(), 0)
+  await page.locator('.pdfLink').first().click({ button: 'right' })
+  await page.getByText('在系统浏览器打开', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.pdfLink').nth(1).click()
+  await page.waitForFunction(() => document.querySelector('[aria-label="当前页码"]').value === '2')
+  await page.getByRole('button', { name: '上一页', exact: true }).click()
+  await delay(300)
 
   // Keyboard shortcuts for edit/source must stay read-only.
   await page.keyboard.press('Control+e')
@@ -109,7 +131,9 @@ try {
   assert.equal(rec.notes[0].page, 1)
   assert.equal(rec.notes[0].memo, 'PDF first page memo')
   assert.equal(app.errors.length, 0, 'no page errors: ' + app.errors.join('; '))
-  console.log('PASS pdfReader: read-only, selection highlight, memo bubble, page jump, search, export options, persistence')
+  console.log(
+    'PASS pdfReader: read-only, selection highlight, memo bubble, page jump, search, export options, persistence',
+  )
 } finally {
   await app?.quit()
 }

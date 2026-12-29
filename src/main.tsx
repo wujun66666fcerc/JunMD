@@ -21,7 +21,7 @@ import {
 import React, { useEffect, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { dropped, host, pasteInto, practicing } from './bridge'
-import { Btn, Menu, Question, Welcome, drag } from './common'
+import { Btn, Menu, Question, Welcome, resizeLayout } from './common'
 import { PaneView } from './editor'
 import { OutlineButton } from './outline'
 import { DocumentTitle } from './documentTitle'
@@ -74,6 +74,12 @@ import { installHints } from './hints'
 // Moving even a keyed DOM subtree can reset native scroll offsets and selection.
 // Keep mount order stable and change only the rectangles assigned to panes.
 function LayoutView({ layout }: { layout: Layout }) {
+  const [, reposition] = React.useReducer((n) => n + 1, 0)
+  const current = snapshot()
+  const content = React.useMemo(
+    () => new Map(panes(layout).map((p) => [p.id, <PaneView p={p} />])),
+    [layout, current],
+  )
   const [order, setOrder] = React.useState(() => panes(layout).map((p) => p.id))
   const views = new Map<string, React.ReactElement>(),
     dividers: React.ReactElement[] = []
@@ -95,7 +101,7 @@ function LayoutView({ layout }: { layout: Layout }) {
               : { left: pct(x), top: pct(y), width: pct(w), height: pct(h), readingOrder: views.size }
           }
         >
-          <PaneView p={l.pane} />
+          {content.get(l.pane.id)}
         </div>,
       )
       return
@@ -120,17 +126,18 @@ function LayoutView({ layout }: { layout: Layout }) {
             const rect = e.currentTarget.parentElement!.getBoundingClientRect(),
               old = l.ratio,
               span = row ? rect.width * w : rect.height * h
-            document.body.classList.add('draggingLayout')
-            drag(
+            const next = (dx: number, dy: number) =>
+              Math.max(0.13, Math.min(0.87, old + (row ? dx : dy) / span))
+            resizeLayout(
               e,
-              (_, __, dx, dy) => {
-                l.ratio = Math.max(0.13, Math.min(0.87, old + (row ? dx : dy) / span))
-                emit()
+              (dx, dy) => {
+                l.ratio = next(dx, dy)
+                reposition()
               },
-              (cancel) => {
-                document.body.classList.remove('draggingLayout')
-                if (cancel) l.ratio = old
+              () => {
+                l.ratio = old
               },
+              (dx, dy) => (next(dx, dy) - old) * span,
             )
           }}
         />,
@@ -264,11 +271,9 @@ function Toolbar() {
             [
               ['查找当前文档', () => actions[p.id]?.find(false, 'menu'), hint('find', s.shortcuts)],
               ...(editable
-                ? ([['查找与替换', () => actions[p.id]?.find(true, 'menu'), hint('replace', s.shortcuts)]] as [
-                    string,
-                    () => unknown,
-                    string,
-                  ][])
+                ? ([
+                    ['查找与替换', () => actions[p.id]?.find(true, 'menu'), hint('replace', s.shortcuts)],
+                  ] as [string, () => unknown, string][])
                 : []),
               ['全库搜索', global, hint('search', s.shortcuts)],
             ],
@@ -288,11 +293,7 @@ function Toolbar() {
       <Btn label="上下分栏" onClick={() => split(p, 'column')}>
         <Rows2 />
       </Btn>
-      <Btn
-        label="内置浏览器"
-        on={!!p.browser}
-        onClick={() => openBrowser('', p, !!(p.doc || p.browser))}
-      >
+      <Btn label="内置浏览器" on={!!p.browser} onClick={() => openBrowser('', p, !!(p.doc || p.browser))}>
         <Globe />
       </Btn>
       {!multi && readable && <OutlineButton p={p} open={p.outline} />}
@@ -556,8 +557,7 @@ window.addEventListener('keydown', (e) => {
     edit: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'read' ? 'edit' : 'read'),
     source: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'raw' ? 'read' : 'raw'),
     find: () => (!p.doc || docs[p.doc]?.missing ? search() : actions[p.id]?.find()),
-    replace: () =>
-      !docs[p.doc]?.missing && actions[p.id]?.find(docs[p.doc]?.kind === 'md'),
+    replace: () => !docs[p.doc]?.missing && actions[p.id]?.find(docs[p.doc]?.kind === 'md'),
     search,
     library: toggleLibrary,
     outline: () => actions[p.id]?.toggleOutline(true),

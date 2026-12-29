@@ -14,9 +14,10 @@ import {
 } from 'lucide-react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { host } from './bridge'
 import { Btn, usePopupPosition } from './common'
 import { MarginNotes } from './marginNotes'
-import { type Mark, type Pane, uid } from './model'
+import { type Mark, type Pane, uid, webpage } from './model'
 import { anchor, positionNotes } from './noteAnchors'
 import {
   colors,
@@ -49,6 +50,8 @@ import {
   docs,
   emit,
   managed,
+  menu,
+  openBrowser,
   meta,
   relink,
   s,
@@ -127,7 +130,7 @@ function annotatePageLayer(layer: HTMLElement, pageNum: number, notes: Mark[]) {
   for (const node of nodes) {
     const end = pos + node.length
     let fragment: DocumentFragment | undefined
-    for (let at = pos; at < end; ) {
+    for (let at = pos; at < end;) {
       if (active.length) active = active.filter((seg) => seg.to > at)
       while (next < spans.length && spans[next].from <= at) {
         active.push(spans[next++])
@@ -258,9 +261,9 @@ export function PdfReader({
   const pagesRef = useRef<HTMLDivElement>(null)
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null)
   const renderTasksRef = useRef<Map<number, RenderTask>>(new Map())
-  const renderedRef = useRef<Map<number, { scale: number; rotation: number; dpr: number; layer: HTMLElement }>>(
-    new Map(),
-  )
+  const renderedRef = useRef<
+    Map<number, { scale: number; rotation: number; dpr: number; layer: HTMLElement }>
+  >(new Map())
   const slotRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const entryRef = useRef<TagEntry>(null)
   const attachRef = useRef<Mark | null>(null)
@@ -458,7 +461,10 @@ export function PdfReader({
         const textLayer = document.createElement('div')
         textLayer.className = 'textLayer'
         textLayer.style.setProperty('--scale-factor', String(viewport.scale))
-        const textContent = await page.getTextContent()
+        const [textContent, annotations] = await Promise.all([
+          page.getTextContent(),
+          page.getAnnotations({ intent: 'display' }).catch(() => []),
+        ])
         if (pdfDocRef.current !== pdfDoc || !pageHost.isConnected) return
         const layer = new pdfjs.TextLayer({
           textContentSource: textContent,
@@ -472,7 +478,43 @@ export function PdfReader({
         eoc.className = 'endOfContent'
         textLayer.append(eoc)
 
-        pageHost.replaceChildren(canvas, textLayer)
+        const links: HTMLElement[] = []
+        for (const a of annotations) {
+          if (a.subtype !== 'Link' || !Array.isArray(a.rect) || a.rect.length !== 4) continue
+          const url = typeof a.url === 'string' && webpage(a.url) ? a.url : ''
+          if (!url && !a.dest) continue
+          const [x, y, x2, y2] = viewport.convertToViewportRectangle(a.rect)
+          const link = document.createElement('a')
+          link.className = 'pdfLink'
+          link.href = '#'
+          link.title = url || '跳转到文档内位置'
+          link.setAttribute('aria-label', link.title)
+          Object.assign(link.style, {
+            left: Math.min(x, x2) + 'px',
+            top: Math.min(y, y2) + 'px',
+            width: Math.abs(x2 - x) + 'px',
+            height: Math.abs(y2 - y) + 'px',
+          })
+          link.onclick = async (e) => {
+            e.preventDefault()
+            if (url) return openBrowser(url, p, true)
+            try {
+              const dest = typeof a.dest === 'string' ? await pdfDoc.getDestination(a.dest) : a.dest
+              if (!Array.isArray(dest)) return
+              const index = typeof dest[0] === 'number' ? dest[0] : await pdfDoc.getPageIndex(dest[0])
+              if (pdfDocRef.current === pdfDoc) actions[p.id]?.jump({ offset: index + 1 })
+            } catch {
+              toast('找不到链接目标')
+            }
+          }
+          if (url)
+            link.oncontextmenu = (e) => {
+              e.preventDefault()
+              menu(e.clientX, e.clientY, [['在系统浏览器打开', () => host('launch', { path: url })]])
+            }
+          links.push(link)
+        }
+        pageHost.replaceChildren(canvas, textLayer, ...links)
         renderedRef.current.set(pageNum, { scale, rotation, dpr, layer: textLayer })
         rememberPdfPageText(p.doc, d.hash, pdfDoc.numPages, pageNum, pageIndex(textLayer).plain)
         annotatePageLayer(textLayer, pageNum, visibleNotes)
@@ -528,12 +570,13 @@ export function PdfReader({
     return () => observer.disconnect()
   }, [dims, loading, zoomMode, containerWidth, containerHeight, rotation, renderPage])
 
-  // Re-apply annotations cleanly whenever notes change.
+  // Notes can be edited in place. Painting another page already marks its own layer.
+  const noteKey = JSON.stringify(visibleNotes.map((n) => [n.id, n.page, n.at, n.quote, n.kind, n.color]))
   useLayoutEffect(() => {
     for (const [pageNum, info] of renderedRef.current) {
       if (info.layer.isConnected) annotatePageLayer(info.layer, pageNum, visibleNotes)
     }
-  }, [visibleNotes, renderTick])
+  }, [noteKey])
 
   // Apply pending page jump once layout dimensions are ready.
   const goToPage = useCallback(
@@ -566,11 +609,12 @@ export function PdfReader({
     if (!scroller || !dims.length) return
     const mid = scroller.scrollTop + Math.min(180, scroller.clientHeight * 0.35)
     let found = 1
-    for (let i = 1; i <= dims.length; i++) {
+    let end = dims.length + 1
+    while (found + 1 < end) {
+      const i = (found + end) >>> 1
       const slot = slotRefs.current.get(i)
-      if (!slot) continue
-      if (slot.offsetTop <= mid) found = i
-      else break
+      if (slot && slot.offsetTop <= mid) found = i
+      else end = i
     }
     if (found !== currentPage) {
       setCurrentPage(found)
@@ -846,11 +890,7 @@ export function PdfReader({
       }}
     >
       <div className="pdfBar" role="toolbar" aria-label="PDF 阅读工具栏">
-        <Btn
-          label="上一页"
-          disabled={currentPage <= 1 || loading}
-          onClick={() => goToPage(currentPage - 1)}
-        >
+        <Btn label="上一页" disabled={currentPage <= 1 || loading} onClick={() => goToPage(currentPage - 1)}>
           <ChevronLeft />
         </Btn>
         <input
@@ -894,7 +934,11 @@ export function PdfReader({
         </Btn>
         <select
           aria-label="缩放比例"
-          value={['auto', 'width', 'page', '75', '100', '125', '150', '200'].includes(zoomValue) ? zoomValue : 'custom'}
+          value={
+            ['auto', 'width', 'page', '75', '100', '125', '150', '200'].includes(zoomValue)
+              ? zoomValue
+              : 'custom'
+          }
           onChange={(e) => {
             const v = e.target.value
             if (v === 'auto' || v === 'width' || v === 'page') setZoomMode(v)
@@ -921,11 +965,7 @@ export function PdfReader({
           <Plus />
         </Btn>
         <i className="pdfBarSep" />
-        <Btn
-          label="顺时针旋转 90°"
-          disabled={loading}
-          onClick={() => setRotation((r) => (r + 90) % 360)}
-        >
+        <Btn label="顺时针旋转 90°" disabled={loading} onClick={() => setRotation((r) => (r + 90) % 360)}>
           <RotateCw />
         </Btn>
         <Btn
@@ -938,9 +978,6 @@ export function PdfReader({
         >
           <Contrast />
         </Btn>
-        <span className="docBadge pdf" title="PDF 文件以只读方式打开，支持批注与云端同步">
-          PDF · 只读
-        </span>
       </div>
 
       <div className="pdfBody">

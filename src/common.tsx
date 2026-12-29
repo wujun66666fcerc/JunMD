@@ -432,6 +432,60 @@ export function trackPointer(
   return { abort, signal: lifetime.signal }
 }
 
+// Hold the line width of large documents while the divider follows the
+// pointer. Clip within the moving pane, then rewrap once on release.
+export function resizeLayout(
+  e: React.PointerEvent,
+  update: (dx: number, dy: number) => void,
+  cancel: () => void,
+  preview: (dx: number, dy: number) => number,
+) {
+  const handle = e.currentTarget as HTMLElement
+  // On very large sheets even clipping a moving surface costs multiple
+  // frames. Move only the exact divider and commit the new bounds on release.
+  const guide = !!document.querySelector('.paneSlot:not([hidden]) .paperGroup:nth-child(76)')
+  const vertical = handle.classList.contains('column')
+  const held = guide
+    ? []
+    : Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '.paneSlot:not([hidden]) :is(.sheets:has(.paperGroup:nth-child(16)),.pdfRoot,.htmlRoot)',
+        ),
+        (el) => ({ el, width: el.getBoundingClientRect().width }),
+      )
+  for (const { el, width } of held) el.style.width = width + 'px'
+  document.body.classList.add('draggingLayout')
+  handle.classList.add('adjusting')
+  const x = e.clientX,
+    y = e.clientY
+  let frame = 0,
+    dx = 0,
+    dy = 0
+  trackPointer(
+    e,
+    (_x, _y, a, b) => {
+      dx = a
+      dy = b
+      frame ||= requestAnimationFrame(() => {
+        frame = 0
+        if (guide)
+          handle.style.transform = (vertical ? 'translateY(' : 'translateX(') + preview(dx, dy) + 'px)'
+        else update(dx, dy)
+      })
+    },
+    (release) => {
+      cancelAnimationFrame(frame)
+      handle.style.transform = ''
+      handle.classList.remove('adjusting')
+      if (release) update(release.clientX - x, release.clientY - y)
+      else cancel()
+      for (const { el } of held) el.style.width = ''
+      document.body.classList.remove('draggingLayout')
+      change()
+    },
+  )
+}
+
 export function drag(
   e: React.PointerEvent,
   move: Parameters<typeof trackPointer>[1],
@@ -450,6 +504,104 @@ export function drag(
     handle,
   )
 }
+// In a split workspace, the window and each document/browser can host
+// several sidebars. Keep ownership with the document for navigation.
+function moveSidebar(e: React.PointerEvent, origin: HTMLElement, p?: Pane) {
+  const views = panes(s.layout)
+  const work = document.querySelector<HTMLElement>('.work')!
+  const split = work.querySelector('.split')!.getBoundingClientRect()
+  const bounds = work.getBoundingClientRect()
+  const areas = [work, ...work.querySelectorAll<HTMLElement>('.paneSlot:not([hidden]) > .pane')].map(
+    (el) => ({
+      box: el.getBoundingClientRect(),
+      id: el.dataset.pane || 'window',
+      children: Array.from(el.querySelectorAll<HTMLElement>(':scope > .sidebar:not(.transient)'))
+        .filter((n) => n !== origin)
+        .map((n) => ({
+          side: n.classList.contains('left') ? 'left' : 'right',
+          box: n.getBoundingClientRect(),
+          item: n.dataset.owner ? views.find((v) => v.id === n.dataset.owner)! : s,
+        })),
+    }),
+  )
+  const target = p || s
+  const layer = document.createElement('div')
+  layer.className = 'dockLayer'
+  const zone = document.createElement('div')
+  zone.className = 'dockZone target'
+  const label = document.createElement('span')
+  zone.append(label)
+  layer.append(zone)
+  const pick = (x: number, y: number) => {
+    if (x < bounds.left || x > bounds.right || y < bounds.top - 32 || y > bounds.bottom) return
+    const area =
+      x < Math.max(split.left, bounds.left + 24) || x > Math.min(split.right, bounds.right - 24)
+        ? areas[0]
+        : areas
+            .slice(1)
+            .find(
+              ({ box }) =>
+                x >= box.left && x <= box.right && Math.max(y, bounds.top) >= box.top && y <= box.bottom,
+            )
+    if (!area) return
+    const { box, id } = area
+    const side = x < box.left + box.width / 2 ? 'left' : 'right'
+    const distance = side === 'left' ? x - box.left : box.right - x
+    const peers = area.children
+      .filter((c) => c.side === side)
+      .sort((a, b) => (side === 'left' ? a.box.x - b.box.x : b.box.x - a.box.x))
+    let offset = 0,
+      index = 0
+    for (const peer of peers) {
+      if (distance < offset + peer.box.width / 2) break
+      index++
+      offset += peer.box.width
+    }
+    const width = Math.min(box.width * 0.29, target.width)
+    Object.assign(layer.style, {
+      top: box.top + 'px',
+      height: box.height + 'px',
+      width: width + 'px',
+      left: (side === 'left' ? box.left + offset : box.right - offset - width) + 'px',
+    })
+    zone.style.width = '100%'
+    label.textContent =
+      (id === 'window' ? '窗口' : '分区') +
+      (side === 'left' ? '左侧' : '右侧') +
+      (peers.length ? (index === 0 ? ' · 靠外' : index === peers.length ? ' · 靠正文' : ' · 插入') : '')
+    return () => {
+      capture()
+      target.side = side
+      target.dock = id === (p?.id || 'window') ? undefined : id
+      const items = peers.map((c) => c.item)
+      items.splice(index, 0, target)
+      items.forEach((item, i) => {
+        item.dockOrder = i
+      })
+    }
+  }
+  let drop: (() => void) | undefined
+  drag(
+    e,
+    (x, y, dx, dy) => {
+      if (!layer.isConnected) {
+        if (Math.hypot(dx, dy) < 4) return
+        origin.classList.add('lifting')
+        document.body.classList.add('docking')
+        document.body.append(layer)
+      }
+      drop = pick(x, y)
+      layer.style.visibility = drop ? 'visible' : 'hidden'
+    },
+    (cancel) => {
+      layer.remove()
+      document.body.classList.remove('docking')
+      origin.classList.remove('lifting')
+      if (!cancel) drop?.()
+    },
+  )
+}
+
 export function Sidebar({
   p,
   children,
@@ -464,7 +616,22 @@ export function Sidebar({
   const target = p || s,
     side = target.side,
     title = p ? '章节大纲' : '文档库'
-  const only = panes(s.layout).length === 1
+  const only = 'pane' in s.layout
+  const remote = !only && !dismiss && !ui.maximizedPane ? target.dock : undefined
+  const [destination, setDestination] = React.useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const host =
+      remote === 'window'
+        ? document.querySelector<HTMLElement>('.work')
+        : remote
+          ? [...document.querySelectorAll<HTMLElement>('.paneSlot > .pane')].find(
+              (el) => el.dataset.pane === remote,
+            )
+          : null
+    setDestination(host ?? null)
+  }, [remote, s.layout])
+  const order =
+    only || dismiss ? undefined : (side === 'left' ? -1 : 1) * Math.max(1, 10000 - (target.dockOrder ?? 0))
   const close = () => {
     if (dismiss) return dismiss()
     if (p) p.outline = false
@@ -474,10 +641,11 @@ export function Sidebar({
   function start(e: React.PointerEvent) {
     if ((e.target as Element).closest('button') || e.button) return
     const origin = e.currentTarget.parentElement!
-    const area = p && !only ? origin.closest('.pane')! : document.querySelector('.work')!
+    if (!only) return moveSidebar(e, origin, p)
+    const area = document.querySelector('.work')!
     const bounds = area.getBoundingClientRect(),
       rect = origin.getBoundingClientRect()
-    const peer = only && area.querySelector<HTMLElement>(p ? '.library' : '.outline')
+    const peer = area.querySelector<HTMLElement>(p ? '.library' : '.outline')
     const peerSide = p ? s.side : active().side
     const layer = document.createElement('div')
     layer.className = 'dockLayer'
@@ -503,7 +671,7 @@ export function Sidebar({
         const size = same && outer ? width : bounds.width / 2 - width
         const libraryOuter = same ? (p ? !outer : outer) : s.outer
         const otherWidth = peer ? (p ? s.width : active().width) : 0
-        const outside = only && (p ? !libraryOuter : libraryOuter)
+        const outside = p ? !libraryOuter : libraryOuter
         const firstWidth = Math.min(bounds.width * ratio, outside ? target.width : otherWidth)
         const slot = outside ? firstWidth : Math.min((bounds.width - firstWidth) * ratio, target.width)
         el.style.width = slot + 'px'
@@ -532,7 +700,7 @@ export function Sidebar({
       if (!cancel && choice) {
         capture()
         target.side = choice.side
-        if (only && s.side === active().side) s.outer = p ? !choice.outer : choice.outer
+        if (s.side === active().side) s.outer = p ? !choice.outer : choice.outer
       }
       requestAnimationFrame(() => {
         const dest = document.querySelector<HTMLElement>(selector)
@@ -568,14 +736,17 @@ export function Sidebar({
     )
   }
   const other = side === 'left' ? 'right' : 'left'
-  return (
+  const panel = (
     <aside
+      data-owner={p?.id}
       className={'sidebar ' + (p ? 'outline ' : 'library ') + side + (dismiss ? ' transient' : '')}
-      style={{ width: target.width }}
+      style={{ width: target.width, order }}
     >
       <header
         onPointerDown={dismiss ? undefined : start}
-        title={dismiss ? undefined : '拖动栏头停靠到左侧或右侧'}
+        title={
+          dismiss ? undefined : only ? '拖动栏头停靠到左侧或右侧' : '拖到分区左右侧或窗口边缘，同侧可调整顺序'
+        }
       >
         <strong>{title}</strong>
         {!dismiss && <GripHorizontal className="grip" />}
@@ -601,23 +772,27 @@ export function Sidebar({
         <div
           className="sizer"
           onPointerDown={(e) => {
-            const width = e.currentTarget.parentElement!.getBoundingClientRect().width
-            document.body.classList.add('draggingLayout')
-            drag(
+            const panel = e.currentTarget.parentElement!
+            const width = panel.getBoundingClientRect().width
+            const initial = target.width
+            const resize = (w: number) => {
+              target.width = w
+              panel.style.width = w + 'px'
+            }
+            const limit = Math.min(520, panel.parentElement!.clientWidth * 0.29)
+            const direction = side === 'left' ? 1 : -1
+            const next = (dx: number) => Math.min(limit, Math.max(102, width + direction * dx))
+            resizeLayout(
               e,
-              (_, __, dx) => {
-                target.width = Math.max(102, Math.min(520, width + (side === 'left' ? dx : -dx)))
-                emit()
-              },
-              (c) => {
-                document.body.classList.remove('draggingLayout')
-                if (c) target.width = width
-              },
+              (dx) => resize(dx === 0 ? initial : next(dx)),
+              () => resize(initial),
+              (dx) => (next(dx) - width) * direction,
             )
           }}
         />
       )}
     </aside>
   )
+  return remote && destination && destination.isConnected ? createPortal(panel, destination) : panel
 }
 export const Arrow = ({ fold }: { fold?: boolean }) => (fold ? <ChevronRight /> : <ChevronDown />)

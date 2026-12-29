@@ -1034,66 +1034,48 @@ body.movingPane::after {
   z-index: 90;
   cursor: grabbing;
 }
-.split > .paneSlot:is([data-lifted], [data-settling]) {
+.split > .paneSlot[data-settling] {
   overflow: visible;
   z-index: 55;
 }
 .split > .paneSlot[data-settling='back'] {
   z-index: 54;
 }
-.paneSlot[data-lifted] {
-  background: color-mix(in srgb, var(--panel) 65%, var(--bg));
-  box-shadow: inset 0 0 0 1px var(--edge);
-}
-.paneSlot:is([data-lifted], [data-settling]) > .pane {
+.paneSlot[data-settling] > .pane {
   transform-origin: 0 0;
   background: var(--bg);
 }
-.paneSlot[data-lifted] > .pane {
+.paneDragTitle {
+  position: fixed;
+  top: 0;
+  left: 0;
+  max-width: min(260px, 40vw);
+  padding: 6px 12px;
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
   pointer-events: none;
-  will-change: transform, translate, scale;
-  border-radius: 10px;
-  box-shadow:
-    var(--shadow),
-    0 0 0 1px var(--edge);
-  scale: 0.94;
-  transition: scale 100ms ease-out;
+  z-index: 91;
 }
 .paneSlot[data-lifted] .paneTab {
-  background: none;
-  transition: none;
+  color: var(--accent);
 }
 .paneSlot:is([data-lifted], [data-settling]) :is(.pop, .objectCopy, .insertPin) {
   visibility: hidden;
 }
-.pane[data-exchange]::after {
+:is(.pane, .sidebar)[data-exchange]::after {
   content: '';
   position: absolute;
   inset: 0;
   z-index: 50;
   pointer-events: none;
   box-shadow: inset 0 0 0 2px var(--accent);
-  background: color-mix(in srgb, var(--accent) 5%, transparent);
-}
-@media (prefers-reduced-motion: reduce) {
-  .paneSlot[data-lifted] > .pane {
-    scale: 1;
-  }
-}
-.pane[data-exchange='left']::after {
-  right: 50%;
-}
-.pane[data-exchange='right']::after {
-  left: 50%;
-}
-.pane[data-exchange='top']::after {
-  bottom: 50%;
-}
-.pane[data-exchange='bottom']::after {
-  top: 50%;
-}
-.pane[data-exchange]:not([data-exchange=''])::after {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 button[aria-haspopup='true'][aria-expanded='true'] {
   color: var(--accent);
@@ -1141,6 +1123,10 @@ button[aria-haspopup='true'][aria-expanded='true'] {
 /* Keep the document ends for native Home/End, and the hovered group for
    clicks that arrive before the first paint after a scrollbar jump. */
 @supports (contain-intrinsic-block-size: auto none) {
+  .paper[data-progressive] .paperGroup[data-static]:not(:first-child, :last-child, :hover, :active) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 48lh;
+  }
   .paper[data-measured]
     .paperGroup:is([data-plain], [data-static][style*='contain-intrinsic-block-size']):not(
       :first-child,

@@ -144,6 +144,7 @@ const checks = [
   'pdfReader',
   'splitFlow',
   'splitFlow --measure --long',
+  'splitFlow --long --immediate',
   'outlineKeys',
   'outlineKeys --plain',
   'outlineWrite',

@@ -4,22 +4,11 @@ import { trackPointer } from './common'
 import { practicing } from './bridge'
 import { exchange, s } from './store'
 
-type Slot = { pane: HTMLElement; box: DOMRect; center: DOMRect }
-function dropEdge({ center: r }: Slot, x: number, y: number) {
-  // Preserve exchanges on titles and outlines. Only the narrow bands
-  // inside the document body split a destination.
-  if (x < r.left || x > r.right || y < r.top + 38 || y > r.bottom) return
-  const dx = Math.min(64, r.width * 0.16)
-  const dy = Math.min(64, (r.height - 38) * 0.18)
-  if (y < r.top + 38 + dy) return 'top'
-  if (y > r.bottom - dy) return 'bottom'
-  if (x < r.left + dx) return 'left'
-  if (x > r.right - dx) return 'right'
-}
+type Slot = { el: HTMLElement; box: DOMRect; id: string; sidebar?: Parameters<typeof exchange>[2] }
 const settling = new Map<HTMLElement, Animation>()
 
-// Slide the same mounted pane into its final rectangle after a swap or cancel.
-// Do not clone the editor or change its real size on pointer moves.
+// The guided demonstration animates the existing panes. A real drag
+// leaves both readers still and only moves the title until release.
 function settle(pane: HTMLElement, before: DOMRect, after: DOMRect, front: boolean) {
   const slot = pane.parentElement!
   slot.dataset.settling = front ? 'front' : 'back'
@@ -66,7 +55,11 @@ export function dragPane(e: React.PointerEvent<HTMLButtonElement>, moved: React.
   const from = pane.dataset.pane!,
     x0 = e.clientX,
     y0 = e.clientY
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const label = e.currentTarget.textContent
+  const preview = document.createElement('div')
+  preview.className = 'paneDragTitle'
+  preview.textContent = label
+  preview.setAttribute('aria-hidden', 'true')
   let others: Slot[] = [],
     target: Slot | undefined
   let frame = 0,
@@ -81,17 +74,37 @@ export function dragPane(e: React.PointerEvent<HTMLButtonElement>, moved: React.
       if (item.parentElement) delete item.parentElement.dataset.settling
     }
     settling.clear()
-    // Hit testing uses stationary slots, including their outlines. The floating
-    // pane can cover the entire drop target without intercepting the pointer.
-    others = Array.from(split.querySelectorAll<HTMLElement>(':scope > .paneSlot > .pane'))
-      .filter((item) => item !== pane)
-      .map((item) => ({
-        pane: item,
-        box: item.parentElement!.getBoundingClientRect(),
-        center: item.querySelector('.center')!.getBoundingClientRect(),
-      }))
-    const rect = slot.getBoundingClientRect()
-    pane.style.transformOrigin = `${x0 - rect.left}px ${y0 - rect.top}px`
+    const positions = Array.from(
+      split.querySelectorAll<HTMLElement>(':scope > .paneSlot:not([hidden]) > .pane'),
+    ).map((el) => ({
+      el,
+      id: el.dataset.pane!,
+      box: el.getBoundingClientRect(),
+      center: el.querySelector('.center')!.getBoundingClientRect(),
+    }))
+    const origin = positions.find((item) => item.el === pane)!
+    // Keep all rectangles still. A window-level tree sits outside the split,
+    // and a docked tree needs priority over the pane containing it.
+    for (const el of document.querySelectorAll<HTMLElement>('.work .sidebar:not(.transient)')) {
+      if (el.closest('[hidden]')) continue
+      const owner = el.dataset.owner
+      if (owner && el.closest('.pane') && el.closest('.pane') !== pane) continue
+      const box = el.getBoundingClientRect()
+      const left = box.left < origin.center.left
+      const candidates = positions.filter(
+        ({ center }) =>
+          center.top < origin.center.bottom &&
+          center.bottom > origin.center.top &&
+          (left ? center.left >= box.right - 1 : center.right <= box.left + 1),
+      )
+      const adjacent = candidates.sort((a, b) =>
+        left ? a.center.left - b.center.left : b.center.right - a.center.right,
+      )[0]
+      const id = adjacent?.id ?? el.closest<HTMLElement>('.pane')?.dataset.pane ?? from
+      others.push({ el, box, id, sidebar: { owner, side: left ? 'right' : 'left' } })
+    }
+    others.push(...positions.filter(({ el }) => el !== pane))
+    document.body.append(preview)
     slot.dataset.lifted = ''
     document.body.classList.add('movingPane')
     moved.current = true
@@ -100,14 +113,11 @@ export function dragPane(e: React.PointerEvent<HTMLButtonElement>, moved: React.
     frame = 0
     const next = at(x, y)
     if (next !== target) {
-      if (target) delete target.pane.dataset.exchange
+      if (target) delete target.el.dataset.exchange
       target = next
+      if (target) target.el.dataset.exchange = ''
     }
-    if (target) {
-      const action = dropEdge(target, x, y) || ''
-      if (target.pane.dataset.exchange !== action) target.pane.dataset.exchange = action
-    }
-    pane.style.translate = `${x - x0}px ${y - y0}px`
+    preview.style.translate = `${x + 12}px ${y + 14}px`
   }
   function move(px: number, py: number) {
     x = px
@@ -127,22 +137,14 @@ export function dragPane(e: React.PointerEvent<HTMLButtonElement>, moved: React.
     }
     if (frame) cancelAnimationFrame(frame)
     const destination = release && at(x, y)
-    const start = pane.getBoundingClientRect()
-    if (target) delete target.pane.dataset.exchange
+    if (target) delete target.el.dataset.exchange
     delete slot.dataset.lifted
     document.body.classList.remove('movingPane')
-    pane.style.removeProperty('translate')
-    pane.style.removeProperty('transform-origin')
-    if (!pane.isConnected) return
-    if (destination?.pane.isConnected) {
+    preview.remove()
+    if (pane.isConnected && destination?.el.isConnected) {
       if (s.active !== from && document.activeElement instanceof HTMLElement) document.activeElement.blur()
-      flushSync(() => exchange(from, destination.pane.dataset.pane!, dropEdge(destination, x, y)))
+      flushSync(() => exchange(from, destination.id, destination.sidebar))
     }
-    if (reduced || document.hidden) return
-    const end = slot.getBoundingClientRect()
-    const other = destination?.pane.parentElement?.getBoundingClientRect()
-    if (destination && other) settle(destination.pane, destination.box, other, false)
-    settle(pane, start, end, true)
   })
   window.addEventListener('resize', tracking.abort, { signal: tracking.signal })
 }

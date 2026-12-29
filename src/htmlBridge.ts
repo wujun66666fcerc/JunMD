@@ -289,17 +289,28 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
     }
   }
 
+  let selectionShown = false
+  function hideSelection() {
+    if (!selectionShown) return
+    selectionShown = false
+    send({ type: 'selectionEnded' })
+  }
+  // Selection events inside the frame do not bubble into the reader.
+  document.addEventListener('selectionchange', () => {
+    if (selectionShown && window.getSelection()?.isCollapsed !== false) hideSelection()
+  })
   function sendSelection() {
     const activeEl = document.activeElement
-    if (activeEl && activeEl.matches('input,textarea,select,[contenteditable=true]')) return
+    if (activeEl && activeEl.matches('input,textarea,select,[contenteditable=true]')) return hideSelection()
     const sel = window.getSelection()
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return hideSelection()
     const range = sel.getRangeAt(0)
     const idx = buildIndex()
     const at = idx.offset(range.startContainer, range.startOffset)
     const end = idx.offset(range.endContainer, range.endOffset)
     const quote = idx.plain.slice(at, Math.max(at, end))
-    if (!quote.trim()) return
+    if (!quote.trim()) return hideSelection()
+    selectionShown = true
     const rect = range.getBoundingClientRect()
     send({
       type: 'selection',

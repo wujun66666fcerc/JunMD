@@ -258,6 +258,9 @@ export function HtmlReader({
             }
           }
           break
+        case 'selectionEnded':
+          setSel(null)
+          break
         case 'selection':
           if (typeof data.quote === 'string' && data.quote.trim() && data.rect) {
             setSel({

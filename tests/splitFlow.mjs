@@ -55,7 +55,93 @@ try {
     await page.mouse.up()
     await delay(230)
   }
-  if (process.argv.includes('--measure')) {
+  if (process.argv.includes('--immediate')) {
+    // Keep a second long reader mounted throughout. Start wheel input with the
+    // actual navigation, before waiting for the new page or its first frame.
+    await page.getByRole('button', { name: '上下分栏', exact: true }).first().click()
+    const reader = doc.first()
+    await reader.locator('.paneTab').click()
+    await doc.nth(1).locator('.paper').waitFor()
+    const id = await reader.getAttribute('data-pane')
+    const cdp = await app.ctx.newCDPSession(page)
+    await cdp.send('Performance.enable')
+    const metrics = async () =>
+      Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]))
+    const previous = new Map()
+    let current = '阅读'
+    for (const name of ['浏览器', '对照', '阅读', '对照', '阅读']) {
+      await reader.locator('.paneTab').click()
+      const box = await reader.locator('.scroll').boundingBox()
+      await page.mouse.move(box.x + 130, box.y + 148)
+      const before = await metrics()
+      const start = previous.get(name) || 0
+      await page.evaluate(
+        ({ id, name, start }) => {
+          const pane = document.querySelector('[data-pane="' + id + '"]')
+          const original = pane.querySelector('.paper')
+          const trigger =
+            name === '浏览器'
+              ? document.querySelector('.top [aria-label="内置浏览器"]')
+              : [...document.querySelectorAll('.treeRow')].find((el) => el.innerText.includes(name))
+          const frames = []
+          const t = performance.now()
+          let last = t
+          window.sample = { frames }
+          const tick = () => {
+            const now = performance.now()
+            frames.push(Math.round(now - last))
+            last = now
+            if (name === '浏览器' ? document.querySelector('.browserRoot') : !original.isConnected) {
+              const y = pane.querySelector('.scroll').scrollTop
+              sample.ready ??= Math.round(now - t)
+              if (y > start + 1) sample.moved ??= Math.round(now - t)
+            }
+            if (!sample.done) requestAnimationFrame(tick)
+          }
+          requestAnimationFrame(tick)
+          setTimeout(() => trigger.click(), 0)
+        },
+        { id, name, start },
+      )
+      for (let i = 0; i < 24; i++) await page.mouse.wheel(0, 127)
+      await delay(100)
+      const report = await reader.evaluate((el) => {
+        sample.done = true
+        const { ready, moved, frames } = sample
+        return {
+          ready,
+          moved,
+          max: Math.max(...frames),
+          slow: frames.filter((f) => f > 33).length,
+          top: el.querySelector('.scroll').scrollTop,
+          heading: el.querySelector('h1').innerText,
+        }
+      })
+      const after = await metrics()
+      const times = ['LayoutDuration', 'RecalcStyleDuration', 'ScriptDuration', 'TaskDuration'].map((k) =>
+        Math.round(1000 * (after[k] - before[k])),
+      )
+      console.log(name, JSON.stringify(report), 'layout/style/script/task ms', times.join('/'))
+      assert(report.ready && report.moved && report.top > start)
+      if (name !== '浏览器') current = name
+      assert.equal(report.heading, current === '阅读' ? '记录' : '对照')
+      previous.set(current, report.top)
+      assert.equal(
+        await doc
+          .nth(1)
+          .locator('.scroll')
+          .evaluate((el) => el.scrollTop),
+        0,
+      )
+      assert.equal(await browser.count(), 1)
+      if (name === '浏览器') {
+        await page.getByLabel('输入网址').fill(url + '/1')
+        await page.getByRole('button', { name: '访问', exact: true }).click()
+      }
+    }
+    await browser.locator('.paneTab').filter({ hasText: '参考页/1' }).waitFor()
+    assert.equal(fs.readFileSync(other, 'utf8'), '# 对照\n\n' + text)
+  } else if (process.argv.includes('--measure')) {
     await page.getByRole('button', { name: '内置浏览器' }).click()
     await page.getByLabel('输入网址').fill(url + '/1')
     await page.getByRole('button', { name: '访问', exact: true }).click()
@@ -177,6 +263,16 @@ try {
       requests.filter((r) => /^\/[12]$/.test(r)),
       ['/1', '/2'],
     )
+    const library = page.locator('.library')
+    const x = async (loc) => (await loc.boundingBox()).x
+    await drag(doc.locator('.paneTab'), library, 0.5, 0.2)
+    assert(
+      (await x(doc.locator('.center'))) < (await x(library)),
+      'drop on the file tree exchanges positions',
+    )
+    assert((await x(library)) < (await x(browser)))
+    await drag(doc.locator('.paneTab'), library, 0.5, 0.6)
+    assert((await x(library)) < (await x(doc.locator('.center'))))
     await drag(page.locator('.library header strong'), browser, 0.15, 0.5)
     await browser.locator('.library.left').waitFor()
     await drag(doc.locator('.outline header strong'), browser, 0.28, 0.5)
@@ -188,11 +284,32 @@ try {
     await browser.locator('.heading').nth(3).locator('button').last().click()
     await page.waitForFunction(() => document.querySelector('.scroll').scrollTop > 500)
     await shot('split-dock')
+    const divider = page.locator('.split > i.row')
+    const initial = await divider.boundingBox()
+    await page.mouse.move(initial.x + initial.width / 2, initial.y + 100)
+    await page.mouse.down()
+    await page.mouse.move(initial.x + initial.width / 2 + 90, initial.y + 100, { steps: 8 })
+    await page.mouse.up()
+    await delay(120)
+    const ratio = await divider.boundingBox()
+    assert(Math.abs(ratio.x - initial.x - 90) < 2)
     await drag(browser.locator('.paneTab'), doc.locator('.center'), 0.5, 0.96, true)
-    assert.equal(await page.locator('.split > i.row').count(), 1)
-    await drag(browser.locator('.paneTab'), doc.locator('.center'), 0.5, 0.96)
-    await page.locator('.split > i.column').waitFor()
-    await shot('split-stack')
+    assert((await x(browser)) > (await x(doc)))
+    for (const [dx, dy] of [
+      [0.5, 0.96],
+      [0.5, 0.065],
+      [0.02, 0.5],
+      [0.98, 0.5],
+      [0.5, 0.5],
+    ]) {
+      const before = (await x(browser)) < (await x(doc))
+      await drag(browser.locator('.paneTab'), doc.locator('.center'), dx, dy)
+      assert.equal(await page.locator('.split > i.column').count(), 0, 'no edge may resplit a pane')
+      assert.equal(await page.locator('.paneSlot').count(), 2)
+      assert.deepEqual(await divider.boundingBox(), ratio)
+      assert.notEqual((await x(browser)) < (await x(doc)), before)
+    }
+    await shot('split-swap')
     assert.equal(await page.evaluate(() => calls.filter((c) => c.op === 'browserOpen').length), 2)
     await page.keyboard.press('Control+s')
     await delay(550)
@@ -200,7 +317,7 @@ try {
     app = await launch([], profile)
     await app.page.locator('.pane:has(.browserRoot) .outline.left').waitFor()
     await app.page.locator('.pane:has(.browserRoot) .library.left').waitFor()
-    await app.page.locator('.split > i.column').waitFor()
+    await app.page.locator('.split > i.row').waitFor()
     await app.page.locator('.pane:has(.browserRoot) .closePane').click()
     await app.page.locator('.library').waitFor()
     await app.page.locator('.outline').waitFor()

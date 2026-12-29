@@ -91,10 +91,11 @@ try {
     await page.mouse.move(x + dx, y + dy, { steps: 4 })
     await page.waitForFunction(
       ([dx, dy]) => {
-        const pane = document.querySelector('[data-lifted] > .pane')
-        return pane?.style.translate === dx + 'px ' + dy + 'px'
+        const title = document.querySelector('.paneDragTitle')
+        const rect = title?.getBoundingClientRect()
+        return rect && Math.abs(rect.x - dx - 12) < 1 && Math.abs(rect.y - dy - 14) < 1
       },
-      [dx, dy],
+      [x + dx, y + dy],
     )
     const rects = await first.evaluate((el) => {
       const box = (n) => n.getBoundingClientRect().toJSON()
@@ -106,9 +107,10 @@ try {
       ]
     })
     const [pane, body, outline, title] = rects
-    const scale = pane.width / initial.width
-    assert(Math.abs(pane.x + scale * (x - initial.x) - (x + dx)) < 1)
-    assert(Math.abs(pane.y + scale * (y - initial.y) - (y + dy)) < 1)
+    assert.equal(pane.x, initial.x)
+    assert.equal(pane.y, initial.y)
+    assert.equal(pane.width, initial.width)
+    assert.equal(pane.height, initial.height)
     assert.equal(await page.locator('[data-exchange]').count(), Number(over))
     for (const box of [body, outline, title]) {
       assert(
@@ -134,7 +136,7 @@ try {
     }),
   )
   console.log(
-    'PASS whole pane and sidebar follow grab point within 1px, reversed direction, no body rebuild, Escape',
+    'PASS only title follows pointer within 1px, pane stays still, reversed direction, no body rebuild, Escape',
   )
 
   await page.mouse.move(x, y)

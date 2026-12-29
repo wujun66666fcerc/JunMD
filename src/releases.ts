@@ -5,6 +5,17 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.11.2',
+    {
+      优化: [
+        '拖动栏头只移动标题，落到其他分区的边缘和中央都交换位置，保留原有分栏方向和比例。',
+        '文档和浏览器可拖到文档库换位。',
+        '长文优先排版当前视口，在多篇文档与浏览器同开时更快响应滚轮。',
+      ],
+      修复: ['在 HTML 页面中点击空白处取消选区时，批注工具条会一起收起。'],
+    },
+  ],
+  [
     '1.11.1',
     {
       新增: [

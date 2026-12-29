@@ -35,7 +35,8 @@ const drag = async (source, target, cancel = false) => {
   if (cancel) {
     await page.waitForSelector('[data-lifted] .paper')
     const preview = await sourcePane.boundingBox()
-    assert(preview.x < original.x - 100 && preview.width > original.width * 0.9)
+    assert.deepEqual(preview, original)
+    assert.equal(await page.locator('.paneDragTitle').count(), 1)
     assert.equal(await page.locator('[data-exchange]').count(), 1)
   }
   if (cancel) await page.keyboard.press('Escape')

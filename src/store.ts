@@ -1643,26 +1643,23 @@ function slot(l: Layout, id: string): { pane: Pane } | undefined {
   if ('pane' in l) return l.pane.id === id ? l : undefined
   return slot(l.a, id) ?? slot(l.b, id)
 }
-export function exchange(from: string, to: string, edge?: 'top' | 'bottom' | 'left' | 'right') {
+export function exchange(from: string, to: string, sidebar?: { owner?: string; side: 'left' | 'right' }) {
   const a = slot(s.layout, from),
     b = slot(s.layout, to)
-  if (!a || !b || a === b) return
-  capture()
+  if (!a || !b || (a === b && !sidebar)) return
   const source = a.pane
-  if (edge) {
-    const rest = cut(s.layout, from)!
-    const before = edge === 'top' || edge === 'left'
-    s.layout = cut(rest, to, {
-      id: uid(),
-      axis: edge === 'left' || edge === 'right' ? 'row' : 'column',
-      ratio: 0.5,
-      a: before ? a : b,
-      b: before ? b : a,
-    })!
-  } else {
-    a.pane = b.pane
-    b.pane = source
-  }
+  // The splitter tree (including the nesting, axes and ratios) never changes.
+  // A sidebar keeps its own width and is docked beside the vacated position.
+  if (sidebar) {
+    const panel = sidebar.owner ? slot(s.layout, sidebar.owner)?.pane : s
+    if (!panel) return
+    capture()
+    panel.side = sidebar.side
+    panel.dock = b.pane.id === sidebar.owner ? undefined : b.pane.id
+    panel.dockOrder = 0
+  } else capture()
+  a.pane = b.pane
+  b.pane = source
   if (s.active === source.id) change()
   else select(source)
 }

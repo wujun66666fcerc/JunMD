@@ -45,7 +45,7 @@ export function DocumentTitle({
       aria-expanded={tab ? undefined : ui.menu?.anchor === anchor.current}
       className={tab ? 'paneTab' : 'filename'}
       title={tab ? undefined : title}
-      aria-description={tab ? title + '，拖到其他分区中央交换位置，拖到正文边缘重新分栏' : undefined}
+      aria-description={tab ? title + '，拖到其他分区或文档库交换位置' : undefined}
       aria-pressed={tab ? s.active === p.id : undefined}
       aria-haspopup={tab ? undefined : !isBrowser}
       data-save-state={state}

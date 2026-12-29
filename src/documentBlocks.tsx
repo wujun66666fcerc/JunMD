@@ -119,14 +119,117 @@ const groupSize = 16
 // A cached read projection is immutable. Store only measured dimensions,
 // with the same lifetime as the parsed blocks, never live editor nodes.
 const measurements = new WeakMap<Block[], { style: string; width: number; heights: number[] }>()
+// A long reading view can open or change width while a wheel gesture is
+// already in progress. Keep all text searchable and selectable in the DOM,
+// but let WebView lay out only the visible groups until input pauses.
+const readingSizes = new WeakMap<Block[], Map<string, number[]>>()
+function measureInBackground(root: HTMLElement, groups: HTMLElement[], reading: Block[], style: string) {
+  const scroller = root.parentElement!
+  const cache = readingSizes.get(reading) ?? new Map<string, number[]>()
+  readingSizes.set(reading, cache)
+  const positions = new Map(groups.map((g, i) => [g, i]))
+  root.dataset.measured = ''
+  root.dataset.progressive = ''
+  let frame = 0,
+    timer = 0,
+    last = -1
+  let heights: number[] = []
+  let index = 0
+  const sizes = new Map<Element, number>()
+  // ResizeObserver also sees groups brought into view by native scrolling
+  // and scrollIntoView. Preserve the line at the viewport midpoint even
+  // when a preceding group expands from an estimated to a measured size.
+  const measured = new ResizeObserver((entries) => {
+    const middle = scroller.getBoundingClientRect().top + scroller.clientHeight / 2
+    let delta = 0
+    for (const entry of entries) {
+      const { width, height } = entry.contentRect
+      if (!height || Math.abs(width - last) > 0.02) continue
+      const prior = sizes.get(entry.target)
+      sizes.set(entry.target, height)
+      if (prior === undefined || prior === height) continue
+      heights[positions.get(entry.target as HTMLElement)!] = height
+      if (entry.target.getBoundingClientRect().bottom - (height - prior) - delta <= middle)
+        delta += height - prior
+    }
+    // Shrinking the final groups can clamp scrollTop before delivery.
+    // Subtracting the same height again would hide a jump to the last match.
+    if (delta && (delta > 0 || scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1))
+      scroller.scrollTop += delta
+  })
+  const cancel = () => {
+    cancelAnimationFrame(frame)
+    clearTimeout(timer)
+  }
+  const run = () => {
+    if (!root.isConnected) return
+    while (index < groups.length && heights[index]) {
+      if (!groups[index].style.containIntrinsicBlockSize)
+        groups[index].style.containIntrinsicBlockSize = 'auto ' + heights[index] + 'px'
+      index++
+    }
+    if (index >= groups.length) return
+    const begin = index
+    index = Math.min(index + 5, groups.length)
+    const pending = groups.slice(begin, index)
+    for (const group of pending) group.style.contentVisibility = 'visible'
+    const actual = pending.map((group) => group.getBoundingClientRect().height)
+    for (const [j, group] of pending.entries()) {
+      if (actual[j] > 0) {
+        heights[begin + j] = actual[j]
+        group.style.containIntrinsicBlockSize = 'auto ' + actual[j] + 'px'
+      }
+      group.style.contentVisibility = ''
+    }
+    frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(run, 0)
+    })
+  }
+  const pause = () => {
+    cancel()
+    if (index < groups.length) timer = window.setTimeout(run, 160)
+  }
+  const start = (width: number) => {
+    if (Math.abs(width - last) < 0.02) return
+    last = width
+    cancel()
+    sizes.clear()
+    if (!width) return
+    const key = [style, devicePixelRatio, Math.round(width * 10)].join('/')
+    heights = cache.get(key) ?? []
+    cache.delete(key)
+    cache.set(key, heights)
+    if (cache.size > 3) cache.delete(cache.keys().next().value!)
+    for (const [i, group] of groups.entries())
+      group.style.containIntrinsicBlockSize = heights[i] ? 'auto ' + heights[i] + 'px' : ''
+    for (const group of groups) sizes.set(group, group.getBoundingClientRect().height)
+    index = 0
+    pause()
+  }
+  start(groups[0].getBoundingClientRect().width)
+  const observer = new ResizeObserver(([entry]) => start(entry.contentRect.width))
+  observer.observe(root)
+  for (const group of groups) measured.observe(group)
+  window.addEventListener('wheel', pause, { capture: true, passive: true })
+  return () => {
+    cancel()
+    observer.disconnect()
+    measured.disconnect()
+    window.removeEventListener('wheel', pause, true)
+    delete root.dataset.progressive
+    delete root.dataset.measured
+    for (const group of groups) group.style.containIntrinsicBlockSize = ''
+  }
+}
+
 export function usePaperLayout(
   paper: React.RefObject<HTMLDivElement | null>,
   count: number,
   { size, line, width, theme }: Prefs,
   reading?: Block[],
 ) {
-  // Let the browser remember real heights at the current width before it
-  // can skip offscreen groups. Guessed heights shift the scroll anchor.
+  // Editing needs exact caret geometry. Only a newly mounted long reader
+  // may fill in offscreen sizes progressively.
   const large = count > 2 * groupSize
   const mounted = useRef(false)
   useLayoutEffect(() => {
@@ -137,11 +240,14 @@ export function usePaperLayout(
     const style = [size, line, width, theme, devicePixelRatio].join('/')
     // A mode change keeps the group nodes and their previous layout. Allow
     // one complete layout on them before enabling offscreen skipping again.
-    const prior = !mounted.current && reading && measurements.get(reading)
+    const fresh = !mounted.current
+    const prior = fresh && reading && measurements.get(reading)
     mounted.current = true
     const groups = reading
       ? Array.from(root.querySelectorAll<HTMLElement>(':scope > .paperGroup[data-static]'))
       : []
+    if (fresh && reading && groups.length && (count >= 1200 || reading.at(-1)!.to >= 45000))
+      return measureInBackground(root, groups, reading, [size, line, width, theme].join('/'))
     const apply = (heights: number[]) => {
       for (const [i, group] of groups.entries())
         group.style.containIntrinsicBlockSize = 'auto ' + heights[i] + 'px'

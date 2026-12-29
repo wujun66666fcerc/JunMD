@@ -105,15 +105,26 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.outline .heading').length >= 2)
 
   // Select text inside iframe and create a highlight with memo.
-  await frame.locator('#intro').evaluate((el) => {
-    const r = document.createRange()
-    r.selectNodeContents(el.firstChild)
-    const sel = window.getSelection()
-    sel.removeAllRanges()
-    sel.addRange(r)
-    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
-  })
-  await page.locator('.annotator .writeMemo').waitFor({ timeout: 5000 })
+  const selectIntro = async () => {
+    await frame.locator('#intro').evaluate((el) => {
+      const r = document.createRange()
+      r.selectNodeContents(el.firstChild)
+      const sel = window.getSelection()
+      sel.removeAllRanges()
+      sel.addRange(r)
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    })
+    await page.locator('.annotator .writeMemo').waitFor({ timeout: 5000 })
+  }
+  await selectIntro()
+  await frame.locator('body').click({ position: { x: 9, y: 8 } })
+  assert(await frame.locator('body').evaluate(() => window.getSelection().isCollapsed))
+  await page.locator('.annotator').waitFor({ state: 'detached', timeout: 1000 })
+  await selectIntro()
+  await frame.locator('#intro').evaluate(() => window.getSelection().removeAllRanges())
+  await page.locator('.annotator').waitFor({ state: 'detached', timeout: 1000 })
+  console.log('PASS HTML selection toolbar dismisses on blank click and selection removal')
+  await selectIntro()
   await page.locator('.annotator .writeMemo').click()
   await page.locator('.bubble textarea').fill('HTML 交互页心得笔记')
   await page.locator('.bubble .primary').click()

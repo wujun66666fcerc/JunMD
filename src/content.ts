@@ -5,7 +5,7 @@ import { choose, copyText, host } from './bridge'
 import { detectLanguage, suggestions } from './codeLanguage'
 import { labelPastedFences, parse } from './markdown'
 import { cellText, tableRows } from './table'
-import { Asset, base, decode, image, key, markdown, Pane, relative, resolve, web, panes } from './model'
+import { Asset, base, decode, html, image, key, markdown, Pane, pdf, relative, resolve, web, panes } from './model'
 import {
   actions,
   ask,
@@ -89,10 +89,16 @@ export async function follow(src: string, p: Pane, wiki = false) {
     if (!path || !current()) return
   }
   if (image(path)) light(path)
-  else if (markdown(path)) {
+  else if (markdown(path) || pdf(path) || html(path)) {
     const dest = record(path).id
-    if (dest === p.doc) actions[p.id]?.jump({ heading, remember: true })
-    else await open(dest, p, heading ? { heading } : { offset: 0 })
+    const pageMatch = pdf(path) ? heading.match(/^page=(\d+)$/i) : null
+    const jump = pageMatch
+      ? { offset: Number(pageMatch[1]) }
+      : heading
+        ? { heading }
+        : { offset: 0 }
+    if (dest === p.doc) actions[p.id]?.jump({ ...jump, remember: true })
+    else await open(dest, p, jump)
   } else await host('launch', { path })
 }
 export function source(path: string, id: string) {

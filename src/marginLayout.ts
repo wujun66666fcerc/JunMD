@@ -201,8 +201,10 @@ export function measure(layer: HTMLElement, paper: HTMLElement, notes: Mark[]) {
   const box = view.getBoundingClientRect(),
     page = paper.getBoundingClientRect()
   const css = getComputedStyle(paper)
-  const left = page.left - box.left + parseFloat(css.paddingLeft)
-  const right = page.right - box.left - parseFloat(css.paddingRight)
+  const samplePage = paper.classList.contains('pdfPages') ? paper.querySelector<HTMLElement>('.pdfPage') : null
+  const pageBox = samplePage ? samplePage.getBoundingClientRect() : page
+  const left = pageBox.left - box.left + (samplePage ? 0 : parseFloat(css.paddingLeft))
+  const right = pageBox.right - box.left - (samplePage ? 0 : parseFloat(css.paddingRight))
   const space = Math.min(left - 12, box.width - right - 20)
   const gap = Math.min(46, Math.max(14, Math.round(space * 0.17)))
   const compact = space - gap < 76

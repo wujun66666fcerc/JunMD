@@ -207,13 +207,13 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('.global small')?.textContent.includes('1 篇未读取'),
   )
-  await page.locator('.filters select').last().selectOption('周末')
+  await page.locator('.filters select[aria-label="标签"]').selectOption('周末')
   await page.locator('.results button').first().click()
   await page.waitForSelector('.paper.read h1')
   assert.equal(await page.locator('.results button').count(), 0)
   await page.keyboard.press('Control+Shift+f')
   assert.equal(await query.inputValue(), '沿湖')
-  assert.equal(await page.locator('.filters select').last().inputValue(), '周末')
+  assert.equal(await page.locator('.filters select[aria-label="标签"]').inputValue(), '周末')
   await page.locator('.results button').first().waitFor()
   await query.fill('没有这个词')
   assert.equal(await page.locator('.results button').count(), 0)

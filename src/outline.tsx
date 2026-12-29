@@ -24,7 +24,15 @@ export function OutlineButton({ p, open }: { p: Pane; open: boolean }) {
   )
 }
 
-export function useOutline(p: Pane, blocks: Block[], multi: boolean, ready: boolean) {
+export type OutlineHeading = { level: number; from: number; title: string }
+
+export function useOutline(
+  p: Pane,
+  blocks: Block[],
+  multi: boolean,
+  ready: boolean,
+  customItems?: OutlineHeading[],
+) {
   const paneRef = useRef<HTMLDivElement>(null)
   const notify = useRef<((offset: number) => void) | null>(null)
   const [compact, setCompact] = useState(false)
@@ -40,7 +48,10 @@ export function useOutline(p: Pane, blocks: Block[], multi: boolean, ready: bool
 
   // Leave empty splits to the document. Keep the line width stable when
   // writing the first heading or removing the last one.
-  const empty = useMemo(() => multi && !blocks.some((b) => b.level), [multi, blocks])
+  const empty = useMemo(
+    () => multi && !(customItems ? customItems.length > 0 : blocks.some((b) => b.level)),
+    [multi, blocks, customItems],
+  )
   const editing = multi && ready && p.mode !== 'read'
   const [entry, setEntry] = useState<{ doc: string; empty: boolean }>()
   useLayoutEffect(() => {
@@ -117,7 +128,14 @@ export function useOutline(p: Pane, blocks: Block[], multi: boolean, ready: bool
     }
   }, [peek, here, ui.focus, transient, showOutline, dismiss])
   const outline = showOutline ? (
-    <Outline key={p.doc} p={p} blocks={blocks} notify={notify} dismiss={transient ? dismiss : undefined} />
+    <Outline
+      key={p.doc}
+      p={p}
+      blocks={blocks}
+      customItems={customItems}
+      notify={notify}
+      dismiss={transient ? dismiss : undefined}
+    />
   ) : null
   return { paneRef, notify, showOutline, toggleOutline, outline }
 }
@@ -126,7 +144,7 @@ export function useOutline(p: Pane, blocks: Block[], multi: boolean, ready: bool
 // viewport, a screen either side and the focused and reading positions.
 const rowHeight = 32
 
-function chapters(blocks: Block[], folds: number[]) {
+function chapters(blocks: OutlineHeading[], folds: number[]) {
   const folded = new Set(folds)
   const items: { from: number; title: string; level: number; fold: boolean; sub: boolean }[] = []
   let skip = 7
@@ -208,15 +226,17 @@ type ChapterListener = React.MutableRefObject<((offset: number) => void) | null>
 function Outline({
   p,
   blocks,
+  customItems,
   notify,
   dismiss,
 }: {
   p: Pane
   blocks: Block[]
+  customItems?: OutlineHeading[]
   notify: ChapterListener
   dismiss?: (jump?: boolean) => void
 }) {
-  const items = useMemo(() => chapters(blocks, p.fold), [blocks, p.fold])
+  const items = useMemo(() => chapters(customItems ?? blocks, p.fold), [customItems, blocks, p.fold])
   const [current, setCurrent] = useState(() => chapterAt(items, p.spot.offset))
   const [focused, setFocused] = useState(-1)
   const { list, scrolled, reveal, focusRow, indices, destination } = useVirtualRows(rowHeight, 24)
@@ -318,7 +338,8 @@ function Outline({
           </div>
         ) : (
           <div className="empty">
-            <ListTree />用 # 加空格创建标题
+            <ListTree />
+            {customItems !== undefined ? '暂无章节目录' : '用 # 加空格创建标题'}
           </div>
         )}
       </div>

@@ -1,9 +1,9 @@
 import React, { memo, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { Database, FileText, Folder, FolderOpen } from 'lucide-react'
+import { Database, FileCode2, FileText, FileType2, Folder, FolderOpen } from 'lucide-react'
 import { Arrow, trackPointer } from './common'
 import { dropped, messages } from './bridge'
-import { Entry, homeId, prepareMove, uid } from './model'
+import { docKind, Entry, homeId, prepareMove, uid } from './model'
 import { active, applyTree, cancelOpen, get, meta, s, ui, warn } from './store'
 import { endAt, layoutTree, Placement, rowAt, rowHeight, slotAt, TreeLayout } from './treeLayout'
 
@@ -12,11 +12,14 @@ export const Branch = memo(function Branch({
   lines,
   file,
   fold,
+  name,
 }: {
   lines: string
   file: boolean
   fold?: boolean
+  name?: string
 }) {
+  const kind = file && name ? docKind(name) : 'md'
   return (
     <>
       {lines && (
@@ -27,7 +30,13 @@ export const Branch = memo(function Branch({
         </i>
       )}
       {file ? (
-        <FileText />
+        kind === 'pdf' ? (
+          <FileType2 className="kindPdf" />
+        ) : kind === 'html' ? (
+          <FileCode2 className="kindHtml" />
+        ) : (
+          <FileText />
+        )
       ) : (
         <>
           <Arrow fold={fold} />
@@ -92,7 +101,12 @@ export function TreeProjection({ ref }: { ref: React.Ref<Paint> }) {
               } as React.CSSProperties
             }
           >
-            <Branch lines={lines} file={!!node.doc} fold={node.fold} />
+            <Branch
+              lines={lines}
+              file={!!node.doc}
+              fold={node.fold}
+              name={node.doc ? (meta(node.doc)?.name ?? node.name) : node.name}
+            />
             <span>{node.doc ? (meta(node.doc)?.name ?? node.name) : node.name}</span>
             {!node.doc && <i className="hover" />}
           </div>

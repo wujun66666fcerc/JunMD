@@ -15,7 +15,8 @@ import {
 import { Btn, containTab } from './common'
 import { reveal } from './library'
 import { editTags, tagIndex, TagList, TagManager } from './tags'
-import { flatten, panes } from './model'
+import { docKind, type DocKind, flatten, panes } from './model'
+import { cachedPdfText } from './pdfEngine'
 import {
   active,
   actions,
@@ -125,16 +126,17 @@ function visibleRow(box: HTMLElement, index: number) {
 }
 
 const pageSize = 60
-type Filters = { q: string; folder: string; tag: string }
+type Filters = { q: string; folder: string; tag: string; kind: '' | DocKind }
 export function GlobalSearch() {
   const [filters, update] = useReducer((s: Filters, patch: Partial<Filters>) => ({ ...s, ...patch }), {
     q: '',
     folder: '',
     tag: '',
+    kind: '',
   })
   return ui.search ? <SearchDialog {...filters} update={update} /> : null
 }
-function SearchDialog({ q, folder, tag, update }: Filters & { update: (patch: Partial<Filters>) => void }) {
+function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (patch: Partial<Filters>) => void }) {
   const [revision, refresh] = useState(0)
   const [managing, setManaging] = useState(false)
   const [found, setFound] = useState<Results>(emptyResults),
@@ -158,11 +160,11 @@ function SearchDialog({ q, folder, tag, update }: Filters & { update: (patch: Pa
         continue
       }
       const record = meta(node.doc)
-      if (record)
+      if (record && (!kind || docKind(record.path || record.name) === kind))
         entries.push({ record, parents, path: parents.map((k) => folders.get(k)).join(' / ') || '文档库' })
     }
     return { rows, folders, entries, labels: tagIndex(entries.map((item) => item.record)) }
-  }, [revision, s.tree, ui.tagEditor])
+  }, [revision, s.tree, ui.tagEditor, kind])
   function filterTag(name: string) {
     update({ tag: name, folder: '', q: '' })
     setManaging(false)
@@ -232,9 +234,16 @@ function SearchDialog({ q, folder, tag, update }: Filters & { update: (patch: Pa
       const d = docs[id],
         m = meta(id)
       if (!m) return
-      if (d && !d.missing && (visible.has(id) || externalBlocked(m) || !m.path)) return d.text
+      const fileKind = docKind(m.path || m.name)
+      if (fileKind === 'pdf') {
+        const cached = d?.hash ? cachedPdfText(id, d.hash) : undefined
+        return cached ? cached.join('\n') : undefined
+      }
+      if (fileKind === 'md' && d && !d.missing && (visible.has(id) || externalBlocked(m) || !m.path))
+        return d.text
       try {
-        return (await host<{ text: string }>('read', { path: m.path })).text.replace(/\r\n?/g, '\n')
+        const op = fileKind === 'html' ? 'readSearchText' : 'read'
+        return (await host<{ text: string }>(op, { path: m.path })).text.replace(/\r\n?/g, '\n')
       } catch {}
       skipped.push(m.path)
     }
@@ -271,7 +280,7 @@ function SearchDialog({ q, folder, tag, update }: Filters & { update: (patch: Pa
       function wanted() {
         if (!ui.search || request.current !== id) return false
         const d = docs[r.id]
-        if (!jump || jump.offset === undefined || !d || d.missing) return true
+        if (!jump || jump.offset === undefined || !d || d.missing || d.kind !== 'md') return true
         const at = locateResult(d.text, r, word)
         if (at === undefined) {
           reload()
@@ -371,6 +380,12 @@ function SearchDialog({ q, folder, tag, update }: Filters & { update: (patch: Pa
                 #{x}
               </option>
             ))}
+          </select>
+          <select aria-label="类型" value={kind} onChange={(e) => update({ kind: e.target.value as '' | DocKind })}>
+            <option value="">全部类型</option>
+            <option value="md">Markdown</option>
+            <option value="pdf">PDF</option>
+            <option value="html">HTML</option>
           </select>
           <button className="manageTags" onClick={() => setManaging(true)}>
             <Tags />

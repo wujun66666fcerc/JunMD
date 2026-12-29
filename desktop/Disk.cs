@@ -28,6 +28,65 @@ static class Disk
     {
         return Regex.IsMatch(path, @"\.(md|mdown|markdown|mkd|mdx)$", RegexOptions.IgnoreCase);
     }
+    public static bool Pdf(string path)
+    {
+        return Regex.IsMatch(path, @"\.pdf$", RegexOptions.IgnoreCase);
+    }
+    public static bool Html(string path)
+    {
+        return Regex.IsMatch(path, @"\.html?$", RegexOptions.IgnoreCase);
+    }
+    public static bool Document(string path)
+    {
+        return Markdown(path) || Pdf(path) || Html(path);
+    }
+    public static string DocMime(string path)
+    {
+        switch (Path.GetExtension(path).ToLowerInvariant())
+        {
+        case ".html":
+        case ".htm": return "text/html; charset=utf-8";
+        case ".pdf": return "application/pdf";
+        case ".css": return "text/css; charset=utf-8";
+        case ".js":
+        case ".mjs": return "application/javascript; charset=utf-8";
+        case ".json": return "application/json; charset=utf-8";
+        case ".svg": return "image/svg+xml";
+        case ".png": return "image/png";
+        case ".jpg":
+        case ".jpeg":
+        case ".jfif": return "image/jpeg";
+        case ".webp": return "image/webp";
+        case ".gif": return "image/gif";
+        case ".bmp": return "image/bmp";
+        case ".ico": return "image/x-icon";
+        case ".avif": return "image/avif";
+        case ".woff": return "font/woff";
+        case ".woff2": return "font/woff2";
+        case ".ttf": return "font/ttf";
+        case ".otf": return "font/otf";
+        case ".wasm": return "application/wasm";
+        case ".xml": return "application/xml; charset=utf-8";
+        case ".txt": return "text/plain; charset=utf-8";
+        case ".mp3": return "audio/mpeg";
+        case ".mp4": return "video/mp4";
+        case ".webm": return "video/webm";
+        case ".ogg": return "audio/ogg";
+        case ".wav": return "audio/wav";
+        default: return "application/octet-stream";
+        }
+    }
+    // Read read-only PDF/HTML files without keeping any lock on disk.
+    public static byte[] ReadBytesShared(string path)
+    {
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                                       FileShare.ReadWrite | FileShare.Delete))
+        using (var ms = new MemoryStream((int)Math.Min(fs.Length, int.MaxValue)))
+        {
+            fs.CopyTo(ms);
+            return ms.ToArray();
+        }
+    }
     public static bool Image(string path)
     {
         return Regex.IsMatch(path, @"\.(png|jpe?g|webp|gif|bmp|svg|avif|ico|jfif)$", RegexOptions.IgnoreCase);
@@ -252,10 +311,82 @@ static class Disk
         if (enc == Chinese) return "gb18030";
         return enc.CodePage == 65001 ? "bom" : enc.WebName;
     }
+    internal static Encoding DetectHtmlEncoding(byte[] bytes)
+    {
+        foreach (var format in UnicodeFormats)
+        {
+            var signature = format.GetPreamble();
+            if (bytes.Take(signature.Length).SequenceEqual(signature))
+                return format;
+        }
+        int probeLen = Math.Min(bytes.Length, 4096);
+        string head = Encoding.ASCII.GetString(bytes, 0, probeLen);
+        var match = Regex.Match(head, @"<meta\b[^>]*\bcharset\s*=\s*['""]?\s*([a-zA-Z0-9_-]+)",
+                                RegexOptions.IgnoreCase);
+        if (!match.Success)
+            match = Regex.Match(head, @"content\s*=\s*['""][^'""]*charset\s*=\s*([a-zA-Z0-9_-]+)",
+                                RegexOptions.IgnoreCase);
+        if (match.Success)
+        {
+            string label = match.Groups[1].Value.ToLowerInvariant();
+            if (label == "gbk" || label == "gb2312" || label == "gb18030" || label == "x-gbk")
+                return Chinese;
+            if (label == "utf-8" || label == "utf8")
+                return Plain;
+        }
+        return Decode(bytes);
+    }
+    static string ExtractHtmlSearchText(byte[] bytes)
+    {
+        Encoding enc = DetectHtmlEncoding(bytes);
+        int skip = enc.GetPreamble().Length;
+        string html = enc.GetString(bytes, skip, bytes.Length - skip);
+        html = Regex.Replace(html, @"<!--[\s\S]*?-->", " ");
+        html = Regex.Replace(html, @"<(script|style|noscript)\b[^>]*>[\s\S]*?</\1\s*>", " ",
+                             RegexOptions.IgnoreCase);
+        html = Regex.Replace(html, @"<[^>]+>", " ");
+        html = System.Net.WebUtility.HtmlDecode(html);
+        return Regex.Replace(html, @"\s+", " ").Trim();
+    }
+    static bool HasPdfHeader(byte[] bytes)
+    {
+        int limit = Math.Min(bytes.Length - 4, 1024);
+        for (int i = 0; i < limit; i++)
+        {
+            if (bytes[i] == '%' && bytes[i + 1] == 'P' && bytes[i + 2] == 'D' &&
+                bytes[i + 3] == 'F' && bytes[i + 4] == '-')
+                return true;
+        }
+        return false;
+    }
     static object Read(string path, string knownHash = null)
     {
-        if (!Markdown(path))
-            throw new IOException("请选择 Markdown 文档");
+        if (!Document(path))
+            throw new IOException("请选择 Markdown、PDF 或 HTML 文档");
+        if (Pdf(path))
+        {
+            var pdfBytes = ReadBytesShared(path);
+            var pdfHash = Hash(pdfBytes);
+            if (pdfHash == knownHash)
+                return null;
+            if (!HasPdfHeader(pdfBytes))
+                throw new InvalidDataException("不是有效的 PDF 文件，请检查原件");
+            var entry = DocumentServer.Register(path, "pdf");
+            return new { text = "", hash = pdfHash, encoding = "binary", kind = "pdf",
+                         size = pdfBytes.Length, url = entry.Url, token = entry.Token };
+        }
+        if (Html(path))
+        {
+            var htmlBytes = ReadBytesShared(path);
+            var htmlHash = Hash(htmlBytes);
+            if (htmlHash == knownHash)
+                return null;
+            var htmlEnc = DetectHtmlEncoding(htmlBytes);
+            var entry = DocumentServer.Register(path, "html");
+            return new { text = "", hash = htmlHash, encoding = Name(htmlEnc), kind = "html",
+                         size = htmlBytes.Length, url = entry.Url, token = entry.Token,
+                         channel = entry.Channel };
+        }
         var bytes = File.ReadAllBytes(path);
         var hash = Hash(bytes);
         if (hash == knownHash)
@@ -265,7 +396,7 @@ static class Disk
         try
         {
             string text = enc.GetString(bytes, skip, bytes.Length - skip);
-            return new { text = text, hash = hash, encoding = Name(enc) };
+            return new { text = text, hash = hash, encoding = Name(enc), kind = "md" };
         }
         catch (DecoderFallbackException)
         {
@@ -280,7 +411,7 @@ static class Disk
     // metadata, never the body. Retry transient locks and replace-by-rename.
     static object Refresh(string path, Map m)
     {
-        if (!Markdown(path))
+        if (!Document(path))
             return null;
         var f = new FileInfo(path);
         if (!f.Exists)
@@ -708,6 +839,17 @@ static class Disk
             return true;
         case "read":
             return FileLocks.Retry(path, () => Read(path));
+        case "readSearchText":
+            if (Markdown(path))
+                return FileLocks.Retry(path, () => Read(path));
+            if (Html(path))
+                return new { text = FileLocks.Retry(path, () => ExtractHtmlSearchText(ReadBytesShared(path))) };
+            return new { text = "" };
+        case "docRelease":
+            DocumentServer.Release(m.S("token"));
+            return true;
+        case "saveWebPage":
+            lock (Gate) return UserDocuments.SaveWebPage(m);
         case "keepWorkspace":
             return KeepWorkspace(m.S("backup") == "True");
         case "refresh":
@@ -753,7 +895,7 @@ static class Disk
             return null;
         case "rename":
             var newName = m.S("name").Trim();
-            if (!Markdown(path) || newName == "" || newName.EndsWith("."))
+            if (!Document(path) || newName == "" || newName.EndsWith("."))
                 throw new IOException("文件名无效");
             newName += Path.GetExtension(path);
             UserDocuments.CheckName(newName);
@@ -776,7 +918,7 @@ static class Disk
             {
                 if (!File.Exists(path))
                     throw new IOException("文件已不存在");
-                if (!Markdown(path) && !Exclusive(path, m.S("hash"), m.List("all"), new string[0]))
+                if (!Document(path) && !Exclusive(path, m.S("hash"), m.List("all"), new string[0]))
                     throw new IOException("图片可能仍被使用，已保留");
                 DeleteVerified(path, m.S("hash"));
             }

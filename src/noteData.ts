@@ -50,6 +50,7 @@ function damaged(m: Meta) {
       (n.before != null && !text(n.before)) ||
       (n.after != null && !text(n.after)) ||
       (n.repeat !== undefined && !validRepeat(n.repeat, (n.before?.length || 0) + (n.after?.length || 0))) ||
+      (n.page !== undefined && (!Number.isSafeInteger(n.page) || n.page < 1 || n.page > 1e6)) ||
       (n.pictures !== undefined && (!Array.isArray(n.pictures) || !n.pictures.every(localPicture))) ||
       (n.imagesOnly !== undefined && typeof n.imagesOnly !== 'boolean')
     )
@@ -129,6 +130,7 @@ function recover(m: Meta, previous?: Meta) {
     if (!text(n.before)) n.before = ''
     if (!text(n.after)) n.after = ''
     if (n.repeat !== undefined && !validRepeat(n.repeat, n.before.length + n.after.length)) delete n.repeat
+    if (n.page !== undefined && (!Number.isSafeInteger(n.page) || n.page < 1 || n.page > 1e6)) delete n.page
     if (n.pictures !== undefined)
       n.pictures = Array.isArray(n.pictures) ? n.pictures.filter(localPicture) : []
     if (typeof n.imagesOnly !== 'boolean') delete n.imagesOnly

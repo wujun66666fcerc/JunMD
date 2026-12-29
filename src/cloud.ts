@@ -26,6 +26,7 @@ import type { Options, Point } from './cloudReading'
 import { base, documentFolders, equalPath, key, panes, type Asset, type Meta } from './model'
 import {
   advance,
+  bodyExt,
   combined,
   decide,
   heads,
@@ -892,7 +893,7 @@ async function reconcile(
         clock: advance(writer, rows, prior),
       }
       for (const item of [...photos(next), { name: '', hash: next.hash }]) {
-        const key = item.hash + (item.name ? item.name.slice(item.name.lastIndexOf('.')) : '.md')
+        const key = item.hash + (item.name ? item.name.slice(item.name.lastIndexOf('.')) : bodyExt(next.name))
         if (uploaded.has(key)) continue
         await host('cloudUpload', { space, path, hash: item.hash, image: item.name, modified: next.modified })
         uploaded.add(key)

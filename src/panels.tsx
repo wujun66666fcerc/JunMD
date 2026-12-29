@@ -5,7 +5,7 @@ import { AppIconSetting } from './appIcon'
 import { hint } from './shortcuts'
 import { Btn, Modal, trackPointer, usePopupPosition } from './common'
 import { copyImage } from './content'
-import { base, defaults, image, imgUrl, markdown, Prefs, web } from './model'
+import { base, defaults, image, imgUrl, Prefs, supported, web } from './model'
 import {
   change,
   checkUpdates,
@@ -481,6 +481,20 @@ export function ReadingPreferences() {
           </label>
         ),
       )}
+      <label className="sliderRow">
+        PDF 显示
+        <select
+          aria-label="PDF 显示"
+          value={t.pdfThemeMode ?? 'original'}
+          onChange={(e) => {
+            t.pdfThemeMode = e.target.value as 'original' | 'themed'
+            change()
+          }}
+        >
+          <option value="original">保留原色</option>
+          <option value="themed">跟随主题护眼</option>
+        </select>
+      </label>
       <PathSetting
         path={t.picture}
         pick={async () => {
@@ -492,7 +506,7 @@ export function ReadingPreferences() {
           e.preventDefault()
           e.stopPropagation()
           const paths = await dropped(e.dataTransfer)
-          if (paths.some(markdown)) await files(paths)
+          if (paths.some(supported)) await files(paths)
           else if (paths.length) background(paths[0])
         }}
       />

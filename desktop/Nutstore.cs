@@ -264,9 +264,16 @@ static class Nutstore
             throw new IOException("云端清单缺失，请检查同步目录");
         return pages;
     }
+    static string BodyExt(string name)
+    {
+        if (Disk.Pdf(name)) return ".pdf";
+        if (Disk.Html(name)) return ".html";
+        return ".md";
+    }
     static string ObjectName(string hash, string ext)
     {
-        if (!Regex.IsMatch(hash, @"\A[A-F0-9]{64}\z") || (ext != ".md" && !Disk.Image("a" + ext)))
+        if (!Regex.IsMatch(hash, @"\A[A-F0-9]{64}\z") ||
+            (ext != ".md" && ext != ".pdf" && ext != ".html" && !Disk.Image("a" + ext)))
             throw new IOException("云端文件标识无效");
         return Objects + hash + ext;
     }
@@ -332,7 +339,7 @@ static class Nutstore
     static object Inspect(Map m)
     {
         string path = m.S("path");
-        if (!Disk.Markdown(path)) throw new IOException("只能同步 Markdown 文档");
+        if (!Disk.Document(path)) throw new IOException("只能同步 Markdown、PDF 或 HTML 文档");
         CheckName(Path.GetFileName(path));
         if (String.IsNullOrEmpty(Path.GetFileNameWithoutExtension(path))) throw new IOException("请为文档设置文件名");
         byte[] bytes;
@@ -348,12 +355,12 @@ static class Nutstore
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
         var hash = Disk.Hash(bytes);
-        return new { hash, modified, text = hash == m.S("known") ? null : DocumentText(bytes) };
+        return new { hash, modified, text = hash == m.S("known") || !Disk.Markdown(path) ? null : DocumentText(bytes) };
     }
     static void Upload(Account a, Map m)
     {
         var path = m.S("path");
-        if (!Disk.Markdown(path)) throw new IOException("请先保存文档");
+        if (!Disk.Document(path)) throw new IOException("请先保存文档");
         var name = m.S("image");
         Folder(Path.GetDirectoryName(path));
         if (name != "") path = Picture(path, name);
@@ -361,7 +368,7 @@ static class Nutstore
         var hash = Disk.Hash(bytes);
         if (hash != m.S("hash") || (name == "" && m.ContainsKey("modified") && Disk.Modified(path) != Convert.ToInt64(m["modified"])))
             throw new IOException("本机文件已变化，将重新同步");
-        Request(a, "PUT", a.Root() + ObjectName(hash, name == "" ? ".md" : Path.GetExtension(name)), bytes);
+        Request(a, "PUT", a.Root() + ObjectName(hash, name == "" ? BodyExt(path) : Path.GetExtension(name)), bytes);
     }
     static byte[] Download(Account a, string hash, string ext)
     {
@@ -379,15 +386,17 @@ static class Nutstore
     // creating anything. Reuse exactly these checked bytes on the next pull.
     static string ReadBody(Account a, Map m)
     {
+        string ext = BodyExt(m.S("name"));
         BodyHash = m.S("hash");
-        Body = Download(a, BodyHash, ".md");
-        return DocumentText(Body);
+        Body = Download(a, BodyHash, ext);
+        return ext == ".md" ? DocumentText(Body) : "";
     }
     static object Pull(Account a, Map m)
     {
         string path = m.S("path"), expected = m.S("expected"), name = m.S("name"), hash = m.S("hash");
         CheckName(name);
-        if (!Disk.Markdown(name)) throw new IOException("云端文档类型无效");
+        if (!Disk.Document(name)) throw new IOException("云端文档类型无效");
+        string ext = BodyExt(name);
         if (path == "")
         {
             var dir = UserDocuments.Folder(new[] { "坚果云", a.Space() }, true);
@@ -406,7 +415,7 @@ static class Nutstore
                 path = Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + " (" + i + ")" + Path.GetExtension(name));
             expected = "";
         }
-        else if (!Disk.Markdown(path) || expected.Length != 64)
+        else if (!Disk.Document(path) || expected.Length != 64)
             throw new IOException("缺少本地文档版本");
         var directory = Path.GetDirectoryName(path);
         Folder(directory);
@@ -414,10 +423,10 @@ static class Nutstore
         // A conflict copy can originate on this computer. Keep unsent bytes
         // local, and check the same hashes that the conflict UI presented.
         string source = m.S("copyFrom");
-        if (source != "" && (!Disk.Markdown(source) || expected != ""))
+        if (source != "" && (!Disk.Document(source) || expected != ""))
             throw new IOException("请核对冲突副本的原件");
         Func<string, string, byte[]> load = (digest, image) => {
-            if (source == "") return Download(a, digest, image == "" ? ".md" : Path.GetExtension(image));
+            if (source == "") return Download(a, digest, image == "" ? ext : Path.GetExtension(image));
             var item = image == "" ? source : Picture(source, image);
             Folder(Path.GetDirectoryName(item));
             var content = Bytes(item);
@@ -427,7 +436,7 @@ static class Nutstore
         bool repair = expected != "" && expected == hash;
         var bytes = repair ? Bytes(path) : source == "" && BodyHash == hash && Body != null ? Body : load(hash, "");
         if (repair && Disk.Hash(bytes) != hash) throw new IOException("本机原件已变化，请重新同步");
-        if (!repair) Disk.Decode(bytes).GetCharCount(bytes);
+        if (!repair && ext == ".md") Disk.Decode(bytes).GetCharCount(bytes);
         var assets = new List<object>();
         var available = new List<string>();
         var unverified = new List<string>();

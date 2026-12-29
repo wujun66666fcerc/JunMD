@@ -55,12 +55,34 @@ static class UserDocuments
             using (File.Open(path, FileMode.CreateNew, FileAccess.Write)) return path;
         }
     }
+    public static object SaveWebPage(Map request)
+    {
+        var folder = Folder(request.List("folders"), true);
+        var reserved = new HashSet<string>(request.List("reserved"), Paths);
+        string raw = Regex.Replace(request.S("name") ?? "", @"[<>:""/\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]", " ");
+        raw = Regex.Replace(raw, @"\s+", " ").Trim().TrimEnd('.');
+        if (raw.Length > 100) raw = raw.Substring(0, 100).TrimEnd('.', ' ');
+        if (String.IsNullOrWhiteSpace(raw) ||
+            Regex.IsMatch(raw, @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)",
+                          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            raw = "网页快照";
+        string path;
+        for (int n = 1; ; n++)
+        {
+            path = Path.Combine(folder, raw + (n == 1 ? "" : " (" + n + ")") + ".html");
+            if (reserved.Contains(path) || File.Exists(path) || Directory.Exists(path)) continue;
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(request.S("html"));
+            using (var fs = File.Open(path, FileMode.CreateNew, FileAccess.Write))
+                fs.Write(bytes, 0, bytes.Length);
+            return new { path = path, hash = Disk.Hash(bytes) };
+        }
+    }
     static string Original(string path)
     {
-        if (!Disk.Markdown(path) || !path.StartsWith(Root + @"\", StringComparison.OrdinalIgnoreCase) ||
+        if (!Disk.Document(path) || !path.StartsWith(Root + @"\", StringComparison.OrdinalIgnoreCase) ||
             Paths.Equals(Path.GetDirectoryName(path), Root) ||
             !Paths.Equals(Path.GetFullPath(path), path))
-            throw new IOException("只能整理用户文档目录中的 Markdown 文件");
+            throw new IOException("只能整理用户文档目录中的文档文件");
         CheckName(Path.GetFileName(path));
         Folder(Path.GetDirectoryName(path).Substring(Root.Length + 1).Split('\\'), false);
         CheckPath(path);

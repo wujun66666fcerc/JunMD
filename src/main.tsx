@@ -6,6 +6,7 @@ import {
   Code2,
   FileWarning,
   ClipboardPaste,
+  Globe,
   RefreshCw,
   Columns2,
   Maximize,
@@ -26,8 +27,9 @@ import { OutlineButton } from './outline'
 import { DocumentTitle } from './documentTitle'
 import { ExportDialog, openExport } from './exportDialog'
 import { DeleteDialog, Library, fileMenu } from './library'
-import { Layout, imgUrl, panes } from './model'
+import { docKind, Layout, imgUrl, panes } from './model'
 import { ReadingPreferences, Viewer, UpdateNotice } from './panels'
+import { BrowserLayoutSync } from './browserPane'
 import { GlobalSearch } from './globalSearch'
 import { Compare, Recovery } from './versions'
 import {
@@ -47,6 +49,7 @@ import {
   menu,
   meta,
   mode,
+  openBrowser,
   s,
   save,
   snapshot,
@@ -74,15 +77,23 @@ function LayoutView({ layout }: { layout: Layout }) {
   const [order, setOrder] = React.useState(() => panes(layout).map((p) => p.id))
   const views = new Map<string, React.ReactElement>(),
     dividers: React.ReactElement[] = []
+  const maximized = panes(layout).length > 1 ? ui.maximizedPane : ''
   const pct = (value: number) => value * 100 + '%'
   function place(l: Layout, x: number, y: number, w: number, h: number) {
     if ('pane' in l) {
+      const isMax = maximized === l.pane.id
+      const hidden = !!maximized && !isMax
       views.set(
         l.pane.id,
         <div
           key={l.pane.id}
           className="paneSlot"
-          style={{ left: pct(x), top: pct(y), width: pct(w), height: pct(h), readingOrder: views.size }}
+          hidden={hidden}
+          style={
+            isMax
+              ? { left: '0%', top: '0%', width: '100%', height: '100%', readingOrder: 0 }
+              : { left: pct(x), top: pct(y), width: pct(w), height: pct(h), readingOrder: views.size }
+          }
         >
           <PaneView p={l.pane} />
         </div>,
@@ -94,28 +105,36 @@ function LayoutView({ layout }: { layout: Layout }) {
     const line = row
       ? { left: pct(edge), top: pct(y), height: pct(h) }
       : { top: pct(edge), left: pct(x), width: pct(w) }
-    dividers.push(
-      <i
-        key={l.id}
-        className={l.axis}
-        style={line}
-        onPointerDown={(e) => {
-          const rect = e.currentTarget.parentElement!.getBoundingClientRect(),
-            old = l.ratio,
-            span = row ? rect.width * w : rect.height * h
-          drag(
-            e,
-            (_, __, dx, dy) => {
-              l.ratio = Math.max(0.13, Math.min(0.87, old + (row ? dx : dy) / span))
-              emit()
-            },
-            (cancel) => {
-              if (cancel) l.ratio = old
-            },
-          )
-        }}
-      />,
-    )
+    if (!maximized)
+      dividers.push(
+        <i
+          key={l.id}
+          className={l.axis}
+          style={line}
+          title="拖动调整分栏比例，双击均分"
+          onDoubleClick={() => {
+            l.ratio = 0.5
+            change()
+          }}
+          onPointerDown={(e) => {
+            const rect = e.currentTarget.parentElement!.getBoundingClientRect(),
+              old = l.ratio,
+              span = row ? rect.width * w : rect.height * h
+            document.body.classList.add('draggingLayout')
+            drag(
+              e,
+              (_, __, dx, dy) => {
+                l.ratio = Math.max(0.13, Math.min(0.87, old + (row ? dx : dy) / span))
+                emit()
+              },
+              (cancel) => {
+                document.body.classList.remove('draggingLayout')
+                if (cancel) l.ratio = old
+              },
+            )
+          }}
+        />,
+      )
     if (row) {
       place(l.a, x, y, edge - x, h)
       place(l.b, edge, y, x + w - edge, h)
@@ -168,7 +187,9 @@ function Toolbar() {
   const p = active(),
     m = meta(p.doc),
     multi = panes(s.layout).length > 1
-  const readable = !!m && !docs[p.doc]?.missing
+  const kind = m?.path ? docKind(m.path) : 'md'
+  const readable = !!m && !p.browser && !docs[p.doc]?.missing
+  const editable = readable && kind === 'md'
   function togglePanel(key: 'notes' | 'prefs') {
     const show = !ui[key]
     ui.notes = ui.prefs = false
@@ -211,7 +232,7 @@ function Toolbar() {
       </Btn>
       <DocumentTitle p={p} menu={file} position={multi ? 'toolbar' : 'single'} />
       <div className="spacer" />
-      {readable && (
+      {editable && (
         <Btn
           cls="sourceToggle"
           on={p.mode === 'raw'}
@@ -242,7 +263,13 @@ function Toolbar() {
             e.clientY,
             [
               ['查找当前文档', () => actions[p.id]?.find(false, 'menu'), hint('find', s.shortcuts)],
-              ['查找与替换', () => actions[p.id]?.find(true, 'menu'), hint('replace', s.shortcuts)],
+              ...(editable
+                ? ([['查找与替换', () => actions[p.id]?.find(true, 'menu'), hint('replace', s.shortcuts)]] as [
+                    string,
+                    () => unknown,
+                    string,
+                  ][])
+                : []),
               ['全库搜索', global, hint('search', s.shortcuts)],
             ],
             e.currentTarget,
@@ -260,6 +287,13 @@ function Toolbar() {
       </Btn>
       <Btn label="上下分栏" onClick={() => split(p, 'column')}>
         <Rows2 />
+      </Btn>
+      <Btn
+        label="内置浏览器"
+        on={!!p.browser}
+        onClick={() => openBrowser('', p, !!(p.doc || p.browser))}
+      >
+        <Globe />
       </Btn>
       {!multi && readable && <OutlineButton p={p} open={p.outline} />}
       <Btn
@@ -398,6 +432,7 @@ function App() {
         </div>
       )}
       <div className="dim" />
+      <BrowserLayoutSync />
       <TabBoundary />
     </>
   )
@@ -514,14 +549,15 @@ window.addEventListener('keydown', (e) => {
     forward: () => travel(p, true).catch(warn),
     open: () => browse(),
     new: () => create(),
-    save: () => p.doc && save(p.doc, 'save'),
-    saveAs: () => p.doc && save(p.doc, 'copy'),
+    save: () => p.doc && docs[p.doc]?.kind === 'md' && save(p.doc, 'save'),
+    saveAs: () => p.doc && docs[p.doc]?.kind === 'md' && save(p.doc, 'copy'),
     export: () => openExport(p.doc),
     close: () => close(p),
-    edit: () => p.doc && mode(p, p.mode === 'read' ? 'edit' : 'read'),
-    source: () => p.doc && mode(p, p.mode === 'raw' ? 'read' : 'raw'),
+    edit: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'read' ? 'edit' : 'read'),
+    source: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'raw' ? 'read' : 'raw'),
     find: () => (!p.doc || docs[p.doc]?.missing ? search() : actions[p.id]?.find()),
-    replace: () => !docs[p.doc]?.missing && actions[p.id]?.find(true),
+    replace: () =>
+      !docs[p.doc]?.missing && actions[p.id]?.find(docs[p.doc]?.kind === 'md'),
     search,
     library: toggleLibrary,
     outline: () => actions[p.id]?.toggleOutline(true),

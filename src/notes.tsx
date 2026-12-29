@@ -28,12 +28,12 @@ import { Mark, Pane, uid } from './model'
 import { anchor, positionNotes } from './noteAnchors'
 import { actions, active, ask, change, emit, managed, meta, mode, push, s, toast, ui } from './store'
 
-const colors = ['#ffcf46', '#66cd9a', '#66b6ff', '#f899b2', '#b7a0ff']
+export const colors = ['#ffcf46', '#66cd9a', '#66b6ff', '#f899b2', '#b7a0ff']
 const attachHint = '请重新选择文字或图片，点击「关联到此处」。按 Esc 取消'
 
 const hintDuration = 1200
 // Keep the hint separate from hover, text selection and the editable note.
-function locateNote(view: HTMLElement, id: string, elapsed: number) {
+export function locateNote(view: HTMLElement, id: string, elapsed: number) {
   for (const a of view.getAnimations({ subtree: true })) {
     if (a.id === 'note-location') a.cancel()
   }
@@ -75,7 +75,7 @@ function locateNote(view: HTMLElement, id: string, elapsed: number) {
   return { target, gap }
 }
 
-function Pens({ current, choose }: { current?: Mark['kind']; choose: (kind: Mark['kind']) => void }) {
+export function Pens({ current, choose }: { current?: Mark['kind']; choose: (kind: Mark['kind']) => void }) {
   return (
     <>
       <Btn label="荧光笔" on={current && current === 'highlight'} onClick={() => choose('highlight')}>
@@ -89,7 +89,7 @@ function Pens({ current, choose }: { current?: Mark['kind']; choose: (kind: Mark
 }
 const minHeight = 64
 const maxHeight = () => Math.max(minHeight, Math.min(360, Math.floor(innerHeight * 0.55), innerHeight - 200))
-function MemoField({ note, onChange }: { note: Mark; onChange: () => void }) {
+export function MemoField({ note, onChange }: { note: Mark; onChange: () => void }) {
   const [limit, setLimit] = useState(maxHeight)
   const [height, setHeight] = useState(96)
   const size = Math.min(limit, height)
@@ -153,12 +153,12 @@ function MemoField({ note, onChange }: { note: Mark; onChange: () => void }) {
     </>
   )
 }
-type Point = { x: number; y: number }
-type Target = { rect: DOMRect; area: DOMRect }
-function target(el: Element, rect = el.getBoundingClientRect()): Target {
-  return { rect, area: (el.closest('.sheets') ?? el).getBoundingClientRect() }
+export type Point = { x: number; y: number }
+export type Target = { rect: DOMRect; area: DOMRect }
+export function target(el: Element, rect = el.getBoundingClientRect()): Target {
+  return { rect, area: (el.closest('.sheets,.pdfBody,.htmlBody') ?? el).getBoundingClientRect() }
 }
-function point({ rect, area }: Target, width = 334, height = 280) {
+export function point({ rect, area }: Target, width = 334, height = 280) {
   const left = area.left + 8,
     right = area.right - width - 8
   const top = area.top + 8,
@@ -176,13 +176,13 @@ function point({ rect, area }: Target, width = 334, height = 280) {
   }
   return { x: place(rect.left, left, right), y: place(below <= bottom ? below : above, top, bottom) }
 }
-function NotePopup({ origin, ...props }: React.HTMLAttributes<HTMLDivElement> & { origin: Point | Target }) {
+export function NotePopup({ origin, ...props }: React.HTMLAttributes<HTMLDivElement> & { origin: Point | Target }) {
   const popup = useRef<HTMLDivElement>(null)
   usePopupPosition(popup, (el) => ('x' in origin ? origin : point(origin, el.offsetWidth, el.offsetHeight)))
   return <div ref={popup} {...props} />
 }
 
-const colorsBar = (value: string, set: (x: string) => void) =>
+export const colorsBar = (value: string, set: (x: string) => void) =>
   colors.map((c, i) => (
     <button
       key={c}
@@ -194,7 +194,7 @@ const colorsBar = (value: string, set: (x: string) => void) =>
     />
   ))
 
-function MemoPopup({
+export function MemoPopup({
   origin,
   dismiss,
   updateNote,
@@ -802,7 +802,7 @@ export function useNotes(
   }
 }
 
-function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => void }) {
+export function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => void }) {
   const [query, setQuery] = useState('')
   const [tag, setTag] = useState('')
   const panel = useRef<HTMLDivElement>(null)
@@ -910,6 +910,7 @@ function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => void }) {
           onClick={() => open(n)}
         >
           <b>
+            {n.page ? <em className="notePage">P{n.page}</em> : null}
             {n.at === -1 ? '需重新关联 · ' : ''}
             <Snippet text={quote.snippet} word={word} highlight={quote.highlight} context />
           </b>

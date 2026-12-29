@@ -18,6 +18,7 @@ static class Publication
         {
         case "pdf":
         case "html":
+        case "md":
             return format;
         case "word":
             return "docx";

@@ -1,6 +1,6 @@
 {
   "name": "junmd",
-  "version": "1.10.28",
+  "version": "1.11.0",
   "author": "JunMD contributors",
   "license": "MIT",
   "repository": "https://github.com/wujun66666fcerc/JunMD.git",
@@ -31,6 +31,7 @@
     "markdown-it-footnote": "^4.0.0",
     "mermaid": "^11.12.2",
     "pdf-lib": "1.17.1",
+    "pdfjs-dist": "4.10.38",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "turndown": "^7.2.2"

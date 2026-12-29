@@ -1,5 +1,5 @@
 import { validPath, type Places } from './cloudFolders.ts'
-import { parseIndex, photos, type Content, type Index } from './cloudVersions.ts'
+import { bodyExt, parseIndex, photos, type Content, type Index } from './cloudVersions.ts'
 
 // Each device owns one manifest. Zero means present. A positive timestamp
 // records when this device stopped keeping the file. Legacy pages have neither.
@@ -22,7 +22,7 @@ export type Listing = {
 export const week = 7 * 86400000
 export const emptyLinks = (): Links => ({ folders: {}, links: {}, history: {}, erased: {} })
 const idPattern = /^[0-9a-f]{32}$/
-const objectPattern = /^[0-9A-F]{64}\.(?:md|png|jpe?g|gif|bmp|avif|ico|jfif|webp|svg)$/i
+const objectPattern = /^[0-9A-F]{64}\.(?:md|pdf|html|png|jpe?g|gif|bmp|avif|ico|jfif|webp|svg)$/i
 function invalid(): never {
   throw Error('云端设备记录不完整，已停止同步')
 }
@@ -89,8 +89,8 @@ export function status(library: Library, id: string) {
   }
   return { count, expires: count || !last ? 0 : last + week, deleted, complete }
 }
-export function objects(row: Content) {
-  return [row.hash + '.md', ...photos(row).map((p) => p.hash + p.name.slice(p.name.lastIndexOf('.')))]
+export function objects(row: Content & { name?: string }) {
+  return [row.hash + bodyExt(row.name), ...photos(row).map((p) => p.hash + p.name.slice(p.name.lastIndexOf('.')))]
 }
 // The full library path identifies a document across devices.
 // Multiple devices holding the same cloud ID represent one document.

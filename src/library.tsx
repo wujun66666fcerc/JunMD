@@ -33,6 +33,7 @@ import {
   type Pane,
   panes,
   base,
+  docKind,
   Entry,
   flatten,
   homeId,
@@ -69,6 +70,7 @@ import {
   managed,
   menu,
   meta,
+  openInSplit,
   openTreeDocument,
   renameFile,
   relink,
@@ -92,7 +94,7 @@ export async function undoTree() {
 export const reveal = (id: string) => host('reveal', { path: meta(id).path })
 async function addFiles(paths: string[], parent?: Entry, before?: string, positioned = false) {
   const files = collectFiles(paths)
-  if (!files.length) return toast('只可加入 Markdown 文档')
+  if (!files.length) return toast('只可加入 Markdown、PDF 或 HTML 文档')
   const ids = new Set(files.map((file) => file.id))
   const old = flatten(s.tree).flatMap(({ node }) => (node.doc && ids.has(node.doc) ? [node.id] : []))
   if (
@@ -285,6 +287,12 @@ const LibraryItem = React.memo(function LibraryItem({
       onClick={(e) => {
         if (!node.doc || e.detail < 2) actions.current.select(e, node)
       }}
+      onAuxClick={(e) => {
+        if (e.button === 1 && node.doc) {
+          e.preventDefault()
+          void openInSplit(node.doc, 'row')
+        }
+      }}
       onDoubleClick={(e) => {
         if (selecting || e.ctrlKey || e.shiftKey || (e.target as Element).closest('button,input')) return
         actions.current.rename(node)
@@ -292,7 +300,7 @@ const LibraryItem = React.memo(function LibraryItem({
       onKeyDown={(e) => actions.current.key(e, node)}
       onContextMenu={(e) => actions.current.context(e, node)}
     >
-      <Branch lines={lines} file={!!node.doc} fold={fold} />
+      <Branch lines={lines} file={!!node.doc} fold={fold} name={label} />
       {selecting && node.doc && (
         <button
           type="button"
@@ -398,7 +406,8 @@ function documentItems(id: string, pane?: Pane) {
       )
     items.push(['复制完整路径', () => copy([id], true)], null)
   }
-  if (!d?.missing && !d?.busy) {
+  const isMd = !m.path || docKind(m.path) === 'md'
+  if (!d?.missing && !d?.busy && isMd) {
     if (!m.path || dirty(d))
       items.push([
         m.path ? '保存' : '保存…',
@@ -577,6 +586,10 @@ function LibraryTree({
       ui.selected = ui.selecting ? [...new Set([...ui.selected, ...next])] : next
     } else {
       last.current = n.id
+      if (e.altKey && n.doc) {
+        void openInSplit(n.doc, 'row')
+        return
+      }
       if (!e.ctrlKey && !ui.selecting) return visit(n)
       const base =
         ui.selecting || ui.selected.length
@@ -848,15 +861,16 @@ export function DeleteDialog() {
         try {
           const disk = await host('read', { path: m.path })
           hash[id] = disk.hash
-          for (const a of m.assets)
-            if (
-              disk.text.includes(base(a.path)) &&
-              !Object.values(docs).some(
-                (d) => !ids.includes(d.id) && dirty(d) && d.text.includes(base(a.path)),
-              ) &&
-              (await host('exclusive', { ...a, all: all(), remove: ids.map((i) => meta(i).path) }))
-            )
-              candidates.push({ ...a, id, checked: true })
+          if (docKind(m.path) === 'md')
+            for (const a of m.assets)
+              if (
+                disk.text.includes(base(a.path)) &&
+                !Object.values(docs).some(
+                  (d) => !ids.includes(d.id) && dirty(d) && d.text.includes(base(a.path)),
+                ) &&
+                (await host('exclusive', { ...a, all: all(), remove: ids.map((i) => meta(i).path) }))
+              )
+                candidates.push({ ...a, id, checked: true })
         } catch {}
       }
       setHashes(hash)

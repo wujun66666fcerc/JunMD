@@ -106,10 +106,11 @@ function mark(n: Mark) {
       ['highlight', 'pen'].includes(n.kind) &&
       Array.isArray(n.tags) &&
       n.tags.every(text) &&
+      (n.page === undefined || (Number.isSafeInteger(n.page) && n.page >= 1 && n.page <= 1e6)) &&
       (n.pictures === undefined || Array.isArray(n.pictures)) &&
       (n.imagesOnly === undefined || typeof n.imagesOnly === 'boolean'),
   )
-  const { id, quote, at, before, after, memo, color, kind, tags, imagesOnly } = n
+  const { id, quote, at, before, after, memo, color, kind, tags, imagesOnly, page } = n
   let repeat
   if (n.repeat !== undefined) {
     check(validRepeat(n.repeat, before.length + after.length))
@@ -134,6 +135,7 @@ function mark(n: Mark) {
     pictures,
     imagesOnly,
     repeat,
+    ...(page !== undefined ? { page } : {}),
   }
 }
 

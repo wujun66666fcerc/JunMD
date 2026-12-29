@@ -15,12 +15,15 @@ import {
 import { formatCode, formatRange } from './codeBlock'
 import { resizeDrag, trimResizeEnd } from './resizeDrag'
 import { zoomKey, zoomDrag, restoreZoom } from './codeZoom'
-import { ClipboardPaste, Code, Link2, Sigma, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
+import { ClipboardPaste, Code, Link2, Maximize2, Minimize2, Sigma, MoreHorizontal, TriangleAlert, X } from 'lucide-react'
 import React, { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
 import { Btn, drag, Welcome } from './common'
-import { OutlineButton, useOutline } from './outline'
+import { OutlineButton, useOutline, type OutlineHeading } from './outline'
+import { BrowserPane } from './browserPane'
+import { PdfReader } from './pdfReader'
+import { HtmlReader } from './htmlReader'
 import {
   copyImage,
   follow,
@@ -71,6 +74,7 @@ import {
   schedule,
   select,
   toast,
+  toggleMaximizePane,
   ui,
   warn,
 } from './store'
@@ -150,15 +154,26 @@ export function PaneView({ p }: { p: Pane }) {
   const m = meta(p.doc),
     d = docs[p.doc],
     multi = panes(s.layout).length > 1
-  const live = !!d && p.mode === 'edit' && !s.prefs.compareSource && !d.missing
+  const isPdf = d?.kind === 'pdf',
+    isHtml = d?.kind === 'html',
+    isBrowser = !!p.browser
+  const [customOutline, setCustomOutline] = useState<OutlineHeading[] | undefined>(undefined)
+  useEffect(() => {
+    setCustomOutline(undefined)
+  }, [p.doc, d?.kind])
+  const live = !!d && d.kind === 'md' && p.mode === 'edit' && !s.prefs.compareSource && !d.missing
   // A read-only view can update on every keystroke in another pane.
   const parseDocument = useMemo(() => liveParser(p.doc, live), [live, p.doc, m?.path, d?.heldImages])
-  const blocks = useMemo(() => parseDocument(d?.text || ''), [parseDocument, d?.text])
+  const blocks = useMemo(
+    () => (d?.kind === 'md' ? parseDocument(d.text || '') : []),
+    [parseDocument, d?.kind, d?.text],
+  )
   const { paneRef, notify, showOutline, toggleOutline, outline } = useOutline(
     p,
     blocks,
     multi,
-    !!m && !!d && !d.missing,
+    !!m && !!d && !isBrowser && !d.missing,
+    isPdf || isHtml ? (customOutline ?? []) : undefined,
   )
   const titled = multi && !ui.focus
   const lib = !multi && !s.outer && s.library && !ui.focus ? <Library /> : null
@@ -169,6 +184,7 @@ export function PaneView({ p }: { p: Pane }) {
       {side === 'right' && p.side === side && outline}
     </>
   )
+  const isMax = ui.maximizedPane === p.id
   return (
     <div
       className={'pane ' + (s.active === p.id ? 'active ' : '') + (titled ? 'titled' : '')}
@@ -192,8 +208,8 @@ export function PaneView({ p }: { p: Pane }) {
         {titled && (
           <header className="paneTitle" onContextMenu={(e) => e.preventDefault()}>
             <DocumentTitle p={p} position="tab" />
-            {m && !d?.missing && <OutlineButton p={p} open={showOutline} />}
-            {m && (
+            {m && !isBrowser && !d?.missing && <OutlineButton p={p} open={showOutline} />}
+            {m && !isBrowser && (
               <Btn
                 popup
                 label="分区菜单"
@@ -206,6 +222,13 @@ export function PaneView({ p }: { p: Pane }) {
               </Btn>
             )}
             <Btn
+              label={isMax ? '还原分栏' : '最大化此分区'}
+              on={isMax}
+              onClick={() => toggleMaximizePane(p.id)}
+            >
+              {isMax ? <Minimize2 /> : <Maximize2 />}
+            </Btn>
+            <Btn
               cls="closePane"
               label="关闭分区"
               onMouseDown={(e) => {
@@ -217,8 +240,26 @@ export function PaneView({ p }: { p: Pane }) {
             </Btn>
           </header>
         )}
-        {!m || !d ? (
+        {isBrowser ? (
+          <BrowserPane p={p} />
+        ) : !m || !d ? (
           <Welcome p={p} />
+        ) : isPdf ? (
+          <PdfReader
+            key={p.doc}
+            p={p}
+            setOffset={(n) => notify.current?.(n)}
+            setOutlineItems={setCustomOutline}
+            toggleOutline={toggleOutline}
+          />
+        ) : isHtml ? (
+          <HtmlReader
+            key={p.doc}
+            p={p}
+            setOffset={(n) => notify.current?.(n)}
+            setOutlineItems={setCustomOutline}
+            toggleOutline={toggleOutline}
+          />
         ) : (
           <Reader
             key={p.doc}

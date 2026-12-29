@@ -128,7 +128,37 @@ const config = {
 const [result, worker] = await Promise.all([
   build({ ...config, define: { ...config.define, __LANGUAGE_ICONS__: JSON.stringify(languageIcons) } }),
   build({ ...config, entryPoints: ['src/formatWorker.ts', 'src/searchWorker.ts'], splitting: false }),
+  build({
+    entryPoints: ['src/htmlBridge.ts'],
+    bundle: true,
+    outfile: out + '/ui/htmlBridge.js',
+    minify: true,
+    format: 'iife',
+    target: 'chrome120',
+    legalComments: 'none',
+  }),
 ])
+// Copy PDF.js runtime worker, CMaps and standard fonts for offline CJK PDF rendering.
+function copyIfNewer(src, dest) {
+  if (!fs.existsSync(dest) || fs.statSync(src).mtimeMs > fs.statSync(dest).mtimeMs) {
+    fs.mkdirSync(dest.slice(0, Math.max(dest.lastIndexOf('/'), dest.lastIndexOf('\\'))), { recursive: true })
+    fs.copyFileSync(src, dest)
+  }
+}
+function copyDirIfNewer(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true })
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const src = srcDir + '/' + entry.name
+    const dest = destDir + '/' + entry.name
+    if (entry.isDirectory()) copyDirIfNewer(src, dest)
+    else copyIfNewer(src, dest)
+  }
+}
+const pdfjsSrc = 'node_modules/pdfjs-dist'
+const pdfjsOut = out + '/ui/pdfjs'
+copyIfNewer(pdfjsSrc + '/build/pdf.worker.min.mjs', pdfjsOut + '/pdf.worker.min.mjs')
+copyDirIfNewer(pdfjsSrc + '/cmaps', pdfjsOut + '/cmaps')
+copyDirIfNewer(pdfjsSrc + '/standard_fonts', pdfjsOut + '/standard_fonts')
 fs.copyFileSync('docs/使用说明.md', out + '/使用说明.md')
 for (const f of fs.readdirSync(out + '/ui/chunks'))
   if (
@@ -150,7 +180,7 @@ fs.writeFileSync(out + '/ui/index.html', page)
 fs.copyFileSync('src/lake.svg', out + '/ui/lake.svg')
 fs.writeFileSync(out + '/ui/mark.png', mark)
 fs.rmSync(out + '/ui/mark.svg', { force: true })
-for (const name of new Set(
+const bundledPackages = new Set(
   Object.keys({ ...result.metafile.inputs, ...worker.metafile.inputs })
     .filter((x) => x.startsWith('node_modules/'))
     .map((x) =>
@@ -159,7 +189,9 @@ for (const name of new Set(
         .slice(0, x.startsWith('node_modules/@') ? 3 : 2)
         .join('/'),
     ),
-)) {
+)
+bundledPackages.add('node_modules/pdfjs-dist')
+for (const name of bundledPackages) {
   for (const file of fs
     .readdirSync(name)
     .filter((x) => /^(license(\.md|\.txt)?|third_party_notices\.md)$/i.test(x)))

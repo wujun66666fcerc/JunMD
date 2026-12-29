@@ -1,11 +1,14 @@
 export type Mode = 'read' | 'edit' | 'raw'
+export type DocKind = 'md' | 'pdf' | 'html'
 export type Side = 'left' | 'right'
+export type BrowserState = { url: string; title?: string; zoom?: number }
 export type Mark = {
   id: string
   quote: string
   at: number
   before: string
   after: string
+  page?: number
   repeat?: { copies: number; index: number; shared: number }
   kind: 'highlight' | 'pen'
   color: string
@@ -62,6 +65,7 @@ export type Spot = {
 export type View = { doc: string; mode: Mode; spot: Spot; fold: number[] }
 export type Pane = View & {
   id: string
+  browser?: BrowserState
   outline: boolean
   side: Side
   width: number
@@ -82,6 +86,7 @@ export type Prefs = {
   compareSource: boolean
   pairBrackets?: boolean
   pairMarkdown?: boolean
+  pdfThemeMode?: 'original' | 'themed'
 }
 export const defaults: Prefs = {
   theme: 'light',
@@ -180,6 +185,16 @@ export function restorePane(p: Pane, records: Record<string, Meta>) {
     else delete p.memory[id]
   }
   if (!usable(p)) p.doc = ''
+  if (p.browser) {
+    const rawUrl = typeof p.browser.url === 'string' ? p.browser.url : ''
+    const safeUrl = !rawUrl || /^(https?:\/\/|about:blank$)/i.test(rawUrl) ? rawUrl : ''
+    p.browser = {
+      url: safeUrl,
+      title: typeof p.browser.title === 'string' ? p.browser.title : '',
+      zoom: Number.isFinite(p.browser.zoom) ? p.browser.zoom : undefined,
+    }
+    p.doc = ''
+  }
   Object.assign(p, restore(p))
   p.mode = 'read'
 }
@@ -344,6 +359,12 @@ export function nameIssue(name: string, max = 255) {
 }
 export const key = (s: string) => s.replaceAll('/', '\\').toLowerCase()
 export const markdown = (s: string) => /\.(md|markdown|mdown|mdx|mkd)$/i.test(s)
+export const pdf = (s: string) => /\.pdf$/i.test(s)
+export const html = (s: string) => /\.html?$/i.test(s)
+export const docKind = (s: string): DocKind => (pdf(s) ? 'pdf' : html(s) ? 'html' : 'md')
+export const supported = (s: string) => markdown(s) || pdf(s) || html(s)
+export const readOnlyPath = (s: string) => pdf(s) || html(s)
+export const readOnly = (m?: Pick<Meta, 'path'>) => !!m?.path && readOnlyPath(m.path)
 export function image(s: string) {
   if (/^data:image\//i.test(s)) return true
   const path = /^https?:/i.test(s) ? s.split(/[?#]/, 1)[0] : s

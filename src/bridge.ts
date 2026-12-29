@@ -35,7 +35,8 @@ export function host<T = any>(op: string, args: object = {}, files?: File[]): Pr
   })
 }
 export const dropped = (e: DataTransfer) => host<string[]>('drop', {}, [...e.files])
-export const choose = (many = true, any = false, path = '') => host<string[]>('choose', { many, any, path })
+export const choose = (many = true, any = false, path = '', kind?: 'md' | 'pdf' | 'html') =>
+  host<string[]>('choose', { many, any, path, ...(kind ? { kind } : {}) })
 // Preserve native undo, selection and clipboard formats. The host command is
 // asynchronous, so a last-moment focus change must not redirect the paste.
 export async function pasteInto(target: HTMLElement | null) {

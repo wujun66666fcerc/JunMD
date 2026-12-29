@@ -102,6 +102,30 @@ Root: HKCU; Subkey: "{#RegBase}\RegisteredApplications"; ValueType: string; Valu
 #include "association.iss"
 #define Ext "mdx"
 #include "association.iss"
+Root: HKCU; Subkey: "{#RegBase}\Classes\JunMD.PDF"; ValueType: string; ValueData: "PDF 文档"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#RegBase}\Classes\JunMD.PDF\DefaultIcon"; ValueType: string; ValueData: "{app}\JunMD.exe,0"
+Root: HKCU; Subkey: "{#RegBase}\Classes\JunMD.PDF\shell\open\command"; ValueType: string; ValueData: """{app}\JunMD.exe"" ""%1"""
+Root: HKCU; Subkey: "{#RegBase}\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "JunMD.PDF"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "{#RegBase}\Classes\Applications\JunMD.exe\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""
+Root: HKCU; Subkey: "{#RegBase}\JunMD\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "JunMD.PDF"
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.pdf\shell\JunMD"; ValueType: string; ValueData: "使用 JunMD 打开"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.pdf\shell\JunMD"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\JunMD.exe,0"
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.pdf\shell\JunMD\command"; ValueType: string; ValueData: """{app}\JunMD.exe"" ""%1"""
+Root: HKCU; Subkey: "{#RegBase}\Classes\JunMD.HTML"; ValueType: string; ValueData: "HTML 网页文档"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#RegBase}\Classes\JunMD.HTML\DefaultIcon"; ValueType: string; ValueData: "{app}\JunMD.exe,0"
+Root: HKCU; Subkey: "{#RegBase}\Classes\JunMD.HTML\shell\open\command"; ValueType: string; ValueData: """{app}\JunMD.exe"" ""%1"""
+Root: HKCU; Subkey: "{#RegBase}\Classes\.html\OpenWithProgids"; ValueType: string; ValueName: "JunMD.HTML"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "{#RegBase}\Classes\.htm\OpenWithProgids"; ValueType: string; ValueName: "JunMD.HTML"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "{#RegBase}\Classes\Applications\JunMD.exe\SupportedTypes"; ValueType: string; ValueName: ".html"; ValueData: ""
+Root: HKCU; Subkey: "{#RegBase}\Classes\Applications\JunMD.exe\SupportedTypes"; ValueType: string; ValueName: ".htm"; ValueData: ""
+Root: HKCU; Subkey: "{#RegBase}\JunMD\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "JunMD.HTML"
+Root: HKCU; Subkey: "{#RegBase}\JunMD\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "JunMD.HTML"
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.html\shell\JunMD"; ValueType: string; ValueData: "使用 JunMD 打开"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.html\shell\JunMD"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\JunMD.exe,0"
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.html\shell\JunMD\command"; ValueType: string; ValueData: """{app}\JunMD.exe"" ""%1"""
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.htm\shell\JunMD"; ValueType: string; ValueData: "使用 JunMD 打开"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.htm\shell\JunMD"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\JunMD.exe,0"
+Root: HKCU; Subkey: "{#RegBase}\Classes\SystemFileAssociations\.htm\shell\JunMD\command"; ValueType: string; ValueData: """{app}\JunMD.exe"" ""%1"""
 
 [Run]
 #ifndef TestName

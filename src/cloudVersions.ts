@@ -36,6 +36,12 @@ const token = /^[0-9a-f]{32}$/
 const digest = /^[0-9A-F]{64}$/
 const image = /^jun-[a-f0-9]{32}\.(?:png|jpe?g|gif|bmp|avif|ico|jfif|webp|svg)$/i
 
+export function bodyExt(name?: string) {
+  if (name && /\.pdf$/i.test(name)) return '.pdf'
+  if (name && /\.html?$/i.test(name)) return '.html'
+  return '.md'
+}
+
 export function pictureName(path: string) {
   const parts = path.split('/')
   if (
@@ -118,7 +124,7 @@ export function parseIndex(writer: string, json: string): Index {
       /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)|[\u202a-\u202e\u2066-\u2069]/i.test(
         r.name,
       ) ||
-      !/^[^<>:"/\\|?*\x00-\x1f]+?\.(md|markdown|mdown|mkd|mdx)$/i.test(r.name) ||
+      !/^[^<>:"/\\|?*\x00-\x1f]+?\.(md|markdown|mdown|mkd|mdx|pdf|html?)$/i.test(r.name) ||
       typeof r.hash !== 'string' ||
       !digest.test(r.hash) ||
       (r.modified !== undefined &&

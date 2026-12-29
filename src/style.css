@@ -12,6 +12,9 @@
   --hover: #edf1f1;
   --code: #f5f7f8;
   --red: #b03535;
+  --type-pdf: #b84a39;
+  --type-html: #2f6db5;
+  --type-web: #1d7569;
   --shadow: 0 10px 38px #162e3818, 0 2px 6px #162e380c;
   font:
     14px/1.55 'Segoe UI Variable Text',
@@ -36,6 +39,9 @@
   --hover: #30363d;
   --code: #242a31;
   --red: #ff9292;
+  --type-pdf: #f08a7a;
+  --type-html: #7bb4f0;
+  --type-web: #78d9c6;
   --shadow: 0 10px 40px #0005;
 }
 :root[data-theme='warm'] {
@@ -943,6 +949,23 @@ div.filename {
   margin-top: 20px;
   padding-inline: 18px;
   outline-offset: 2px;
+}
+.treeRow > svg.kindPdf {
+  color: var(--type-pdf, #b84a39);
+}
+.treeRow > svg.kindHtml {
+  color: var(--type-html, #2f6db5);
+}
+.welcomeSecondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.split > i.row:hover,
+.split > i.column:hover {
+  background: var(--accent);
 }
 .empty {
   color: var(--muted);

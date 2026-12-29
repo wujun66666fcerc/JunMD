@@ -22,6 +22,8 @@ import {
   cut,
   defaults,
   dir,
+  docKind,
+  type DocKind,
   Entry,
   flatten,
   withHome,
@@ -29,7 +31,6 @@ import {
   key,
   Layout,
   libraryParts,
-  markdown,
   Meta,
   Mode,
   originalMoves,
@@ -38,16 +39,27 @@ import {
   panes,
   Prefs,
   prune,
+  readOnly,
   restorePane,
   restoreRecord,
   spot,
   stem,
+  supported,
   uid,
   View,
 } from './model'
 import { type Move, movedOffset, moveSpans, reverseMove } from './mediaMove'
 import { tourPlan, type Step } from './tourSteps'
-export type FileData = { text: string; encoding: string; hash: string }
+export type FileData = {
+  text: string
+  encoding: string
+  hash: string
+  kind?: DocKind
+  size?: number
+  url?: string
+  token?: string
+  channel?: string
+}
 type Revision = { text: string; endings?: string[] }
 export type Snapshot = {
   spans?: Span[]
@@ -69,6 +81,7 @@ export type Doc = FileData & {
   paragraphBreak?: number
   exit?: ListExit
   id: string
+  kind: DocKind
   eol: string
   endings?: string[]
   clean: Revision | null
@@ -109,6 +122,7 @@ type Session = {
   width: number
   prefs: Prefs
   shortcuts?: import('./shortcuts').Overrides
+  browserHistory?: { url: string; title: string; time: number }[]
   dir: string
   started: boolean
 }
@@ -218,6 +232,7 @@ export const ui = {
   previous: null as { tree: Entry[]; label: string } | null,
   recovery: [] as string[],
   target: '',
+  maximizedPane: '',
 }
 export const docs: Record<string, Doc> = {}
 export const actions: Record<string, Actions> = {}
@@ -350,7 +365,7 @@ export function ask(title: string, message = '', initial?: string, options?: str
 }
 const pending: Record<string, Draft> = {}
 export const recoveryDraft = (id: string): Readonly<Draft> => pending[id]
-export const dirty = (d: Doc) => !!d && (d.text !== d.clean?.text || (!meta(d.id).path && !!d.text))
+export const dirty = (d: Doc) => !!d && d.kind === 'md' && (d.text !== d.clean?.text || (!meta(d.id).path && !!d.text))
 // Keep untouched recovery drafts in workspace snapshots. Only an edit or
 // an explicit save should let them replace the source file.
 const needsWrite = (d: Doc) => dirty(d) && !d.review
@@ -457,7 +472,7 @@ function newRecord(path: string, id = uid()) {
 }
 // Resolve a whole drop in one pass. Only the final document needs disk I/O.
 export function collectFiles(paths: string[]) {
-  const files = new Map(paths.filter(markdown).map((path) => [key(path), path]))
+  const files = new Map(paths.filter(supported).map((path) => [key(path), path]))
   const index = new Map<string, Meta>()
   for (const m of Object.values(s.records)) {
     if (m.path && files.has(key(m.path))) index.set(key(m.path), m)
@@ -471,10 +486,12 @@ export function normalize(f: FileData) {
   return { ...f, eol, endings, text: f.text.replace(/\r\n?/g, '\n') }
 }
 function hydrate(id: string, f: FileData) {
-  const data = normalize(f)
+  const kind = f.kind ?? (meta(id)?.path ? docKind(meta(id).path) : 'md')
+  const data = kind === 'md' ? normalize(f) : { ...f, kind, eol: '\n', endings: undefined, text: '' }
   docs[id] = {
     ...data,
     id,
+    kind,
     clean: data,
     error: '',
     busy: false,
@@ -571,6 +588,7 @@ function reopen(d: Doc, data: FileData) {
 }
 type CheckResult = { unavailable: true } | { stamp: string; data: FileData | null } | null
 function refreshVisible(verify = false) {
+  if (document.hidden && !verify) return
   for (const id of new Set(panes(s.layout).map((p) => p.doc))) {
     const d = docs[id],
       m = meta(id),
@@ -619,11 +637,29 @@ function refreshVisible(verify = false) {
   }
 }
 function applyRefresh(d: Doc, data: FileData) {
-  const disk = normalize(data)
-  if (d.heldImages) d.heldImages = afterRefresh(d.heldImages, disk.text)
   delete d.readError
   unavailableSince.delete(d)
   stamps.delete(d)
+  if (d.kind !== 'md') {
+    const versionedUrl =
+      data.url && data.hash ? data.url + (data.url.includes('?') ? '&' : '?') + 'v=' + data.hash.slice(0, 12) : data.url
+    Object.assign(d, {
+      hash: data.hash,
+      encoding: data.encoding,
+      size: data.size,
+      url: versionedUrl,
+      token: data.token,
+      channel: data.channel,
+      clean: { text: '', endings: undefined },
+      missing: false,
+      changed: 0,
+      error: '',
+    })
+    change()
+    return
+  }
+  const disk = normalize(data)
+  if (d.heldImages) d.heldImages = afterRefresh(d.heldImages, disk.text)
   if (d.missing || disk.text === d.text) {
     // The empty placeholder for an unreadable document has never been
     // a disk version. An Undo to it would autosave an empty file.
@@ -681,8 +717,11 @@ export async function relink(id: string) {
   const prior = m.path,
     hash = d?.hash
   try {
-    const [path] = await choose(false, false, dir(prior))
+    const wantKind = prior ? docKind(prior) : undefined
+    const [path] = await choose(false, false, dir(prior), wantKind)
     if (!path) return
+    if (wantKind && docKind(path) !== wantKind)
+      return toast('请选择相同类型的文件（' + (wantKind === 'pdf' ? 'PDF' : wantKind === 'html' ? 'HTML' : 'Markdown') + '）')
     const current = () => {
       const other = known(path)
       if (meta(id) === m && docs[id] === d && dirty(d)) toast('请先另存当前修改')
@@ -1130,6 +1169,7 @@ export async function save(
   }
   const d = docs[id],
     m = meta(id)
+  if (d?.kind !== 'md' || readOnly(m)) return false
   const as = intent === 'copy',
     manual = intent !== 'auto'
   if (d?.missing) return false
@@ -1252,6 +1292,10 @@ export async function open(
   const focus = s.active === selectedPane || s.active === p.id
   if (s.active === p.id) actions[p.id]?.finish()
   if (!restore && (id !== p.doc || jump || (batch && batch.length > 1))) push(p)
+  if (p.browser) {
+    void host('browserClose', { paneId: p.id }).catch(() => {})
+    delete p.browser
+  }
   if (p.doc) p.memory[p.doc] = view(p)
   if (batch && batch.length > 1) {
     for (const file of batch.slice(-101, -1)) {
@@ -1273,7 +1317,7 @@ export async function open(
       fold: [],
     }
   Object.assign(p, structuredClone(next))
-  if (id && meta(id)?.path && !restore) p.mode = 'read'
+  if (id && meta(id)?.path && (!restore || readOnly(meta(id)))) p.mode = 'read'
   if (!id) {
     p.mode = 'read'
     p.spot = spot()
@@ -1457,7 +1501,7 @@ export async function applyTree(next: Entry[], selected: string[], label?: strin
 // A removed file can stay open and in history without being added back.
 function includeDocument(id: string, explicit = false) {
   const m = meta(id)
-  if (!m?.path || !markdown(m.path) || docs[id]?.missing || (m.removedFromLibrary && !explicit)) return
+  if (!m?.path || !supported(m.path) || docs[id]?.missing || (m.removedFromLibrary && !explicit)) return
   if (!managed(id)) insertRecords([m])
 }
 // One insertion path for the shell, file dialog, links, drops, saves and session restore.
@@ -1523,7 +1567,7 @@ export function locateEntry(id: string) {
 }
 export async function files(paths: string[], p = active()) {
   const ok = collectFiles(paths)
-  if (!ok.length) return toast('请打开 Markdown 文件')
+  if (!ok.length) return toast('请打开 Markdown、PDF 或 HTML 文件')
   enrollRecords(ok)
   const id = ok.at(-1)!.id
   if (!(await open(id, p, undefined, { batch: ok })) || active() !== p || p.doc !== id) return
@@ -1558,7 +1602,8 @@ export async function create(parent = s.tree[0], p = active()) {
   }
 }
 export function mode(p: Pane, m: Mode) {
-  if (p.mode === m || docs[p.doc]?.missing || waitForInsertion(p)) return
+  if (p.mode === m || p.browser || docs[p.doc]?.missing || (m !== 'read' && docs[p.doc]?.kind !== 'md') || waitForInsertion(p))
+    return
   const id = p.doc,
     leaving = m === 'read' && (needsWrite(docs[id]) || docs[id]?.busy)
   const a = actions[p.id]
@@ -1597,12 +1642,119 @@ export function split(p: Pane, axis: 'row' | 'column') {
   capture()
   const next = pane()
   Object.assign(next, view(p))
+  if (p.browser) {
+    next.doc = ''
+    next.browser = { url: p.browser.url, title: p.browser.title }
+  }
   s.layout = cut(s.layout, p.id, { id: uid(), axis, ratio: 0.5, a: { pane: p }, b: { pane: next } })!
+  ui.maximizedPane = ''
   select(next)
   change()
 }
+export function toggleMaximizePane(id: string) {
+  if (panes(s.layout).length <= 1) {
+    ui.maximizedPane = ''
+    return
+  }
+  ui.maximizedPane = ui.maximizedPane === id ? '' : id
+  emit()
+}
+export function rememberBrowserUrl(url: string, title = '') {
+  if (!/^https?:\/\//i.test(url)) return
+  const list = (s.browserHistory ??= []).filter((item) => item.url !== url)
+  list.unshift({ url, title: title || url, time: Date.now() })
+  if (list.length > 12) list.length = 12
+  schedule()
+}
+export function openBrowser(url = '', p = active(), splitMode = false) {
+  capture()
+  if (splitMode && (p.doc || p.browser)) {
+    const next = pane()
+    next.doc = ''
+    next.browser = { url, title: '' }
+    s.layout = cut(s.layout, p.id, { id: uid(), axis: 'row', ratio: 0.5, a: { pane: p }, b: { pane: next } })!
+    ui.maximizedPane = ''
+    s.started = true
+    select(next)
+    change()
+    return
+  }
+  if (p.doc && (docs[p.doc]?.busy || dirty(docs[p.doc]))) {
+    void save(p.doc, 'flush')
+  }
+  p.doc = ''
+  p.mode = 'read'
+  p.browser = { url, title: '' }
+  s.started = true
+  select(p)
+  change()
+}
+export async function openInSplit(id: string, axis: 'row' | 'column' = 'row') {
+  const m = meta(id)
+  if (!m) return
+  capture()
+  const p = active()
+  if (!p.doc && !p.browser) {
+    await open(id, p)
+    return
+  }
+  const next = pane()
+  s.layout = cut(s.layout, p.id, { id: uid(), axis, ratio: 0.5, a: { pane: p }, b: { pane: next } })!
+  ui.maximizedPane = ''
+  s.started = true
+  select(next)
+  change()
+  await open(id, next)
+}
+export async function saveBrowserPage(paneId: string) {
+  const p = panes(s.layout).find((item) => item.id === paneId)
+  if (!p?.browser?.url) return toast('请先打开一个网页')
+  try {
+    const captured = await host<{ title: string; url: string; html: string }>('browserCapture', { paneId })
+    const target = key([userData, 'Home'].join('\\'))
+    const reserved = Object.values(s.records)
+      .map((m) => m.path)
+      .filter((path) => key(dir(path)) === target)
+    const saved = await host<{ path: string; hash: string }>('saveWebPage', {
+      folders: ['Home'],
+      name: captured.title || '网页快照',
+      html: captured.html,
+      reserved,
+    })
+    const m = record(saved.path)
+    m.userFile = true
+    enrollRecords([m], s.tree[0])
+    toast('已保存到文档库 · ' + m.name)
+    await persist()
+    await openInSplit(m.id, 'row')
+  } catch (e) {
+    warn(e)
+  }
+}
 export async function close(p: Pane) {
   cancelOpen(p)
+  if (p.browser) {
+    void host('browserClose', { paneId: p.id }).catch(() => {})
+    delete p.browser
+    if (panes(s.layout).length === 1) {
+      ui.maximizedPane = ''
+      p.doc = ''
+      p.mode = 'read'
+      change()
+      return
+    }
+    const index = panes(s.layout).findIndex((row) => row.id === p.id)
+    s.layout = cut(s.layout, p.id)!
+    if (ui.maximizedPane === p.id || panes(s.layout).length <= 1) ui.maximizedPane = ''
+    if (s.active === p.id) {
+      const remaining = panes(s.layout)
+      s.active = (remaining[index] ?? remaining.at(-1)!).id
+      ui.selected = []
+      followLibrary(active().doc)
+    }
+    change()
+    return
+  }
   const id = p.doc
   if (panes(s.layout).length === 1) {
     if (!(await open('', p))) return
@@ -1612,6 +1764,7 @@ export async function close(p: Pane) {
     if (panes(s.layout).length === 1) return close(p)
     const index = panes(s.layout).findIndex((row) => row.id === p.id)
     s.layout = cut(s.layout, p.id)!
+    if (ui.maximizedPane === p.id || panes(s.layout).length <= 1) ui.maximizedPane = ''
     if (s.active === p.id) {
       const remaining = panes(s.layout)
       s.active = (remaining[index] ?? remaining.at(-1)!).id
@@ -1622,8 +1775,11 @@ export async function close(p: Pane) {
   }
   // Explicitly closing the last view releases its clean cache. Navigating
   // back and forth in a pane still keeps the fast in-memory path.
-  if (id && !panes(s.layout).some((other) => other.doc === id) && !dirty(docs[id]) && !docs[id]?.busy)
+  if (id && !panes(s.layout).some((other) => other.doc === id) && !dirty(docs[id]) && !docs[id]?.busy) {
+    const token = docs[id]?.token
+    if (token) void host('docRelease', { token }).catch(() => {})
     delete docs[id]
+  }
 }
 function draftCursor(draft: Draft, untitled: boolean): DraftCursor | undefined {
   const c = draft.cursor
@@ -1909,7 +2065,7 @@ export async function boot() {
     // Do not import the whole records cache or revive an explicit removal.
     const unlisted = opened
       .map(meta)
-      .filter((m) => m?.path && markdown(m.path) && !m.removedFromLibrary && (legacy || !docs[m.id]?.missing))
+      .filter((m) => m?.path && supported(m.path) && !m.removedFromLibrary && (legacy || !docs[m.id]?.missing))
     if (unlisted.length && insertRecords(unlisted)) migrated = true
     for (const [id, d] of Object.entries(pending))
       if (!docs[id]?.missing && docs[id]?.text === d.text) delete pending[id]

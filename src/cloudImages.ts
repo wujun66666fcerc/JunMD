@@ -2,7 +2,7 @@ import { host } from './bridge'
 import { photos, pictureFields, type Content, type Photo } from './cloudVersions'
 import { pictureNames } from './attachments'
 import { retryPhoto } from './markdown'
-import { dir, key, resolve, type Meta } from './model'
+import { dir, key, markdown, resolve, type Meta } from './model'
 
 // Cache parser output only. The file behind a reference can appear, change
 // or disappear independently of the Markdown and must be checked every time.
@@ -18,6 +18,7 @@ export async function inspect(m: Meta, space: string): Promise<Content | null> {
   })
   if (!disk) return null
   const { hash, modified } = disk
+  if (!markdown(path)) return { hash, modified, images: [] }
   const names = cached?.hash === hash ? cached.names : pictureNames(disk.text!)
   references.set(m, { hash, names })
   const blocked = new Set(m.cloud?.unverified)
@@ -48,8 +49,9 @@ function validateReferences(row: Content, names: Set<string>) {
 
 // Validate new relative paths against the received Markdown before any file
 // is written. Never use the manifest to select an arbitrary local path.
-export async function checkIncoming(space: string, row: Content, m?: Meta) {
-  const source = await host<string>('cloudBody', { space, hash: row.hash })
+export async function checkIncoming(space: string, row: Content & { name?: string }, m?: Meta) {
+  if (row.name && !markdown(row.name)) return { separate: false, unverified: [] }
+  const source = await host<string>('cloudBody', { space, hash: row.hash, name: row.name })
   const paths = pictureNames(source)
   const names = new Set(paths.map(key))
   validateReferences(row, names)

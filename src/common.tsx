@@ -4,6 +4,7 @@ import {
   ChevronRight,
   FilePlus2,
   FolderOpen,
+  Globe,
   GripHorizontal,
   PanelLeft,
   PanelRight,
@@ -14,7 +15,7 @@ import { createPortal } from 'react-dom'
 import { Pane, panes } from './model'
 import { messages, practicing } from './bridge'
 import { cloud, showCloud } from './cloud'
-import { active, browse, capture, change, create, emit, s, ui, warn } from './store'
+import { active, browse, capture, change, create, emit, openBrowser, s, ui, warn } from './store'
 export function Btn({
   label,
   children,
@@ -65,12 +66,18 @@ export function Welcome({ p }: { p: Pane }) {
           新建文档
         </button>
       </div>
-      <span>或将 Markdown 文件拖到这里</span>
+      <span>或将 Markdown、PDF、HTML 文件拖到这里</span>
       {!practicing && !s.started && (
-        <button className="welcomeCloud" onClick={() => showCloud()}>
-          <Cloud />
-          {cloud.user ? '云端同步' : '连接坚果云'}
-        </button>
+        <div className="welcomeSecondary">
+          <button className="welcomeCloud" onClick={() => openBrowser('', p, false)}>
+            <Globe />
+            内置浏览器
+          </button>
+          <button className="welcomeCloud" onClick={() => showCloud()}>
+            <Cloud />
+            {cloud.user ? '云端同步' : '连接坚果云'}
+          </button>
+        </div>
       )}
     </div>
   )
@@ -595,6 +602,7 @@ export function Sidebar({
           className="sizer"
           onPointerDown={(e) => {
             const width = e.currentTarget.parentElement!.getBoundingClientRect().width
+            document.body.classList.add('draggingLayout')
             drag(
               e,
               (_, __, dx) => {
@@ -602,6 +610,7 @@ export function Sidebar({
                 emit()
               },
               (c) => {
+                document.body.classList.remove('draggingLayout')
                 if (c) target.width = width
               },
             )

@@ -46,6 +46,7 @@ class Window : Form
     const string Origin = "https://" + HostName;
     static readonly string EntryUrl = Origin + "/index.html?v=" + AppVersion;
     WebView2 view;
+    BrowserHost browser;
     int generation;
     DateTime lastRestart;
     CoreWebView2 core;
@@ -56,7 +57,7 @@ class Window : Form
     readonly System.Collections.Generic.List<string> queue = new System.Collections.Generic.List<string>();
     static string[] Args(string[] a)
     {
-        return a.Where(x => Disk.Markdown(x) && File.Exists(x)).Select(Path.GetFullPath).ToArray();
+        return a.Where(x => Disk.Document(x) && File.Exists(x)).Select(Path.GetFullPath).ToArray();
     }
     [STAThread]
     static void Main(string[] args)
@@ -192,6 +193,7 @@ class Window : Form
                 Send(new { action = "closing" });
                 return;
             }
+            if (browser != null) browser.DisposeAll();
             RichSelection.Flush();
             var r = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             try
@@ -230,13 +232,30 @@ class Window : Form
                                                    CoreWebView2HostResourceAccessKind.Deny);
             core.NavigationStarting += (a, b) =>
             { b.Cancel = b.Uri != EntryUrl; };
+            core.FrameNavigationStarting += (a, b) =>
+            {
+                string u = b.Uri ?? "";
+                b.Cancel = !(u == EntryUrl ||
+                             u.StartsWith(Origin + "/index.html", StringComparison.Ordinal) ||
+                             u.StartsWith(DocumentServer.Origin + "/", StringComparison.Ordinal) ||
+                             u == "about:blank" ||
+                             u.StartsWith("blob:", StringComparison.Ordinal) ||
+                             u.StartsWith("data:", StringComparison.Ordinal));
+            };
             core.NewWindowRequested += (a, b) => b.Handled = true;
             core.DownloadStarting += (a, b) => b.Cancel = true;
             core.PermissionRequested += (a, b) => b.State = CoreWebView2PermissionState.Deny;
             core.AddWebResourceRequestedFilter("https://img." + HostName + "/*",
                                                CoreWebView2WebResourceContext.Image);
+            core.AddWebResourceRequestedFilter(DocumentServer.Origin + "/*",
+                                               CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += async (a, b) =>
             {
+                if (b.Request.Uri.StartsWith(DocumentServer.Origin + "/", StringComparison.Ordinal))
+                {
+                    await DocumentServer.Handle(env, b, AppVersion);
+                    return;
+                }
                 var deferral = b.GetDeferral();
                 try
                 {
@@ -257,6 +276,7 @@ class Window : Form
             };
             core.ProcessFailed += ProcessFailed;
             core.WebMessageReceived += Message;
+            browser = new BrowserHost(this, Send);
             core.Navigate(EntryUrl);
             view.Focus();
         }
@@ -302,6 +322,7 @@ class Window : Form
                 catch (COMException) {}
             }
             // A browser exit invalidates the controller as well.
+            if (browser != null) browser.DisposeAll();
             core = null;
             view.Dispose();
             StartView();
@@ -429,18 +450,50 @@ class Window : Form
                 break;
             case "choose":
                 await Task.Yield();
+                string chooseKind = m.S("kind");
                 using (var d = new OpenFileDialog {
                     Multiselect = m.S("many") == "True",
                     Filter = m.S("images") == "True"
                                  ? "图片|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.svg;*.bmp;*.avif;*.ico;*.jfif"
                                  : m.S("any") == "True"
                                  ? "所有文件|*.*"
-                                 : "Markdown 文档|*.md;*.markdown;*.mdown;*.mkd;*.mdx|所有文件|*.*",
+                                 : chooseKind == "pdf"
+                                 ? "PDF 文档|*.pdf"
+                                 : chooseKind == "html"
+                                 ? "HTML 网页|*.html;*.htm"
+                                 : chooseKind == "md"
+                                 ? "Markdown 文档|*.md;*.markdown;*.mdown;*.mkd;*.mdx"
+                                 : "支持的文档|*.md;*.markdown;*.mdown;*.mkd;*.mdx;*.pdf;*.html;*.htm|Markdown 文档|*.md;*.markdown;*.mdown;*.mkd;*.mdx|PDF 文档|*.pdf|HTML 网页|*.html;*.htm|所有文件|*.*",
                     InitialDirectory = path
                 })
                 {
                     result = d.ShowDialog(this) == DialogResult.OK ? d.FileNames : new string[0];
                 }
+                break;
+            case "browserOpen":
+                result = await browser.Open(m.S("paneId"), m.S("url"));
+                break;
+            case "browserNavigate":
+                browser.Navigate(m.S("paneId"), m.S("url"));
+                result = true;
+                break;
+            case "browserAction":
+                browser.Action(m.S("paneId"), m.S("action"));
+                result = true;
+                break;
+            case "browserLayout":
+                browser.ApplyLayout(m);
+                result = true;
+                break;
+            case "browserCapture":
+                result = await browser.Capture(m.S("paneId"));
+                break;
+            case "browserSelection":
+                result = await browser.Selection(m.S("paneId"));
+                break;
+            case "browserClose":
+                browser.Close(m.S("paneId"));
+                result = true;
                 break;
             case "exportDestination":
                 await Task.Yield();

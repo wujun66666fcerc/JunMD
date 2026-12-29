@@ -39,6 +39,7 @@ import {
 } from './cloudVersions'
 import {
   actions,
+  active,
   applyTree,
   ask,
   change,
@@ -1006,6 +1007,7 @@ async function reconcile(
 
 export async function sync(choice?: Choice, run: Run = {}) {
   if (!cloud.user || cloud.busy || ui.updating || ui.recovery.length) return
+  actions[active().id]?.flushScroll?.()
   clearTimeout(timer)
   timer = 0
   lastAttempt = Date.now()

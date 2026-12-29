@@ -169,6 +169,7 @@ const button = (p, name) => p.getByRole('button', { name, exact: true }).last()
 const open = async (p) => {
   await button(p, '设置中心').click()
   const tab = p.getByRole('tab', { name: '云端同步' })
+  await tab.waitFor()
   assert.equal(await tab.count(), 1)
   await tab.click()
 }

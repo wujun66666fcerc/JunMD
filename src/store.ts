@@ -1,3 +1,4 @@
+import { useRef, useSyncExternalStore } from 'react'
 import { choose, host, messages } from './bridge'
 import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImages } from './attachments'
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
@@ -97,6 +98,7 @@ export type Doc = FileData & {
   redo: Snapshot[]
   changed: number
   last?: Typing & { time: number }
+  editTrail?: { prev: string; next: string; from: number; to: number; end: number }[]
 }
 type Session = {
   version: number
@@ -165,6 +167,7 @@ export type Jump = {
 }
 export type Actions = {
   capture: () => void
+  flushScroll?: () => void
   draftCursor: () => DraftCursor | undefined
   resumeEditor: () => void
   toggleOutline: (keyboard: boolean) => void
@@ -277,10 +280,16 @@ export const folder = (id: string) => dir(meta(id)?.path || '') || drafts
 let drafts = '',
   userData = '',
   version = 0,
+  layoutVersion = 0,
+  libraryVersion = 0,
+  prefsVersion = 0,
+  overlayVersion = 0,
   changes = 0,
   writeTimer = 0,
   writeDeadline = 0,
   toastTimer = 0
+const docVersions = new Map<string, number>()
+const paneVersions = new Map<string, number>()
 const listeners = new Set<() => void>()
 export const subscribe = (fn: () => void) => {
   listeners.add(fn)
@@ -289,22 +298,102 @@ export const subscribe = (fn: () => void) => {
   }
 }
 export const snapshot = () => version
+export const getGlobalVersion = () => version
+export const getLayoutVersion = () => layoutVersion
+export const getLibraryVersion = () => libraryVersion
+export const getPrefsVersion = () => prefsVersion
+export const getOverlayVersion = () => overlayVersion
+export const getDocVersion = (id: string) => (id ? (docVersions.get(id) ?? 0) : 0)
+export const getPaneVersion = (id: string) => (id ? (paneVersions.get(id) ?? 0) : 0)
+
+function notify() {
+  listeners.forEach((fn) => fn())
+}
+
+function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false
+    return true
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const ka = Object.keys(a)
+    const kb = Object.keys(b)
+    if (ka.length !== kb.length) return false
+    for (const k of ka) {
+      if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false
+    }
+    return true
+  }
+  return false
+}
+
+export function useStoreSelector<T>(select: () => T): T {
+  const cache = useRef<{ value: T; has: boolean }>({ value: undefined as T, has: false })
+  return useSyncExternalStore(subscribe, () => {
+    const next = select()
+    if (cache.current.has && shallowEqual(cache.current.value, next)) return cache.current.value
+    cache.current.value = next
+    cache.current.has = true
+    return next
+  })
+}
+
 let projectionTimer = 0
 export const projectionPending = () => !!projectionTimer
 // Background progress has no effect on the editor. A pending render will
 // include these labels after the burst without interrupting the next key.
 export function emitStatus() {
-  if (!projectionPending()) emit()
+  if (!projectionPending()) emitOverlay()
 }
-export function emit() {
+function clearProjectionTimer() {
   if (projectionTimer) {
     clearTimeout(projectionTimer)
     projectionTimer = 0
   }
+}
+export function emit() {
+  clearProjectionTimer()
   version++
-  listeners.forEach((fn) => fn())
+  notify()
+}
+export function emitDoc(id: string) {
+  clearProjectionTimer()
+  if (!id) return emit()
+  docVersions.set(id, (docVersions.get(id) ?? 0) + 1)
+  notify()
+}
+export function emitPane(paneId: string, docId?: string) {
+  clearProjectionTimer()
+  if (paneId) paneVersions.set(paneId, (paneVersions.get(paneId) ?? 0) + 1)
+  if (docId) docVersions.set(docId, (docVersions.get(docId) ?? 0) + 1)
+  notify()
+}
+export function emitOverlay() {
+  clearProjectionTimer()
+  overlayVersion++
+  notify()
+}
+export function emitLibrary() {
+  clearProjectionTimer()
+  libraryVersion++
+  notify()
+}
+export function emitLayout() {
+  clearProjectionTimer()
+  layoutVersion++
+  libraryVersion++
+  notify()
+}
+export function emitPrefs() {
+  clearProjectionTimer()
+  prefsVersion++
+  notify()
 }
 let libraryRevision = 0
+let draftRevision = 0
+const sentDrafts = new Map<string, string>()
 export let treeRevision = 0
 let writtenLibrary: { revision: number; doc: string; record: string } | undefined
 export function schedule(reason?: 'scroll' | Meta) {
@@ -321,16 +410,17 @@ export function schedule(reason?: 'scroll' | Meta) {
 export function change(edited?: Meta) {
   if (!edited) treeRevision++
   changes++
-  emit()
+  if (edited) emitDoc(edited.id)
+  else emit()
   schedule(edited)
 }
 export function toast(t: string) {
   ui.toast = t
-  emit()
+  emitOverlay()
   clearTimeout(toastTimer)
   toastTimer = window.setTimeout(() => {
     ui.toast = ''
-    emit()
+    emitOverlay()
   }, 3800)
 }
 export function warn(e: unknown) {
@@ -345,7 +435,7 @@ export function menu(x: number, y: number, items: MenuItem[], anchor?: HTMLEleme
   if (visible.at(-1) === null) visible.pop()
   ui.menu =
     visible.length && !(anchor && anchor === ui.menu?.anchor) ? { x, y, items: visible, anchor } : null
-  emit()
+  emitOverlay()
 }
 export function ask(title: string, message = '', initial?: string, options?: string[], danger = false) {
   return new Promise<string | null>((resolve) => {
@@ -358,11 +448,11 @@ export function ask(title: string, message = '', initial?: string, options?: str
       danger,
       answer: (v) => {
         ui.question = null
-        emit()
+        emitOverlay()
         resolve(v)
       },
     }
-    emit()
+    emitOverlay()
   })
 }
 const pending: Record<string, Draft> = {}
@@ -414,7 +504,16 @@ export async function persist(scheduled = false): Promise<void> {
   const doc = current.doc
   if (!scheduled || cloud.user || changingPath.size || ui.recovery.length || !Object.hasOwn(s.records, doc)) {
     libraryRevision++
-    await host('state', { json: JSON.stringify({ ...s, unsaved }) })
+    const seed: Record<string, string> = {}
+    for (const [k, v] of Object.entries(unsaved)) seed[k] = v.text
+    const nextDraftRev = ++draftRevision
+    sentDrafts.clear()
+    for (const [k, v] of Object.entries(seed)) sentDrafts.set(k, v)
+    await host('state', {
+      json: JSON.stringify({ ...s, unsaved }),
+      draftSeed: seed,
+      draftRevision: nextDraftRev,
+    })
     return
   }
   const { records, tree, ...session } = s
@@ -427,14 +526,51 @@ export async function persist(scheduled = false): Promise<void> {
   if (!previous && !parts) return persist()
   const same = previous?.record === record
   const revision = same ? libraryRevision : ++libraryRevision
+  const nextDraftRev = draftRevision + 1
+  const nextSentDrafts = new Map<string, string>()
+  const draftOps: { id: string; kind: 'same' | 'patch' | 'full'; from?: number; to?: number; text?: string; meta: string }[] = []
+  for (const [id, entry] of Object.entries(unsaved)) {
+    const { text, ...rest } = entry
+    nextSentDrafts.set(id, text)
+    const metaJson = JSON.stringify(rest)
+    const prior = sentDrafts.get(id)
+    if (prior === text) {
+      draftOps.push({ id, kind: 'same', meta: metaJson })
+    } else if (prior !== undefined) {
+      const [from, to] = changedRange(prior, text)
+      const inserted = text.slice(from, to + text.length - prior.length)
+      if (inserted.length < 4096) {
+        draftOps.push({ id, kind: 'patch', from, to, text: inserted, meta: metaJson })
+      } else {
+        draftOps.push({ id, kind: 'full', text, meta: metaJson })
+      }
+    } else {
+      draftOps.push({ id, kind: 'full', text, meta: metaJson })
+    }
+  }
+  const prevDraftRev = draftRevision
+  // Advance optimistically before awaiting so rapid overlapping writes
+  // stay pipelined with strictly increasing revisions.
+  draftRevision = nextDraftRev
+  sentDrafts.clear()
+  for (const [id, text] of nextSentDrafts) sentDrafts.set(id, text)
   const written = await host<boolean>('state', {
     revision,
     prior: previous?.revision,
     ...parts,
     record: same ? undefined : record,
-    json: JSON.stringify({ ...session, unsaved }).slice(1),
+    priorDraft: prevDraftRev,
+    draftRevision: nextDraftRev,
+    draftOps,
+    json: JSON.stringify(session).slice(1),
   })
-  if (!written) return persist()
+  if (!written) {
+    if (draftRevision === nextDraftRev) {
+      sentDrafts.clear()
+      writtenLibrary = undefined
+    }
+    return persist()
+  }
   if (revision === libraryRevision) writtenLibrary = { revision, doc, record }
 }
 export const capture = () => Object.values(actions).forEach((a) => a.capture())
@@ -446,7 +582,9 @@ export function select(p: Pane) {
     rememberReading(p)
     ui.selected = []
     followLibrary(p.doc)
-    change()
+    changes++
+    emitLayout()
+    schedule()
   }
 }
 function dismissPanels() {
@@ -457,7 +595,7 @@ function dismissPanels() {
 }
 export function hide() {
   dismissPanels()
-  emit()
+  emitOverlay()
 }
 export function record(path = '') {
   const match = path && known(path)
@@ -592,6 +730,7 @@ function reopen(d: Doc, data: FileData) {
 type CheckResult = { unavailable: true } | { stamp: string; data: FileData | null } | null
 function refreshVisible(verify = false) {
   if (document.hidden && !verify) return
+  const targets: { id: string; d: Doc; m: Meta; path: string; hash: string; stamp: string | undefined; current: () => boolean; failed: (reason: string) => void }[] = []
   for (const id of new Set(panes(s.layout).map((p) => p.doc))) {
     const d = docs[id],
       m = meta(id),
@@ -600,9 +739,6 @@ function refreshVisible(verify = false) {
     const hash = d.hash
     const current = () => docs[id] === d && m.path === path && d.hash === hash && !externalBlocked(m)
     if (!current()) continue
-    // A normal save may replace the file briefly. Only signal a sustained
-    // failure, and force a fresh check even if a returning file has the
-    // same size and timestamps.
     function failed(reason: string) {
       if (!current() || d.missing || d.readError || !viewsOf(id).length) return
       const now = performance.now()
@@ -612,32 +748,52 @@ function refreshVisible(verify = false) {
         stamps.delete(d)
       } else if (now - first >= 1500) {
         d.readError = reason
-        emit()
+        emitDoc(id)
       }
     }
     checking.add(id)
-    host<CheckResult>('refresh', {
-      path,
-      hash,
-      stamp: verify ? '' : stamps.get(d),
-    })
-      .then(
-        (result) => {
-          if (!current()) return
-          if (result && 'unavailable' in result) return failed('未能访问原文件，请检查路径和访问权限')
-          if (!result) {
-            unavailableSince.delete(d)
-            return
-          }
-          if (!viewsOf(id).length) return
-          if (result.data) applyRefresh(d, result.data)
-          else readable(d)
-          stamps.set(d, result.stamp)
-        },
-        (e) => failed(String(e)),
-      )
-      .finally(() => checking.delete(id))
+    targets.push({ id, d, m, path, hash, stamp: verify ? '' : stamps.get(d), current, failed })
   }
+  if (!targets.length) return
+  const applyOne = (t: (typeof targets)[number], result: CheckResult) => {
+    if (!t.current()) return
+    if (result && 'unavailable' in result) return t.failed('未能访问原文件，请检查路径和访问权限')
+    if (!result) {
+      unavailableSince.delete(t.d)
+      return
+    }
+    if (!viewsOf(t.id).length) return
+    if (result.data) applyRefresh(t.d, result.data)
+    else readable(t.d)
+    stamps.set(t.d, result.stamp)
+  }
+  if (targets.length === 1) {
+    const t = targets[0]
+    host<CheckResult>('refresh', { path: t.path, hash: t.hash, stamp: t.stamp })
+      .then((res) => applyOne(t, res), (e) => t.failed(String(e)))
+      .finally(() => checking.delete(t.id))
+    return
+  }
+  host<{ id: string; result?: CheckResult; error?: string }[]>('refreshBatch', {
+    items: targets.map((t) => ({ id: t.id, path: t.path, hash: t.hash, stamp: t.stamp })),
+  })
+    .then(
+      (rows) => {
+        const byId = new Map(rows.map((r) => [r.id, r]))
+        for (const t of targets) {
+          const row = byId.get(t.id)
+          if (!row) continue
+          if (row.error) t.failed(row.error)
+          else applyOne(t, row.result ?? null)
+        }
+      },
+      (e) => {
+        for (const t of targets) t.failed(String(e))
+      },
+    )
+    .finally(() => {
+      for (const t of targets) checking.delete(t.id)
+    })
 }
 function applyRefresh(d: Doc, data: FileData) {
   delete d.readError
@@ -948,6 +1104,14 @@ export function edit(d: Doc, text: string, op: Change) {
     const offsets = Object.fromEntries(pane.fold.map((pos) => [pos, 1]))
     pane.fold = Object.keys(shiftAnchors(offsets, spans(), move) ?? {}).map(Number)
   }
+  const editSpans = spans()
+  if (editSpans.length === 1) {
+    const trail = (d.editTrail ??= [])
+    trail.push({ prev: d.text, next: text, ...editSpans[0] })
+    if (trail.length > 8) trail.shift()
+  } else {
+    d.editTrail = undefined
+  }
   d.last = typing ? { ...typing, time: now } : undefined
   d.text = text
   delete d.review
@@ -972,7 +1136,8 @@ export function edit(d: Doc, text: string, op: Change) {
     changes++
     schedule(record)
     clearTimeout(projectionTimer)
-    projectionTimer = window.setTimeout(emit, 100)
+    const docId = record?.id || d.id
+    projectionTimer = window.setTimeout(() => emitDoc(docId), 100)
   } else change(record)
 }
 export function history(
@@ -1626,13 +1791,16 @@ export function mode(p: Pane, m: Mode) {
   a?.capture()
   a?.finish(m === 'read')
   p.mode = m
-  change(meta(id))
+  changes++
+  emitPane(p.id, id)
+  schedule(meta(id))
   if (leaving)
     save(id, 'flush')
       .then((ok) => {
         if (!ok && p.doc === id && !meta(id)?.path) {
           p.mode = 'edit'
-          change()
+          emitPane(p.id, id)
+          schedule()
         }
       })
       .catch(warn)
@@ -1682,7 +1850,7 @@ export function toggleMaximizePane(id: string) {
     return
   }
   ui.maximizedPane = ui.maximizedPane === id ? '' : id
-  emit()
+  emitLayout()
 }
 export function rememberBrowserUrl(url: string, title = '') {
   if (!/^https?:\/\//i.test(url)) return
@@ -2085,6 +2253,21 @@ export async function boot() {
   s.dir = b.documents
   let migrated = false
   let repaired = false
+  const preloadedMap = new Map<string, FileData>()
+  if (b.preloaded && typeof b.preloaded === 'object') {
+    for (const [k, v] of Object.entries(b.preloaded as Record<string, FileData>)) {
+      if (v && typeof v === 'object') preloadedMap.set(key(k), v)
+    }
+  }
+  const loadOrPreload = (id: string) => {
+    const m = meta(id)
+    const hit = m?.path && !docs[id] ? preloadedMap.get(key(m.path)) : undefined
+    if (hit) {
+      hydrate(id, hit)
+      return Promise.resolve()
+    }
+    return load(id)
+  }
   if (b.state) {
     const { unsaved, ...data } = JSON.parse(b.state)
     if (data.version !== 1) throw Error('工作区版本不兼容，请更新 JunMD')
@@ -2110,7 +2293,7 @@ export async function boot() {
     for (const p of visible) restorePane(p, s.records)
     if (!visible.some((p) => p.id === s.active)) s.active = visible[0].id
     const opened = [...new Set(visible.map((p) => p.doc))].filter(Boolean)
-    await Promise.all(opened.map((id) => load(id)))
+    await Promise.all(opened.map(loadOrPreload))
     // Pre-fix workspaces may have Home but no entry for the visible linked file.
     // Do not import the whole records cache or revive an explicit removal.
     const unlisted = opened
@@ -2134,14 +2317,27 @@ export async function boot() {
     }
   })
   emit()
-  if (b.args.length) await files(b.args).catch(warn)
+  if (b.args.length) {
+    // Hydrate CLI argument files from native preload before files() calls load().
+    for (const p of b.args as string[]) {
+      const hit = preloadedMap.get(key(p))
+      const m = known(p) ?? (hit ? record(p) : undefined)
+      if (m && hit && !docs[m.id]) hydrate(m.id, hit)
+    }
+    await files(b.args).catch(warn)
+  }
   const used = await host<string[] | null>('ready')
+  let startupNotice = false
   const plan = tourPlan(b.tourVersion || '', ui.version)
-  if (plan.length) ui.tour = { plan, replay: false }
+  if (plan.length) {
+    ui.tour = { plan, replay: false }
+    startupNotice = true
+  }
   if (used && used[0] !== ui.version) {
     ui.previousVersion = used.includes(ui.version) ? '' : (used[0] ?? '')
+    startupNotice = true
   }
-  emit()
+  if (startupNotice) emit()
   if (repaired)
     toast(b.damaged ? '已从备份恢复并修复异常批注，原件已保留' : '部分批注异常，已保留可读内容和工作区原件')
   else if (b.damaged)

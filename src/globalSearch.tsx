@@ -34,6 +34,8 @@ import {
 } from './store'
 
 const emptyResults: Results = { word: '', quick: [], bodies: [], count: 0 }
+type Filters = { q: string; folder: string; tag: string; kind: '' | DocKind }
+let savedFilters: Filters = { q: '', folder: '', tag: '', kind: '' }
 type ItemProps = Result & {
   i: number
   count: number
@@ -126,14 +128,11 @@ function visibleRow(box: HTMLElement, index: number) {
 }
 
 const pageSize = 60
-type Filters = { q: string; folder: string; tag: string; kind: '' | DocKind }
 export function GlobalSearch() {
-  const [filters, update] = useReducer((s: Filters, patch: Partial<Filters>) => ({ ...s, ...patch }), {
-    q: '',
-    folder: '',
-    tag: '',
-    kind: '',
-  })
+  const [filters, update] = useReducer((prev: Filters, patch: Partial<Filters>) => {
+    savedFilters = { ...prev, ...patch }
+    return savedFilters
+  }, savedFilters)
   return ui.search ? <SearchDialog {...filters} update={update} /> : null
 }
 function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (patch: Partial<Filters>) => void }) {

@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Text.RegularExpressions;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -162,6 +163,79 @@ static class Disk
     {
         public string Json;
         public bool Damaged;
+        public Dictionary<string, object> Preloaded;
+    }
+    static void CollectLayoutDocs(object layoutObj, HashSet<string> ids)
+    {
+        var split = layoutObj as Map;
+        if (split == null) return;
+        if (split.ContainsKey("pane"))
+        {
+            var pane = split["pane"] as Map;
+            if (pane != null && pane.ContainsKey("doc"))
+            {
+                string doc = pane["doc"] as string;
+                if (!String.IsNullOrEmpty(doc)) ids.Add(doc);
+            }
+            return;
+        }
+        if (split.ContainsKey("a")) CollectLayoutDocs(split["a"], ids);
+        if (split.ContainsKey("b")) CollectLayoutDocs(split["b"], ids);
+    }
+    public static Workspace StateAndPreload(string[] args)
+    {
+        var session = State();
+        try
+        {
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!String.IsNullOrEmpty(session.Json))
+            {
+                var ws = Json.Deserialize<Map>(session.Json);
+                var docIds = new HashSet<string>(StringComparer.Ordinal);
+                if (ws != null && ws.ContainsKey("layout")) CollectLayoutDocs(ws["layout"], docIds);
+                if (docIds.Count > 0 && ws.ContainsKey("records") && ws["records"] is Map)
+                {
+                    var recs = (Map)ws["records"];
+                    foreach (var did in docIds)
+                    {
+                        if (!recs.ContainsKey(did)) continue;
+                        var rec = recs[did] as Map;
+                        if (rec == null) continue;
+                        string p = rec.S("path");
+                        if (!String.IsNullOrEmpty(p) && Markdown(p) && File.Exists(p))
+                            paths.Add(Path.GetFullPath(p));
+                    }
+                }
+            }
+            if (args != null)
+            {
+                foreach (var arg in args)
+                {
+                    if (!String.IsNullOrEmpty(arg) && Markdown(arg) && File.Exists(arg))
+                        paths.Add(Path.GetFullPath(arg));
+                }
+            }
+            if (paths.Count > 0)
+            {
+                var selected = paths.Take(4).ToArray();
+                var preloaded = new System.Collections.Concurrent.ConcurrentDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                Parallel.ForEach(selected, p =>
+                {
+                    try
+                    {
+                        var info = new FileInfo(p);
+                        if (!info.Exists || info.Length > 32 * 1024 * 1024) return;
+                        var data = Read(p);
+                        if (data != null) preloaded[p.ToLowerInvariant()] = data;
+                    }
+                    catch { }
+                });
+                if (preloaded.Count > 0)
+                    session.Preloaded = new Dictionary<string, object>(preloaded, StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        catch { }
+        return session;
     }
     public static Workspace State()
     {
@@ -180,7 +254,7 @@ static class Disk
             }
             try
             {
-                var workspace = Json.Codec.Deserialize<Map>(json);
+                var workspace = Json.Deserialize<Map>(json);
                 if (!ValidWorkspace(workspace))
                     throw new InvalidDataException("工作区内容不完整");
                 session.Json = json;
@@ -305,6 +379,28 @@ static class Disk
             return Chinese;
         }
     }
+    internal static string DecodeText(byte[] bytes, out Encoding enc)
+    {
+        foreach (var format in UnicodeFormats)
+        {
+            var signature = format.GetPreamble();
+            if (bytes.Take(signature.Length).SequenceEqual(signature))
+            {
+                enc = format;
+                return format.GetString(bytes, signature.Length, bytes.Length - signature.Length);
+            }
+        }
+        try
+        {
+            enc = Plain;
+            return Plain.GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            enc = Chinese;
+            return Chinese.GetString(bytes);
+        }
+    }
     static string Name(Encoding enc)
     {
         if (enc == Plain) return "utf-8";
@@ -391,11 +487,10 @@ static class Disk
         var hash = Hash(bytes);
         if (hash == knownHash)
             return null;
-        Encoding enc = Decode(bytes);
-        int skip = enc.GetPreamble().Length;
         try
         {
-            string text = enc.GetString(bytes, skip, bytes.Length - skip);
+            Encoding enc;
+            string text = DecodeText(bytes, out enc);
             return new { text = text, hash = hash, encoding = Name(enc), kind = "md" };
         }
         catch (DecoderFallbackException)
@@ -854,6 +949,24 @@ static class Disk
             return KeepWorkspace(m.S("backup") == "True");
         case "refresh":
             return Refresh(path, m);
+        case "refreshBatch":
+            {
+                var list = m["items"] as System.Collections.IEnumerable;
+                var results = new List<object>();
+                if (list != null)
+                {
+                    var items = list.Cast<Map>().ToArray();
+                    var output = new object[items.Length];
+                    Parallel.For(0, items.Length, i =>
+                    {
+                        var item = items[i];
+                        try { output[i] = new { id = item.S("id"), result = Refresh(item.S("path"), item) }; }
+                        catch (Exception ex) { output[i] = new { id = item.S("id"), error = ex.Message }; }
+                    });
+                    results.AddRange(output);
+                }
+                return results;
+            }
         case "save":
             return Save(m);
         case "createDocument":

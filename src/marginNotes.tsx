@@ -200,7 +200,30 @@ export function MarginNotes({
       // ResizeObserver still invalidates the geometry on a real resize.
       if (drag.current && records.every((r) => r.attributeName === 'style')) {
         drag.current.signal.addEventListener('abort', schedule, { once: true })
-      } else schedule()
+        return
+      }
+      // Ignore background content-visibility sizing writes on paperGroups.
+      const relevant = records.some((r) => {
+        if (r.type === 'attributes') {
+          if (r.attributeName === 'style' && r.target instanceof HTMLElement && r.target.classList.contains('paperGroup'))
+            return false
+          return true
+        }
+        if (r.type === 'childList') {
+          const target = r.target as Element
+          if (
+            target.closest?.('section') &&
+            !target.closest?.('section')?.querySelector('[data-note]') &&
+            !Array.from(r.addedNodes).some((n) => n instanceof Element && (n.hasAttribute('data-note') || n.querySelector('[data-note]'))) &&
+            !Array.from(r.removedNodes).some((n) => n instanceof Element && (n.hasAttribute('data-note') || n.querySelector('[data-note]')))
+          )
+            return false
+          return true
+        }
+        return true
+      })
+      if (!relevant) return
+      schedule()
     })
     changes.observe(root, { childList: true, subtree: true, attributeFilter: ['style', 'data-note'] })
     changes.observe(document.documentElement, { attributeFilter: ['style', 'data-theme'] })

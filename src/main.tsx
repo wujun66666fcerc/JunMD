@@ -18,20 +18,28 @@ import {
   Rows2,
   Search,
 } from 'lucide-react'
-import React, { useEffect, useSyncExternalStore } from 'react'
+import React, { Suspense, lazy, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { dropped, host, pasteInto, practicing } from './bridge'
 import { Btn, Menu, Question, Welcome, resizeLayout } from './common'
 import { PaneView } from './editor'
 import { OutlineButton } from './outline'
 import { DocumentTitle } from './documentTitle'
-import { ExportDialog, openExport } from './exportDialog'
-import { DeleteDialog, Library, fileMenu } from './library'
-import { docKind, Layout, imgUrl, panes } from './model'
-import { ReadingPreferences, Viewer, UpdateNotice } from './panels'
+import { Library, fileMenu } from './library'
+import { docKind, Layout, imgUrl, Pane, panes } from './model'
+import { UpdateNotice } from './panels'
 import { BrowserLayoutSync } from './browserPane'
-import { GlobalSearch } from './globalSearch'
-import { Compare, Recovery } from './versions'
+const ExportDialog = lazy(() => import('./exportDialog').then((m) => ({ default: m.ExportDialog })))
+const DeleteDialog = lazy(() => import('./library').then((m) => ({ default: m.DeleteDialog })))
+const ReadingPreferences = lazy(() => import('./panels').then((m) => ({ default: m.ReadingPreferences })))
+const Viewer = lazy(() => import('./panels').then((m) => ({ default: m.Viewer })))
+const GlobalSearch = lazy(() => import('./globalSearch').then((m) => ({ default: m.GlobalSearch })))
+const Compare = lazy(() => import('./versions').then((m) => ({ default: m.Compare })))
+const Recovery = lazy(() => import('./versions').then((m) => ({ default: m.Recovery })))
+const TagDialog = lazy(() => import('./tags').then((m) => ({ default: m.TagDialog })))
+const SettingsCenter = lazy(() => import('./settingsCenter').then((m) => ({ default: m.SettingsCenter })))
+const WhatsNew = lazy(() => import('./whatsNew').then((m) => ({ default: m.WhatsNew })))
+const TourWindow = lazy(() => import('./tourWindow').then((m) => ({ default: m.TourWindow })))
 import {
   actions,
   active,
@@ -43,7 +51,14 @@ import {
   create,
   docs,
   emit,
+  emitOverlay,
   files,
+  getDocVersion,
+  getGlobalVersion,
+  getLayoutVersion,
+  getOverlayVersion,
+  getPaneVersion,
+  getPrefsVersion,
   hide,
   locateEntry,
   menu,
@@ -52,38 +67,63 @@ import {
   openBrowser,
   s,
   save,
-  snapshot,
   split,
-  subscribe,
   toggleLibrary,
   travel,
   ui,
+  useStoreSelector,
   warn,
 } from './store'
 import './style.css'
 import './writing.css'
 import './tags.css'
-import { TagDialog } from './tags'
 import { hint, resolveKey, type Action } from './shortcuts'
 import { cloud, cloudLabel, startCloud, quickSync, cloudIssue } from './cloud'
-import { SettingsCenter } from './settingsCenter'
-import { WhatsNew } from './whatsNew'
-import { TourWindow } from './tourWindow'
 import { installHints } from './hints'
+
+function openExportDoc(id: string) {
+  if (!docs[id] || docs[id].missing) return
+  ui.exportDoc = id
+  hide()
+}
+
+// Isolate each pane so typing or toggling mode in one pane never rerenders
+// sibling document panes or browser panes.
+const PaneHost = React.memo(function PaneHost({ p, multi }: { p: Pane; multi: boolean }) {
+  useStoreSelector(() => [
+    getGlobalVersion(),
+    getPaneVersion(p.id),
+    getDocVersion(p.doc),
+    getPrefsVersion(),
+    s.active === p.id,
+    multi,
+    ui.maximizedPane === p.id,
+    ui.focus,
+    ui.settings,
+    ui.search,
+    !!ui.menu,
+    ui.notes,
+    p.doc,
+    p.mode,
+    p.browser?.url ?? '',
+    p.browser?.title ?? '',
+    p.outline,
+    p.side,
+    p.dock ?? '',
+  ])
+  return <PaneView p={p} />
+})
 
 // Moving even a keyed DOM subtree can reset native scroll offsets and selection.
 // Keep mount order stable and change only the rectangles assigned to panes.
 function LayoutView({ layout }: { layout: Layout }) {
   const [, reposition] = React.useReducer((n) => n + 1, 0)
-  const current = snapshot()
-  const content = React.useMemo(
-    () => new Map(panes(layout).map((p) => [p.id, <PaneView p={p} />])),
-    [layout, current],
-  )
-  const [order, setOrder] = React.useState(() => panes(layout).map((p) => p.id))
+  const paneList = panes(layout)
+  const multi = paneList.length > 1
+  const maximized = multi ? ui.maximizedPane : ''
+  const [order, setOrder] = React.useState(() => paneList.map((p) => p.id))
   const views = new Map<string, React.ReactElement>(),
     dividers: React.ReactElement[] = []
-  const maximized = panes(layout).length > 1 ? ui.maximizedPane : ''
   const pct = (value: number) => value * 100 + '%'
   function place(l: Layout, x: number, y: number, w: number, h: number) {
     if ('pane' in l) {
@@ -101,7 +141,7 @@ function LayoutView({ layout }: { layout: Layout }) {
               : { left: pct(x), top: pct(y), width: pct(w), height: pct(h), readingOrder: views.size }
           }
         >
-          {content.get(l.pane.id)}
+          <PaneHost p={l.pane} multi={multi} />
         </div>,
       )
       return
@@ -190,7 +230,33 @@ function focus() {
   else if (s.library && id && id !== focusOrigin) locateEntry(id)
   hide()
 }
-function Toolbar() {
+const Toolbar = React.memo(function Toolbar() {
+  useStoreSelector(() => {
+    const p = active()
+    return [
+      getGlobalVersion(),
+      getLayoutVersion(),
+      getOverlayVersion(),
+      getPrefsVersion(),
+      getPaneVersion(p.id),
+      getDocVersion(p.doc),
+      p.id,
+      p.doc,
+      p.mode,
+      p.outline,
+      p.past.length,
+      p.future.length,
+      !!p.browser,
+      ui.notes,
+      ui.prefs,
+      s.library,
+      s.side,
+      !!ui.update,
+      cloud.user?.account ?? '',
+      cloud.busy,
+      cloudIssue(),
+    ]
+  })
   const p = active(),
     m = meta(p.doc),
     multi = panes(s.layout).length > 1
@@ -204,7 +270,7 @@ function Toolbar() {
       actions[p.id]?.dismissFind()
       ui[key] = true
     }
-    emit()
+    emitOverlay()
   }
   function file(e: React.MouseEvent) {
     e.preventDefault()
@@ -333,7 +399,7 @@ function Toolbar() {
       </Btn>
     </header>
   )
-}
+})
 // WinForms hosts just one WebView. At either end of the native tab order
 // Windows can move focus out of the document with nowhere else to put it.
 // Only inspect controls on wrap, leaving normal tabs and editor indentation alone.
@@ -360,7 +426,39 @@ function TabBoundary({ reverse = false }: { reverse?: boolean }) {
   return <span className="tabBoundary" tabIndex={0} onFocus={wrap} />
 }
 function App() {
-  useSyncExternalStore(subscribe, snapshot)
+  useStoreSelector(() => [
+    getGlobalVersion(),
+    getLayoutVersion(),
+    getPrefsVersion(),
+    getOverlayVersion(),
+    ui.loaded,
+    s.started,
+    ui.focus,
+    s.library,
+    s.side,
+    s.outer,
+    ui.prefs,
+    ui.settings,
+    ui.exportDoc,
+    ui.previousVersion,
+    ui.tour,
+    ui.tagEditor,
+    ui.lightbox,
+    ui.compare,
+    ui.deleting.length,
+    ui.recovery.length,
+    ui.menu,
+    ui.question,
+    ui.toast,
+    ui.appIcon,
+    s.prefs.theme,
+    s.prefs.size,
+    s.prefs.line,
+    s.prefs.width,
+    s.prefs.picture,
+    s.prefs.opacity,
+    s.prefs.light,
+  ])
   const p = active(),
     m = meta(p.doc),
     t = s.prefs
@@ -373,7 +471,7 @@ function App() {
     css.setProperty('--wall', t.picture ? 'url("' + imgUrl(t.picture) + '")' : 'none')
     css.setProperty('--alpha', String(t.opacity / 100))
     css.setProperty('--dim', String(1 - t.light / 100))
-  }, [JSON.stringify(t)])
+  }, [t.theme, t.size, t.line, t.width, t.picture, t.opacity, t.light])
   useEffect(() => {
     if (ui.loaded) host('title', { text: m ? m.name + '   ·   ' : '', dark: t.theme === 'dark' })
   }, [m?.name, t.theme, ui.loaded])
@@ -409,22 +507,24 @@ function App() {
           </main>
         </>
       )}
-      {ui.prefs && <ReadingPreferences />}
-      {ui.settings && <SettingsCenter />}
-      {ui.exportDoc && <ExportDialog id={ui.exportDoc} />}
-      {ui.previousVersion !== null && !ui.recovery.length && !ui.question && (
-        <WhatsNew previous={ui.previousVersion} />
-      )}
-      {ui.tour && ui.previousVersion === null && !ui.recovery.length && !ui.question && !ui.settings && (
-        <TourWindow tour={ui.tour} />
-      )}
+      <Suspense fallback={null}>
+        {ui.prefs && <ReadingPreferences />}
+        {ui.settings && <SettingsCenter />}
+        {ui.exportDoc && <ExportDialog id={ui.exportDoc} />}
+        {ui.previousVersion !== null && !ui.recovery.length && !ui.question && (
+          <WhatsNew previous={ui.previousVersion} />
+        )}
+        {ui.tour && ui.previousVersion === null && !ui.recovery.length && !ui.question && !ui.settings && (
+          <TourWindow tour={ui.tour} />
+        )}
+        {ui.search && <GlobalSearch />}
+        {ui.tagEditor && <TagDialog {...ui.tagEditor} />}
+        {ui.lightbox && <Viewer />}
+        {ui.compare && <Compare key={ui.compare} />}
+        {ui.deleting.length > 0 && <DeleteDialog />}
+        {ui.recovery.length > 0 && <Recovery key={ui.recovery[0]} />}
+      </Suspense>
       <UpdateNotice />
-      <GlobalSearch />
-      {ui.tagEditor && <TagDialog {...ui.tagEditor} />}
-      {ui.lightbox && <Viewer />}
-      {ui.compare && <Compare key={ui.compare} />}
-      {ui.deleting.length > 0 && <DeleteDialog />}
-      {ui.recovery.length > 0 && <Recovery key={ui.recovery[0]} />}
       {ui.menu && <Menu />}
       {ui.question && <Question />}
       {ui.toast && (
@@ -514,12 +614,18 @@ window.addEventListener('keydown', (e) => {
     input = ui.search || (e.target as HTMLElement)?.matches('input,select,textarea:not(.writer)')
   if (k === 'escape') {
     if (ui.lightbox) ui.lightbox = null
+    else if (ui.settings) ui.settings = false
+    else if (ui.exportDoc) ui.exportDoc = ''
+    else if (ui.tagEditor) ui.tagEditor = null
+    else if (ui.compare) ui.compare = ''
+    else if (ui.deleting.length) ui.deleting = []
     else if (ui.search || ui.notes || ui.prefs || ui.menu) return hide()
     else if (actions[p.id]?.closeNote()) {
       e.preventDefault()
       return
     } else if (ui.focus) focus()
     else return
+    e.preventDefault()
     emit()
     return
   }
@@ -552,7 +658,7 @@ window.addEventListener('keydown', (e) => {
     new: () => create(),
     save: () => p.doc && docs[p.doc]?.kind === 'md' && save(p.doc, 'save'),
     saveAs: () => p.doc && docs[p.doc]?.kind === 'md' && save(p.doc, 'copy'),
-    export: () => openExport(p.doc),
+    export: () => openExportDoc(p.doc),
     close: () => close(p),
     edit: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'read' ? 'edit' : 'read'),
     source: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'raw' ? 'read' : 'raw'),
@@ -595,7 +701,17 @@ const root = createRoot(document.getElementById('app')!)
 root.render(<App />)
 const start = practicing
   ? import('./practice').then(({ startPractice }) => startPractice())
-  : boot().then(startCloud)
+  : boot().then(
+      (ok) =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() =>
+            setTimeout(() => {
+              startCloud(ok)
+              resolve()
+            }, 0),
+          )
+        }),
+    )
 start.catch((e) => {
   if (ui.loaded) return warn(e)
   root.render(

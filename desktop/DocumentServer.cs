@@ -35,6 +35,24 @@ static class DocumentServer
         RegexOptions.IgnoreCase | RegexOptions.Singleline);
     static readonly Regex CloseBody = new Regex(@"</body\s*>", RegexOptions.IgnoreCase | RegexOptions.RightToLeft);
     static readonly Regex CloseHtml = new Regex(@"</html\s*>", RegexOptions.IgnoreCase | RegexOptions.RightToLeft);
+    static byte[] cachedBridgeBytes;
+    static DateTime cachedBridgeMtime;
+    static readonly object BridgeLock = new object();
+    static byte[] ReadBridge(string file)
+    {
+        var mtime = File.GetLastWriteTimeUtc(file);
+        lock (BridgeLock)
+        {
+            if (cachedBridgeBytes != null && cachedBridgeMtime == mtime) return cachedBridgeBytes;
+        }
+        var bytes = File.ReadAllBytes(file);
+        lock (BridgeLock)
+        {
+            cachedBridgeBytes = bytes;
+            cachedBridgeMtime = mtime;
+        }
+        return bytes;
+    }
 
     public static Entry Register(string path, string kind)
     {
@@ -82,7 +100,7 @@ static class DocumentServer
             if (path == BridgePath)
             {
                 string bridgeFile = Path.Combine(Application.StartupPath, "ui", "htmlBridge.js");
-                byte[] script = await Task.Run(() => File.ReadAllBytes(bridgeFile));
+                byte[] script = await Task.Run(() => ReadBridge(bridgeFile));
                 args.Response = env.CreateWebResourceResponse(
                     new MemoryStream(script, false), 200, "OK",
                     "Content-Type: application/javascript; charset=utf-8\r\n" +

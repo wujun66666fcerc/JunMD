@@ -52,6 +52,8 @@ import {
   collectFiles,
   close,
   confirmLocalDelete,
+  getGlobalVersion,
+  getLibraryVersion,
   list,
   load,
   enrollRecords,
@@ -79,6 +81,7 @@ import {
   toast,
   treeBusy,
   ui,
+  useStoreSelector,
   warn,
 } from './store'
 
@@ -469,11 +472,28 @@ function librarySelection() {
     ready: docIds.length > 0 && !missing && docIds.every((id) => meta(id)?.path),
   }
 }
-export function Library() {
+export const Library = React.memo(function Library() {
+  useStoreSelector(() => [
+    getGlobalVersion(),
+    getLibraryVersion(),
+    treeRevision,
+    active().doc,
+    ui.selected,
+    ui.rename,
+    ui.selecting,
+    ui.pendingTree,
+    ui.menu?.anchor,
+    ui.previous?.label ?? '',
+    cloud.busy,
+    s.side,
+    s.library,
+    s.width,
+    s.outer,
+  ])
   const tree = ui.pendingTree ?? s.tree
   const layout = React.useMemo(() => layoutTree(tree), [tree, treeRevision])
   return <LibraryTree layout={layout} selection={librarySelection()} />
-}
+})
 // Keep scrolling local. The full logical layout is also the source of truth
 // for range selection, keyboard navigation and drag hit tests.
 function LibraryTree({

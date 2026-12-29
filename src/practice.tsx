@@ -582,7 +582,10 @@ class PracticeGuide {
       case 'search':
         if (ui.search) this.opened = true
         if (this.opened && !ui.search) return this.next()
-        if (ui.search) return show(q('.global header input'), '搜「骑行」，点结果或关闭继续')
+        if (ui.search) {
+          const input = q('.global header input')
+          return input ? show(input, '搜「骑行」，点结果或关闭继续') : undefined
+        }
         return show(
           byText('.menu button', '全库搜索') || tool('搜索'),
           '在整个文档库中搜索',
@@ -630,7 +633,10 @@ class PracticeGuide {
       case 'export':
         if (ui.exportDoc) this.opened = true
         if (this.opened && !ui.exportDoc) return this.next()
-        if (ui.exportDoc) return show(q('.includeNotes'), '')
+        if (ui.exportDoc) {
+          const box = q('.includeNotes')
+          return box ? show(box, '') : undefined
+        }
         return show(
           byText('.menu button', '导出') || q('.pane.active [aria-label="分区菜单"]') || q('button.filename'),
           '打开导出，看看三种格式',

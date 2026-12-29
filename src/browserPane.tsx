@@ -8,11 +8,14 @@ import {
   active,
   change,
   emit,
+  getGlobalVersion,
+  getLayoutVersion,
   rememberBrowserUrl,
   s,
   saveBrowserPage,
   toast,
   ui,
+  useStoreSelector,
   warn,
 } from './store'
 import './browser.css'
@@ -157,10 +160,13 @@ export function installBrowserEvents() {
 }
 
 export function BrowserLayoutSync() {
+  const layoutSig = useStoreSelector(() => [getGlobalVersion(), getLayoutVersion(), anyOverlayOpen()])
   useEffect(() => {
     installBrowserEvents()
+  }, [])
+  useEffect(() => {
     syncBrowserLayouts()
-  })
+  }, [layoutSig])
   useEffect(() => {
     const bodyObserver = new MutationObserver(() => syncBrowserLayouts())
     bodyObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] })

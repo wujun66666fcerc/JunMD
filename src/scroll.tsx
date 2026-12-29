@@ -14,17 +14,41 @@ export function Rail({ view, label }: { view: React.RefObject<HTMLDivElement | n
       track = rail.current!
     if (!sc) return
     const thumb = track.firstElementChild as HTMLElement
-    function update() {
-      const size = sc!.clientHeight,
-        limit = sc!.scrollHeight - size
+    let cachedSize = 0
+    let cachedLimit = 0
+    let lastH = -1
+    let lastPos = -1
+    let lastPct = ''
+    let scrollFrame = 0
+    function paint() {
+      scrollFrame = 0
+      if (cachedLimit <= 0) return
       const y = sc!.scrollTop
-      if (track.hidden !== limit <= 0) track.hidden = limit <= 0
-      if (limit <= 0) return
-      const h = Math.min(size * 0.8, Math.max(52, (size * size) / (limit + size)))
-      thumb.style.height = h + 'px'
-      thumb.style.transform = 'translateY(' + ((size - h) * y) / limit + 'px)'
-      const position = String(Math.round((100 * y) / limit))
-      if (track.getAttribute('aria-valuenow') !== position) track.setAttribute('aria-valuenow', position)
+      const h = Math.min(cachedSize * 0.8, Math.max(52, (cachedSize * cachedSize) / (cachedLimit + cachedSize)))
+      if (Math.abs(h - lastH) > 0.5) {
+        lastH = h
+        thumb.style.height = h + 'px'
+      }
+      const pos = ((cachedSize - h) * y) / cachedLimit
+      if (Math.abs(pos - lastPos) > 0.25) {
+        lastPos = pos
+        thumb.style.transform = 'translate3d(0,' + pos + 'px,0)'
+      }
+      const position = String(Math.round((100 * y) / cachedLimit))
+      if (position !== lastPct) {
+        lastPct = position
+        track.setAttribute('aria-valuenow', position)
+      }
+    }
+    function update() {
+      cachedSize = sc!.clientHeight
+      cachedLimit = sc!.scrollHeight - cachedSize
+      const hidden = cachedLimit <= 0
+      if (track.hidden !== hidden) track.hidden = hidden
+      if (!hidden) paint()
+    }
+    function onScroll() {
+      if (!scrollFrame && cachedLimit > 0) scrollFrame = requestAnimationFrame(paint)
     }
     function wheel(e: WheelEvent) {
       e.preventDefault()
@@ -33,13 +57,14 @@ export function Rail({ view, label }: { view: React.RefObject<HTMLDivElement | n
     const obs = new ResizeObserver(update)
     obs.observe(sc)
     if (sc.firstElementChild) obs.observe(sc.firstElementChild)
-    sc.addEventListener('scroll', update)
+    sc.addEventListener('scroll', onScroll, { passive: true })
     // The observer runs before first paint, after the parent has restored
     // cached group heights. Reading scrollHeight here would lay out every block.
     track.addEventListener('wheel', wheel, { passive: false })
     return () => {
+      if (scrollFrame) cancelAnimationFrame(scrollFrame)
       obs.disconnect()
-      sc.removeEventListener('scroll', update)
+      sc.removeEventListener('scroll', onScroll)
       track.removeEventListener('wheel', wheel)
     }
   }, [view])

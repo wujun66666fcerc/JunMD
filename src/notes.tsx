@@ -379,18 +379,154 @@ function clearMarks(marks: HTMLElement[]) {
     layoutText(parent)
   }
 }
-export function annotate(root: HTMLElement, notes: Mark[]) {
-  const marks = [...root.querySelectorAll('mark')]
+const annotateState = new WeakMap<HTMLElement, { blocks: Block[]; plainLens: number[] }>()
+
+export function annotate(root: HTMLElement, notes: Mark[], textOnly = false, blocks?: Block[]) {
+  const marks = [...root.querySelectorAll<HTMLElement>('mark')]
+  if (textOnly && blocks && marks.length && notes.length) {
+    const prev = annotateState.get(root)
+    let canFastSkip = !!prev
+    const textNotes = new Map<string, Mark>()
+    if (canFastSkip) {
+      for (const n of notes) {
+        if (n.imagesOnly || n.pictures?.length || n.at < 0 || n.repeat || !n.quote.length) {
+          canFastSkip = false
+          break
+        }
+        textNotes.set(n.id, n)
+      }
+    }
+    if (canFastSkip && marks.length === textNotes.size) {
+      const seen = new Set<string>()
+      for (const mark of marks) {
+        const id = mark.dataset.note
+        const note = id ? textNotes.get(id) : undefined
+        if (
+          !note ||
+          seen.has(id!) ||
+          !mark.isConnected ||
+          mark.childElementCount ||
+          mark.textContent !== note.quote ||
+          mark.className !== note.kind ||
+          mark.style.getPropertyValue('--ink') !== note.color
+        ) {
+          canFastSkip = false
+          break
+        }
+        seen.add(id!)
+      }
+      if (canFastSkip && seen.size === textNotes.size) {
+        const oldBlocks = prev!.blocks
+        const minLen = Math.min(oldBlocks.length, blocks.length)
+        let p = 0
+        while (
+          p < minLen &&
+          oldBlocks[p].html === blocks[p].html &&
+          oldBlocks[p].plain === blocks[p].plain
+        )
+          p++
+        if (p === oldBlocks.length && p === blocks.length) {
+          prev!.blocks = blocks
+          return
+        }
+        let s = 0
+        while (
+          s < minLen - p &&
+          oldBlocks[oldBlocks.length - 1 - s].html === blocks[blocks.length - 1 - s].html &&
+          oldBlocks[oldBlocks.length - 1 - s].plain === blocks[blocks.length - 1 - s].plain
+        )
+          s++
+        const oldEnd = oldBlocks.length - s
+        const newEnd = blocks.length - s
+        if (oldEnd - p <= 8 && newEnd - p <= 8) {
+          let editStart = 0
+          for (let i = 0; i < p; i++) editStart += prev!.plainLens[i]
+          let oldLen = 0
+          for (let i = p; i < oldEnd; i++) oldLen += prev!.plainLens[i]
+          const editEnd = editStart + oldLen
+          const newLens: number[] = []
+          const newParts: string[] = []
+          let newTotalLen = 0
+          let safe = true
+          for (let i = p; i < newEnd; i++) {
+            const sec = root.querySelector<HTMLElement>('section[data-block="' + i + '"]')
+            if (!sec || sec.querySelector('mark')) {
+              safe = false
+              break
+            }
+            const nodes = textNodes(sec)
+            let len = 0
+            for (const node of nodes) {
+              len += node.length
+              newParts.push(node.data)
+            }
+            newLens.push(len)
+            newTotalLen += len
+          }
+          if (safe) {
+            const newText = newParts.join('')
+            for (const n of notes) {
+              const nStart = n.at - 40
+              const nEnd = n.at + n.quote.length + 40
+              if (editStart === editEnd ? nStart < editStart && nEnd > editStart : nEnd > editStart && nStart < editEnd) {
+                safe = false
+                break
+              }
+              if (newText.includes(n.quote)) {
+                safe = false
+                break
+              }
+            }
+          }
+          if (safe) {
+            const delta = newTotalLen - oldLen
+            if (delta) {
+              for (const n of notes) {
+                if (n.at >= editEnd) n.at += delta
+              }
+            }
+            prev!.plainLens.splice(p, oldEnd - p, ...newLens)
+            prev!.blocks = blocks
+            return
+          }
+        }
+      }
+    }
+  }
   const photos = [...root.querySelectorAll<HTMLElement>('.photo')]
   for (const img of photos) {
     delete img.dataset.note
     delete img.dataset.pen
     img.style.removeProperty('--ink')
   }
-  if (!notes.length) return clearMarks(marks)
+  if (!notes.length) {
+    annotateState.delete(root)
+    return clearMarks(marks)
+  }
   let nodes = textNodes(root)
   const index = textIndex(root, nodes),
     plain = index.plain
+  if (blocks) {
+    const plainLens = new Array<number>(blocks.length).fill(0)
+    let lastParent: Element | null = null
+    let lastIdx = -1
+    for (const node of nodes) {
+      const parent = node.parentElement
+      if (parent !== lastParent) {
+        lastParent = parent
+        const fast = parent?.parentElement
+        const sec =
+          fast?.className === 'rendered'
+            ? fast.parentElement
+            : parent?.closest<HTMLElement>('section[data-block]')
+        lastIdx = sec?.hasAttribute('data-block') ? Number(sec.getAttribute('data-block')) : -1
+      }
+      if (lastIdx >= 0 && lastIdx < plainLens.length) plainLens[lastIdx] += node.length
+    }
+    annotateState.set(root, { blocks, plainLens })
+  } else {
+    annotateState.delete(root)
+  }
   const sections: Mark[] = []
   const groups = bySource(photos)
   positionNotes(notes, plain, index.limits)

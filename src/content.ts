@@ -1,5 +1,7 @@
-import DOMPurify from 'dompurify'
-import Turndown from 'turndown'
+let purifierPromise: Promise<typeof import('dompurify')['default']> | undefined
+let turndownPromise: Promise<typeof import('turndown')> | undefined
+const getPurifier = () => (purifierPromise ??= import('dompurify').then((m) => m.default))
+const getTurndown = () => (turndownPromise ??= import('turndown').then((m) => m.default ?? m))
 import { isSynced } from './cloud'
 import { choose, copyText, host } from './bridge'
 import { detectLanguage, diagramSource, suggestions } from './codeLanguage'
@@ -259,7 +261,11 @@ function restoreWebDiagrams(root: DocumentFragment, diagrams: string[], plain: s
 
 // A single column has no tabs. Use the clipboard table to disambiguate it
 // from ordinary multiline text and to recover rows lost in a plain fallback.
-function clipboardTable(html: string, plain: string) {
+function clipboardTable(
+  DOMPurify: typeof import('dompurify')['default'],
+  html: string,
+  plain: string,
+) {
   if (!/<table\b/i.test(html) || /<img\b/i.test(html)) return
   const body = DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
@@ -316,8 +322,9 @@ export async function paste(
         .find((x) => x && !x.startsWith('#')) || plain.trim().replace(/^"(.*)"$/, '$1'),
     files = [...dt.files]
   const own = trusted ? await host<{ paths: string[]; markup: string }>('pasteFiles', { doc: id }) : null
-  if (inCell && !own?.paths?.length) {
-    const table = clipboardTable(html, plain)
+  if (inCell && !own?.paths?.length && html) {
+    const DOMPurify = await getPurifier()
+    const table = clipboardTable(DOMPurify, html, plain)
     if (table) return table
   }
   if (own?.markup && inCell && /\t/.test(plain) && /<table\b/i.test(html)) return plain
@@ -388,6 +395,7 @@ export async function paste(
       }
       input = root.innerHTML
     }
+    const DOMPurify = await getPurifier()
     root.innerHTML = DOMPurify.sanitize(input, {
       FORBID_TAGS: ['style', 'script', 'iframe', 'object'],
       ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|file|blob):|[a-z]:[\\/]|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
@@ -411,6 +419,7 @@ export async function paste(
       pic.setAttribute('src', src)
       i++
     }
+    const Turndown = await getTurndown()
     const td = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced', emDelimiter: '*' })
     // An answer can mix snippets and comparison tables. Keep ordinary
     // spreadsheet/TSV paste on its original path.
@@ -462,15 +471,22 @@ export function cleanText(root: HTMLElement) {
     .map((n) => n.data)
     .join('')
 }
+const skippedTextTags = new Set(['TEXTAREA', 'STYLE', 'SVG', 'svg', 'SCRIPT'])
 export function textNodes(root: HTMLElement) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) =>
-      n.parentElement?.closest('[data-ui],textarea,style,svg,script')
-        ? NodeFilter.FILTER_REJECT
-        : NodeFilter.FILTER_ACCEPT,
-  })
   const result: Text[] = []
-  while (walker.nextNode()) result.push(walker.currentNode as Text)
+  if (root.closest('[data-ui],textarea,style,svg,script')) return result
+  const stack: Node[] = []
+  for (let c = root.lastChild; c; c = c.previousSibling) stack.push(c)
+  while (stack.length) {
+    const node = stack.pop()!
+    if (node.nodeType === 3) {
+      result.push(node as Text)
+    } else if (node.nodeType === 1) {
+      const el = node as Element
+      if (skippedTextTags.has(el.tagName) || el.hasAttribute('data-ui')) continue
+      for (let c = el.lastChild; c; c = c.previousSibling) stack.push(c)
+    }
+  }
   return result
 }
 // The DOM order is shared by copy, annotations and clicks. Locate both ends

@@ -27,6 +27,9 @@ export const projectedParagraphs = new WeakSet<Element>()
 // any Markdown delimiters. A later action can use other sections, so refresh
 // their offsets before the browser moves focus, selection or starts an IME.
 const simple = /^[\p{L}\p{N}\p{M}\u3000-\u303f，。；：！？、 ]+$/u
+const isInlineRun = (el: Element | null) =>
+  !!el && el.matches('p[data-run],p > [data-run]:not([data-ui])') && !el.childElementCount
+
 export function projectTyping(root: HTMLElement, source: string, op: Edit, composed: boolean, rowY?: number) {
   const { from, to, text } = op
   const r = selected(root)
@@ -37,6 +40,55 @@ export function projectTyping(root: HTMLElement, source: string, op: Edit, compo
     if (!projectCell(cell, source, op, r, composed)) return false
     expose(root, getSelection()!.focusNode)
     revealCaret(root, getSelection()!.getRangeAt(0), rowY)
+    return true
+  }
+  const deleting = !composed && text === '' && from < to
+  if (deleting) {
+    if (!r.collapsed && r.startContainer !== r.endContainer) return false
+    const run = node.parentElement
+    if (!isInlineRun(run)) return false
+    const paragraph = run!.tagName === 'P' ? run! : run!.parentElement!
+    const relative = Number(run!.dataset.run)
+    const mixed = !!relative || paragraph.childElementCount > 1
+    const start = Number(run!.closest('section')?.dataset.from) + relative
+    const len = to - from
+    const off = from - start
+    const localStart = r.collapsed ? off - localOffset(node, 0) : r.startOffset
+    if (
+      !Number.isInteger(start) ||
+      localStart < 0 ||
+      localStart + len > node.length ||
+      localOffset(node, localStart) !== off
+    )
+      return false
+    const contents = run!.childNodes.length === 1 ? node.data : run!.textContent!
+    const line = source.slice(start, start + contents.length)
+    if (contents !== line) return false
+    if (mixed) {
+      if (
+        !paragraph.matches('.rendered > p:first-child') ||
+        off <= 0 ||
+        off + len >= contents.length ||
+        !/^[\p{L}\p{N}]+$/u.test(line[off - 1] + line.slice(off, off + len) + line[off + len]) ||
+        paragraph.querySelector('[data-start],.expose')
+      )
+        return false
+      for (const next of paragraph.querySelectorAll<HTMLElement>('[data-run]')) {
+        const at = Number(next.dataset.run)
+        if (at > relative) next.dataset.run = String(at - len)
+      }
+    } else {
+      if (source[start + contents.length] && source[start + contents.length] !== '\n') return false
+      const afterLine = line.slice(0, off) + line.slice(off + len)
+      if (!afterLine.trim() || /^(?:\s|[.#*>+_~-]|\d+[.)])/.test(afterLine) || /  |\t/.test(afterLine))
+        return false
+      if (contents.length >= longRun && needsParts(afterLine)) return false
+    }
+    projectedParagraphs.add(paragraph)
+    node.deleteData(localStart, len)
+    const sel = getSelection()!
+    sel.collapse(node, localStart)
+    revealCaret(root, sel.getRangeAt(0))
     return true
   }
   if (!r.collapsed || from !== to || !simple.test(text)) return false
@@ -113,7 +165,23 @@ export function projectReading(section: HTMLElement | undefined, source: string,
     const peer = p.firstElementChild.rows[row]?.cells[col]
     return !!peer && projectCell(peer, source, op)
   }
-  if (at !== to || !p || p.tagName !== 'P' || p.childElementCount) return false
+  if (at !== to) {
+    if (text !== '' || to <= at || !p || p.tagName !== 'P' || p.childElementCount) return false
+    const start = Number(section.dataset.from)
+    const content = p.textContent!
+    const end = start + content.length
+    if (source.slice(start, end) !== content || (source[end] && source[end] !== '\n')) return false
+    const a = textPoint(p, at - start)
+    const b = textPoint(p, to - start)
+    if (!a || !b || a.node !== b.node) return false
+    const after = content.slice(0, at - start) + content.slice(to - start)
+    if (!after.trim() || /^(?:\s|[.#*>+_~-]|\d+[.)])/.test(after) || /  |\t/.test(after)) return false
+    if (content.length >= longRun && needsParts(after)) return false
+    projectedParagraphs.add(p)
+    a.node.deleteData(a.index, to - at)
+    return true
+  }
+  if (!p || p.tagName !== 'P' || p.childElementCount) return false
   const start = Number(section.dataset.from)
   const content = p.textContent!
   const end = start + content.length
@@ -594,10 +662,15 @@ export function useLive(
         !e.ctrlKey &&
         !e.altKey &&
         !e.metaKey &&
-        (e.key === 'Backspace' || e.key === 'Delete' || (e.key.length === 1 && cellPlain.test(e.key))) &&
-        continuingCell()
-      )
-        return
+        (e.key === 'Backspace' || e.key === 'Delete' || (e.key.length === 1 && cellPlain.test(e.key)))
+      ) {
+        if (continuingCell()) return
+        if (e.key === 'Backspace' || e.key === 'Delete') {
+          const r = selected(root)
+          const run = r?.startContainer instanceof Text ? r.startContainer.parentElement : null
+          if (r && isInlineRun(run)) return
+        }
+      }
       if (e.ctrlKey || e.altKey || e.metaKey || e.key.length !== 1 || !simple.test(e.key)) flushProjection()
     }
     const input = (event: Event) => {
@@ -606,7 +679,9 @@ export function useLive(
         projectionPending() &&
         (e.inputType !== 'insertText' || !simple.test(e.data ?? '')) &&
         !(
-          continuingCell() &&
+          (continuingCell() ||
+            (selected(root)?.startContainer instanceof Text &&
+              isInlineRun(selected(root)!.startContainer.parentElement))) &&
           (e.inputType === 'insertText' || /^deleteContent(Backward|Forward)$/.test(e.inputType))
         )
       )

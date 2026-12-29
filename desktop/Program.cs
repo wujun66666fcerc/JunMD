@@ -28,6 +28,14 @@ static class Json
             return new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 512 };
         }
     }
+    public static string Serialize(object value)
+    {
+        return FastJson.Serialize(value);
+    }
+    public static T Deserialize<T>(string json)
+    {
+        return FastJson.Deserialize<T>(json);
+    }
     public static string S(this Map m, string k)
     {
         return m.ContainsKey(k) ? Convert.ToString(m[k]) : "";
@@ -73,7 +81,7 @@ class Window : Form
             if (!first)
             {
                 var request = Path.Combine(Disk.Home, Guid.NewGuid() + ".open");
-                File.WriteAllText(request + ".tmp", Json.Codec.Serialize(Args(args)));
+                File.WriteAllText(request + ".tmp", Json.Serialize(Args(args)));
                 File.Move(request + ".tmp", request);
                 using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, key + "_show"))
                     signal.Set();
@@ -83,8 +91,9 @@ class Window : Form
             Application.SetCompatibleTextRenderingDefault(false);
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, key + "_show"))
             {
-                var w = new Window();
-                w.queue.AddRange(Args(args));
+                var initialArgs = Args(args);
+                var w = new Window(initialArgs);
+                w.queue.AddRange(initialArgs);
                 var watcher = ThreadPool.RegisterWaitForSingleObject(signal,
                                                                      (state, timeout) =>
                                                                      {
@@ -102,7 +111,7 @@ class Window : Form
         foreach (string f in Directory.GetFiles(Disk.Home, "*.open"))
             try
             {
-                queue.AddRange(Args(Json.Codec.Deserialize<string[]>(File.ReadAllText(f))));
+                queue.AddRange(Args(Json.Deserialize<string[]>(File.ReadAllText(f))));
                 File.Delete(f);
             }
             catch (IOException)
@@ -140,13 +149,43 @@ class Window : Form
             Marshal.FreeCoTaskMem(pidl);
         }
     }
-    public Window()
+    Task<CoreWebView2Environment> envTask;
+    static readonly string ThemeFile = Path.Combine(Disk.Home, "theme");
+    static Color StartupBackColor()
+    {
+        try
+        {
+            if (File.Exists(ThemeFile) && File.ReadAllText(ThemeFile).Trim() == "dark")
+                return Color.FromArgb(0x16, 0x1a, 0x1d);
+        }
+        catch { }
+        return Color.FromArgb(0xf7, 0xf5, 0xf0);
+    }
+    static void SaveThemeHint(bool dark)
+    {
+        Task.Run(() =>
+        {
+            try
+            {
+                string val = dark ? "dark" : "light";
+                if (File.Exists(ThemeFile) && File.ReadAllText(ThemeFile).Trim() == val) return;
+                File.WriteAllText(ThemeFile, val);
+            }
+            catch { }
+        });
+    }
+    public Window(string[] initialArgs)
     {
         Icon = AppIcon.Startup();
         Text = "JunMD";
+        BackColor = StartupBackColor();
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         MinimumSize = new Size(720, 460);
+        // Kick off workspace + visible document preload and WebView2 environment creation immediately.
+        openingWorkspace = Task.Run(() => Disk.StateAndPreload(initialArgs));
+        try { envTask = CoreWebView2Environment.CreateAsync(null, Path.Combine(Disk.Home, "WebView")); }
+        catch { envTask = null; }
         var area = Screen.PrimaryScreen.WorkingArea;
         Size = new Size(Math.Min((int)(area.Width * .88), 1520), Math.Min((int)(area.Height * .89), 1040));
         try
@@ -174,9 +213,7 @@ class Window : Form
         };
         Shown += (s, e) =>
         {
-            // Inspect the workspace while WebView2 starts. Only the first
-            // page may consume this read. Reloads must see the latest write.
-            openingWorkspace = Task.Run(() => Disk.State());
+            if (openingWorkspace == null) openingWorkspace = Task.Run(() => Disk.State());
             StartView();
         };
         FormClosing += (s, e) =>
@@ -211,9 +248,10 @@ class Window : Form
     {
         try
         {
-            view = new WebView2 { Dock = DockStyle.Fill };
+            view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
             Controls.Add(view);
-            var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Disk.Home, "WebView"));
+            var env = await (envTask ?? CoreWebView2Environment.CreateAsync(null, Path.Combine(Disk.Home, "WebView")));
+            envTask = null;
             if (IsDisposed) return;
             await view.EnsureCoreWebView2Async(env);
             if (IsDisposed) return;
@@ -262,7 +300,8 @@ class Window : Form
                     var path = Uri.UnescapeDataString(new Uri(b.Request.Uri).Query.Substring(1));
                     if (!Disk.Image(path) || !Path.IsPathRooted(path) || path.StartsWith(@"\"))
                         throw new IOException();
-                    var stream = new MemoryStream(await Task.Run(() => File.ReadAllBytes(path)));
+                    var bytes = await Task.Run(() => ImageCache.Read(path));
+                    var stream = new MemoryStream(bytes, false);
                     b.Response = env.CreateWebResourceResponse(
                         stream, 200, "OK",
                         "Content-Type: " + Disk.Mime(path) +
@@ -328,10 +367,55 @@ class Window : Form
             StartView();
         }));
     }
+    static class ImageCache
+    {
+        sealed class Entry { public string Key; public byte[] Bytes; }
+        const long MaxBytes = 24 * 1024 * 1024;
+        static readonly object Gate = new object();
+        static readonly System.Collections.Generic.LinkedList<Entry> Order =
+            new System.Collections.Generic.LinkedList<Entry>();
+        static readonly System.Collections.Generic.Dictionary<string, System.Collections.Generic.LinkedListNode<Entry>> Map =
+            new System.Collections.Generic.Dictionary<string, System.Collections.Generic.LinkedListNode<Entry>>(StringComparer.OrdinalIgnoreCase);
+        static long TotalBytes;
+        public static byte[] Read(string path)
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) throw new FileNotFoundException();
+            if (info.Length > MaxBytes / 2) return File.ReadAllBytes(path);
+            string key = path + "|" + info.LastWriteTimeUtc.Ticks + "|" + info.Length;
+            lock (Gate)
+            {
+                System.Collections.Generic.LinkedListNode<Entry> node;
+                if (Map.TryGetValue(key, out node))
+                {
+                    Order.Remove(node);
+                    Order.AddFirst(node);
+                    return node.Value.Bytes;
+                }
+            }
+            byte[] bytes = File.ReadAllBytes(path);
+            lock (Gate)
+            {
+                System.Collections.Generic.LinkedListNode<Entry> existing;
+                if (Map.TryGetValue(key, out existing)) return existing.Value.Bytes;
+                while (TotalBytes + bytes.Length > MaxBytes && Order.Last != null)
+                {
+                    var last = Order.Last;
+                    Order.RemoveLast();
+                    Map.Remove(last.Value.Key);
+                    TotalBytes -= last.Value.Bytes.Length;
+                }
+                var node = Order.AddFirst(new Entry { Key = key, Bytes = bytes });
+                Map[key] = node;
+                TotalBytes += bytes.Length;
+            }
+            return bytes;
+        }
+    }
     void Send(object o)
     {
         if (core == null || IsDisposed) return;
-        var json = Json.Codec.Serialize(o);
+        var json = Json.Serialize(o);
         try { core.PostWebMessageAsJson(json); }
         // A native operation can finish after the WebView has exited but
         // before its ProcessFailed notification reaches the UI thread.
@@ -340,37 +424,131 @@ class Window : Form
     }
     Task<Disk.Workspace> openingWorkspace;
     Task workspaceWrite = Task.FromResult(true);
+    Task inboundOrder = Task.FromResult(true);
+    int pendingLarge;
     // Keep the immutable parts on either side of the active record.
     // Each queued writer and recovery read retains its own exact snapshot.
     byte[][] libraryPrefix;
     int libraryRevision;
+    int draftRevision;
+    System.Collections.Generic.Dictionary<string, string> draftCache =
+        new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
     Func<string> pendingWorkspace;
     async Task<bool> SaveWorkspace(Map m)
     {
         string json = m.S("json");
-        if (m.ContainsKey("revision"))
+        bool hasDraftOps = m.ContainsKey("draftOps") && m["draftOps"] != null;
+        bool hasRev = m.ContainsKey("revision");
+
+        // Validate library revision BEFORE mutating any cached state.
+        byte[][] nextPrefix = null;
+        int nextLibRev = libraryRevision;
+        if (hasRev)
         {
             if (m.ContainsKey("before"))
             {
-                libraryPrefix = new[] {
+                nextPrefix = new[] {
                     Encoding.UTF8.GetBytes(m.S("before")),
                     Encoding.UTF8.GetBytes(m.S("record")),
                     Encoding.UTF8.GetBytes(m.S("after"))
                 };
             }
             else if (libraryPrefix == null || Convert.ToInt32(m["prior"]) != libraryRevision)
-                return false; // Ask the page for a complete snapshot.
+                return false;
             else if (m.ContainsKey("record"))
-                libraryPrefix =
+                nextPrefix =
                     new[] { libraryPrefix[0], Encoding.UTF8.GetBytes(m.S("record")), libraryPrefix[2] };
-            libraryRevision = Convert.ToInt32(m["revision"]);
+            else
+                nextPrefix = libraryPrefix;
+            nextLibRev = Convert.ToInt32(m["revision"]);
         }
-        else libraryPrefix = null;
+
+        // Validate draft operations BEFORE mutating any cached state.
+        System.Collections.Generic.Dictionary<string, string> nextDrafts = null;
+        int nextDraftRev = draftRevision;
+        string finalJson = json;
+        if (hasDraftOps)
+        {
+            if (m.ContainsKey("priorDraft") && Convert.ToInt32(m["priorDraft"]) != draftRevision)
+                return false;
+            var ops = m["draftOps"] as System.Collections.IEnumerable;
+            nextDrafts = new System.Collections.Generic.Dictionary<string, string>(draftCache, StringComparer.Ordinal);
+            var resolved = new Map();
+            if (ops != null)
+            {
+                foreach (var item in ops)
+                {
+                    var op = item as Map;
+                    if (op == null) return false;
+                    string did = op.S("id");
+                    string kind = op.S("kind");
+                    string metaJson = op.S("meta");
+                    string text;
+                    if (kind == "same")
+                    {
+                        if (!nextDrafts.TryGetValue(did, out text)) return false;
+                    }
+                    else if (kind == "patch")
+                    {
+                        string prior;
+                        if (!nextDrafts.TryGetValue(did, out prior)) return false;
+                        int from = Convert.ToInt32(op["from"]);
+                        int to = Convert.ToInt32(op["to"]);
+                        if (from < 0 || to < from || to > prior.Length) return false;
+                        text = prior.Substring(0, from) + op.S("text") + prior.Substring(to);
+                    }
+                    else if (kind == "full")
+                    {
+                        text = op.S("text");
+                    }
+                    else return false;
+                    nextDrafts[did] = text;
+                    resolved[did] = new[] { metaJson, Json.Serialize(text) };
+                }
+            }
+            var drop = new System.Collections.Generic.List<string>();
+            foreach (var k in nextDrafts.Keys) if (!resolved.ContainsKey(k)) drop.Add(k);
+            foreach (var k in drop) nextDrafts.Remove(k);
+            var usb = new StringBuilder();
+            usb.Append("\"unsaved\":{");
+            bool first = true;
+            foreach (var kv in resolved)
+            {
+                if (!first) usb.Append(',');
+                first = false;
+                var pair = (string[])kv.Value;
+                usb.Append(Json.Serialize(kv.Key)).Append(":{\"text\":").Append(pair[1]);
+                if (pair[0].Length > 2) usb.Append(',').Append(pair[0].Substring(1));
+                else usb.Append('}');
+            }
+            usb.Append("}}");
+            finalJson = json.Substring(0, json.Length - 1) + "," + usb.ToString();
+            if (m.ContainsKey("draftRevision")) nextDraftRev = Convert.ToInt32(m["draftRevision"]);
+        }
+        else if (m.ContainsKey("draftSeed") && m["draftSeed"] is Map)
+        {
+            nextDrafts = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+            var seed = (Map)m["draftSeed"];
+            foreach (var kv in seed) nextDrafts[kv.Key] = Convert.ToString(kv.Value);
+            nextDraftRev = m.ContainsKey("draftRevision") ? Convert.ToInt32(m["draftRevision"]) : draftRevision + 1;
+        }
+        else
+        {
+            nextDrafts = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+            nextDraftRev = draftRevision + 1;
+        }
+
+        // All validations passed: commit cache updates atomically.
+        libraryPrefix = nextPrefix;
+        if (hasRev) libraryRevision = nextLibRev;
+        draftCache = nextDrafts;
+        draftRevision = nextDraftRev;
+
         var prefix = libraryPrefix;
-        pendingWorkspace = () => prefix == null ? json :
-            String.Concat(prefix.Select(p => Encoding.UTF8.GetString(p))) + json;
+        pendingWorkspace = () => prefix == null ? finalJson :
+            String.Concat(prefix.Select(p => Encoding.UTF8.GetString(p))) + finalJson;
         var write = workspaceWrite =
-            workspaceWrite.ContinueWith(_ => Disk.SaveWorkspace(prefix, json), TaskScheduler.Default);
+            workspaceWrite.ContinueWith(_ => Disk.SaveWorkspace(prefix, finalJson), TaskScheduler.Default);
         await write;
         if (write == workspaceWrite) pendingWorkspace = null;
         return true;
@@ -383,7 +561,25 @@ class Window : Form
         int id = 0;
         try
         {
-            Map m = Json.Codec.Deserialize<Map>(e.WebMessageAsJson);
+            string rawJson = e.WebMessageAsJson;
+            Map m;
+            if (rawJson.Length > 32768 || pendingLarge > 0)
+            {
+                pendingLarge++;
+                var prior = inboundOrder;
+                var decode = Task.Run(async () => {
+                    await prior;
+                    return Json.Deserialize<Map>(rawJson);
+                });
+                inboundOrder = decode;
+                try { m = await decode; }
+                finally { pendingLarge--; }
+            }
+            else
+            {
+                m = Json.Deserialize<Map>(rawJson);
+            }
+            if (messageGeneration != generation) return;
             id = Convert.ToInt32(m["id"]);
             string op = m.S("op"), path = m.S("path");
             object result = null;
@@ -397,6 +593,7 @@ class Window : Form
                               await Task.Run(() => new Disk.Workspace { Json = pending() });
                 if (messageGeneration != generation) return;
                 result = new { state = session.Json,
+                               preloaded = pending == null ? session.Preloaded : null,
                                pendingWorkspace = pending != null,
                                damaged = session.Damaged,
                                args = queue.ToArray(),
@@ -433,8 +630,10 @@ class Window : Form
                 break;
             case "title":
                 Text = m.S("text") + "JunMD";
-                int dark = m.S("dark") == "True" ? 1 : 0;
+                bool isDark = m.S("dark") == "True";
+                int dark = isDark ? 1 : 0;
                 DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+                SaveThemeHint(isDark);
                 break;
             case "exit":
                 canClose = true;

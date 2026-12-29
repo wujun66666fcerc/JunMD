@@ -1120,19 +1120,29 @@ button[aria-haspopup='true'][aria-expanded='true'] {
   contain-intrinsic-block-size: auto none;
   overflow-clip-margin: 4em;
 }
-/* Keep the document ends for native Home/End, and the hovered group for
-   clicks that arrive before the first paint after a scrollbar jump. */
+/* Keep the document ends for native Home/End, and the hovered/focused/active
+   group for clicks and live carets that need exact layout geometry. */
 @supports (contain-intrinsic-block-size: auto none) {
-  .paper[data-progressive] .paperGroup[data-static]:not(:first-child, :last-child, :hover, :active) {
+  .paper[data-progressive]
+    .paperGroup[data-static]:not(
+      :first-child,
+      :last-child,
+      :hover,
+      :active,
+      :focus-within,
+      [data-active-group]
+    ) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 48lh;
   }
   .paper[data-measured]
-    .paperGroup:is([data-plain], [data-static][style*='contain-intrinsic-block-size']):not(
+    .paperGroup:is([data-plain], [data-static][data-sized]):not(
       :first-child,
       :last-child,
       :hover,
-      :active
+      :active,
+      :focus-within,
+      [data-active-group]
     ) {
     content-visibility: auto;
   }
@@ -1946,6 +1956,7 @@ textarea.writer {
 .rail > div {
   width: 100%;
   padding-block: 2px;
+  will-change: transform;
   will-change: transform;
 }
 .rail > div:before {

@@ -797,3 +797,49 @@ for (const quote of ['', '> ', '> > ']) {
   }
 }
 console.log('PASS', stops, 'unmarked and partial rows through mixed list and quote depths')
+
+{
+  const wordRe = /\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}]\p{M}*)+/gu
+  const exact = (s) => [...s.matchAll(wordRe)].length
+  for (const s of [
+    '中文，英文 hello123！。；：「」',
+    'ＡＢＣ ０１２３ ａｂｃ 々〇 〻',
+    'e\u0301 cafe\u0301 naïve',
+    '🧭 𠮷 🍃 中文',
+    'Hello-world_test/2026 "quote" (ok)',
+    '日本語テスト カタカナ ﾊﾝｶｸ',
+  ]) {
+    const blocks = parse(s, 'words-test')
+    assert.equal(
+      blocks.reduce((sum, b) => sum + b.words, 0),
+      exact(s),
+      'word count mismatch: ' + s,
+    )
+  }
+  const base = [
+    '# 标题一',
+    '第一段文字，包含**加粗**和说明。',
+    '> 引用第一行\n> 引用第二行',
+    '| 列A | 列B |\n| --- | --- |\n| 1 | 2 |',
+    '末尾段落。',
+  ].join('\n\n')
+  const inc = liveParser('inc-parity', true)
+  const check = (next) => {
+    const got = inc(next)
+    const want = parse(next, 'inc-parity', true)
+    assert.deepEqual(
+      got.map(({ from, to, html, words, plain }) => ({ from, to, html, words, plain })),
+      want.map(({ from, to, html, words, plain }) => ({ from, to, html, words, plain })),
+    )
+  }
+  inc(base)
+  const splitAt = base.indexOf('包含')
+  check(base.slice(0, splitAt) + '\n\n' + base.slice(splitAt))
+  check(base)
+  check('##' + base.slice(1))
+  const qAt = base.indexOf('引用第二行')
+  check(base.slice(0, qAt) + '补充' + base.slice(qAt))
+  const tAt = base.indexOf('| 1 | 2 |') + 2
+  check(base.slice(0, tAt) + '9' + base.slice(tAt + 1))
+  console.log('PASS word count Unicode parity and multi-block incremental parse parity')
+}

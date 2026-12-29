@@ -100,10 +100,31 @@ md.block.ruler.at('lheading', (state, start, end, silent) => {
 const esc = md.utils.escapeHtml
 md.validateLink = (url) =>
   !/^(javascript|vbscript|data|blob):/i.test(url) || /^data:image\/(gif|png|jpeg|webp);/i.test(url)
+const highlightCache = new Map<string, string>()
+const mathCache = new Map<string, string>()
+const renderCacheLimit = 512
+function lruGet(cache: Map<string, string>, key: string) {
+  const hit = cache.get(key)
+  if (hit !== undefined) {
+    cache.delete(key)
+    cache.set(key, hit)
+  }
+  return hit
+}
+function lruSet(cache: Map<string, string>, key: string, value: string) {
+  if (cache.size >= renderCacheLimit) cache.delete(cache.keys().next().value!)
+  cache.set(key, value)
+}
 function math(raw: string, displayMode: boolean, marker: string) {
+  const cacheable = raw.length <= 16384 && raw.trim().length > 0
+  const key = cacheable ? (displayMode ? '1:' : '0:') + raw : ''
+  if (cacheable) {
+    const cached = lruGet(mathCache, key)
+    if (cached !== undefined) return cached
+  }
   try {
     if (!raw.trim()) throw Error()
-    return (
+    const html =
       '<span data-formula="' +
       esc(raw) +
       '">' +
@@ -117,7 +138,8 @@ function math(raw: string, displayMode: boolean, marker: string) {
         maxExpand: 1000,
       }) +
       '</span>'
-    )
+    if (cacheable) lruSet(mathCache, key, html)
+    return html
   } catch {
     return (
       '<code>' +
@@ -369,7 +391,16 @@ export function retryPhoto(photo: HTMLElement) {
   img.src = imgUrl(photo.dataset.path)
 }
 function highlight(lang: string, code: string) {
-  return hl.getLanguage(lang) ? hl.highlight(code, { language: lang, ignoreIllegals: true }).value : esc(code)
+  if (!hl.getLanguage(lang)) return esc(code)
+  const cacheable = code.length <= 32768
+  const key = cacheable ? lang + '\0' + code : ''
+  if (cacheable) {
+    const cached = lruGet(highlightCache, key)
+    if (cached !== undefined) return cached
+  }
+  const value = hl.highlight(code, { language: lang, ignoreIllegals: true }).value
+  if (cacheable) lruSet(highlightCache, key, value)
+  return value
 }
 md.renderer.rules.fence = (ts, i, _, env) => {
   const t = ts[i],
@@ -645,9 +676,46 @@ function inlineText(token: Token, heading = false) {
   }
   return text
 }
+const wordRe = /\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}]\p{M}*)+/gu
 // Formatting boundaries do not split words. Media and formulas do.
+function countTextWords(text: string) {
+  let total = 0
+  let inWord = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c >= 0x4e00 && c <= 0x9fff) {
+      total++
+      inWord = false
+    } else if (
+      (c >= 0x30 && c <= 0x39) ||
+      (c >= 0x41 && c <= 0x5a) ||
+      (c >= 0x61 && c <= 0x7a)
+    ) {
+      if (!inWord) {
+        total++
+        inWord = true
+      }
+    } else if (
+      c < 0x80 ||
+      (c >= 0x3000 && c <= 0x3002) ||
+      (c >= 0x3008 && c <= 0x301f) ||
+      (c >= 0xff01 && c <= 0xff0f) ||
+      (c >= 0xff1a && c <= 0xff20) ||
+      (c >= 0xff3b && c <= 0xff40) ||
+      (c >= 0xff5b && c <= 0xff65) ||
+      (c >= 0x2000 && c <= 0x206f)
+    ) {
+      inWord = false
+    } else {
+      let fallback = 0
+      wordRe.lastIndex = 0
+      while (wordRe.test(text)) fallback++
+      return fallback
+    }
+  }
+  return total
+}
 function wordCount(group: Token[]) {
-  const word = /\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}]\p{M}*)+/gu
   let total = 0
   for (const t of group) {
     let text = ''
@@ -655,7 +723,7 @@ function wordCount(group: Token[]) {
     else if (t.type === 'code_block' || (t.type === 'fence' && !/^mermaid(?:\s|$)/i.test(t.info.trim()))) {
       text = t.content
     }
-    while (word.test(text)) total++
+    if (text) total += countTextWords(text)
   }
   return total
 }
@@ -963,22 +1031,13 @@ export function parse(
 }
 // Keep only recent read-only render results. Absolute asset URLs depend on
 // the document folder. The editor owns its incremental parse separately.
-const previews = new Map<
-  string,
-  { text: string; base: string; held?: object; blocks: Block[]; cost: number }
->()
-const budget = 12_000_000
-export function preview(text: string, id: string) {
-  const base = folder(id)
-  const held = docs[id]?.heldImages
-  const hit = previews.get(id)
-  previews.delete(id)
-  if (hit && hit.text === text && hit.base === base && hit.held === held) {
-    previews.set(id, hit)
-    return hit.blocks
-  }
-  const blocks = parse(text, id)
-  const cost = blocks.reduce(
+type CachedParse = { text: string; base: string; held?: object; blocks: Block[]; cost: number }
+const previews = new Map<string, CachedParse>()
+const livePreviews = new Map<string, CachedParse>()
+const budget = 36_000_000
+const maxCachedDocs = 6
+function estimateBlocksCost(blocks: Block[], textLen: number) {
+  return blocks.reduce(
     (n, b) =>
       n +
       b.html.length +
@@ -989,18 +1048,44 @@ export function preview(text: string, id: string) {
       (b.origin?.length ?? 0) * 8 +
       (b.items?.length ?? 0) * 96 +
       128,
-    text.length,
+    textLen,
   )
-  if (id && cost <= budget) {
-    let total = cost
-    for (const item of previews.values()) total += item.cost
-    for (const [key, item] of previews) {
-      if (previews.size < 6 && total <= budget) break
-      total -= item.cost
-      previews.delete(key)
-    }
-    previews.set(id, { text, base, held, blocks, cost })
+}
+function getCacheEntry(id: string, live: boolean) {
+  if (!id) return
+  const pool = live ? livePreviews : previews
+  const hit = pool.get(id)
+  if (!hit) return
+  if (hit.base !== folder(id) || hit.held !== docs[id]?.heldImages) {
+    pool.delete(id)
+    return
   }
+  pool.delete(id)
+  pool.set(id, hit)
+  return hit
+}
+function storeCache(id: string, text: string, live: boolean, blocks: Block[]) {
+  if (!id) return
+  const pool = live ? livePreviews : previews
+  const base = folder(id)
+  const held = docs[id]?.heldImages
+  const cost = estimateBlocksCost(blocks, text.length)
+  if (cost > budget) return
+  pool.delete(id)
+  let total = cost
+  for (const item of pool.values()) total += item.cost
+  for (const [k, item] of pool) {
+    if (pool.size < maxCachedDocs && total <= budget) break
+    total -= item.cost
+    pool.delete(k)
+  }
+  pool.set(id, { text, base, held, blocks, cost })
+}
+export function preview(text: string, id: string) {
+  const hit = getCacheEntry(id, false)
+  if (hit && hit.text === text) return hit.blocks
+  const blocks = parse(text, id)
+  storeCache(id, text, false, blocks)
   return blocks
 }
 
@@ -1111,91 +1196,259 @@ export function diagrams(root: HTMLElement, dark: boolean) {
   return serial
 }
 
-// Reparse an isolated block and shift absolute positions. Fall back to the
-// full parser whenever boundaries, references or Markdown context can change.
+function resolveEditRange(id: string, prev: string, src: string): [number, number, number] {
+  const trail = docs[id]?.editTrail
+  if (trail?.length) {
+    let idx = -1
+    for (let i = trail.length - 1; i >= 0; i--) {
+      if (trail[i].next === src) {
+        idx = i
+        break
+      }
+    }
+    if (idx >= 0) {
+      if (trail[idx].prev === prev) {
+        const s = trail[idx]
+        return [s.from, s.to, s.end]
+      }
+      // Compose up to 8 consecutive single-span edits from prev to src.
+      let from = trail[idx].from
+      let to = trail[idx].to
+      let end = trail[idx].end
+      for (let i = idx - 1; i >= 0; i--) {
+        const step = trail[i]
+        if (step.next !== trail[i + 1].prev) break
+        const delta = step.end - step.to
+        const prevFrom = from >= step.end ? from - delta : from >= step.from ? step.from : from
+        const prevTo = to >= step.end ? to - delta : to >= step.from ? step.to : to
+        from = Math.min(step.from, prevFrom)
+        to = Math.max(step.to, prevTo)
+        const totalDelta = src.length - step.prev.length
+        end = to + totalDelta
+        if (step.prev === prev) return [from, to, end]
+      }
+    }
+  }
+  const delta = src.length - prev.length
+  let start = 0
+  let oldEnd = prev.length
+  while (start < prev.length && start < src.length && prev.charCodeAt(start) === src.charCodeAt(start))
+    start++
+  while (
+    oldEnd > start &&
+    oldEnd + delta > start &&
+    prev.charCodeAt(oldEnd - 1) === src.charCodeAt(oldEnd + delta - 1)
+  )
+    oldEnd--
+  return [start, oldEnd, oldEnd + delta]
+}
+
+function findBlockIndex(blocks: Block[], pos: number) {
+  let lo = 0,
+    hi = blocks.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (blocks[mid].from <= pos) lo = mid + 1
+    else hi = mid
+  }
+  return Math.max(0, lo - 1)
+}
+
+const shiftBlock = (b: Block, amount: number): Block => ({
+  ...b,
+  from: b.from + amount,
+  to: b.to + amount,
+  // Offset attributes occur only in tags. Code and prose can contain
+  // identical strings and must survive an edit in an earlier block.
+  html:
+    b.hasOffsets && amount
+      ? b.html.replace(
+          /( data-(?:start|end|limit)=")(\d+)"(?=[^<>]*>)/g,
+          (_, name, n) => name + (Number(n) + amount) + '"',
+        )
+      : b.html,
+})
+
+const incrementalTypes = new Set([
+  'paragraph_open',
+  'heading_open',
+  'fence',
+  'bullet_list_open',
+  'ordered_list_open',
+  'blockquote_open',
+  'table_open',
+  'math',
+  'hr',
+  'empty',
+])
+
+const definitionOrNote = /\]:|\[\^|\^\[/
+const fenceOrMath = /\x60{3}|~{3}|\$\$/
+
+function hasOpenFence(blocks: Block[]) {
+  const last = blocks.at(-1)
+  return !!last && last.type === 'fence' && !last.objectLength
+}
+
+// Reparse an isolated window of blocks and shift absolute positions. Fall back
+// to the full parser whenever boundaries, references or Markdown context can change.
 export function liveParser(id: string, live = true) {
-  let previous = '',
-    cache: Block[] = []
+  const seeded = getCacheEntry(id, live)
+  let previous = seeded?.text ?? '',
+    cache: Block[] = seeded?.blocks ?? []
   function incremental(src: string) {
     if (!cache.length) return
     const context = contexts.get(cache)
     if (context?.detached) return
     const delta = src.length - previous.length
-    let at = 0
-    while (at < src.length && src.charCodeAt(at) === previous.charCodeAt(at)) at++
-    const index = cache.findLastIndex((b) => b.from <= at)
-    const block = cache[index]
-    if (!block || block.footnoteIds) return
-    const list = block.type === 'bullet_list_open' || block.type === 'ordered_list_open'
-    if (!list && !['paragraph_open', 'heading_open', 'fence'].includes(block.type)) return
-    const start = block.from,
-      end = cache[index + 1]?.from ?? previous.length
-    if (start && src.slice(start - 2, start) !== '\n\n') return
-    if (cache[index + 1] && src.slice(end + delta - 2, end + delta) !== '\n\n') return
-    if (end + delta <= start || src.slice(end + delta) !== previous.slice(end)) return
-    const next = src.slice(start, end + delta),
-      old = previous.slice(start, end)
-    // Adding indentation can turn a standalone paragraph or heading into
-    // another paragraph of the preceding item, across a blank separator.
-    if (cache[index - 1]?.type.endsWith('list_open') && /^[ \t]/.test(next)) return
-    // Changes to definitions and footnote numbering can affect any block.
-    // A fence body is literal and its delimiters are checked separately.
-    const definitionOrNote = /\]:|\[\^|\^\[/
-    if (block.type !== 'fence' && (definitionOrNote.test(old) || definitionOrNote.test(next))) return
-    if (list) {
-      // Filling an empty last item can join the following list even when
-      // the blank rows are unchanged. Preserve the first marker, and
-      // never detach a following indented block, a reference, or an opening
-      // fence from its surrounding document. Keep the entire list together
-      // so nested indentation and tight/loose paragraph rules are reevaluated.
-      if (cache[index + 1]?.type === block.type) return
-      const prefix = old.match(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/)?.[0]
-      if (!prefix || !next.startsWith(prefix) || (cache[index + 1] && /[ \t]/.test(src[end + delta]))) return
-      if (/\x60{3}|~{3}|\$\$/.test(old + next)) return
-    } else if (block.type === 'fence') {
-      // Only the interior may change. A new early closing fence must not let
-      // a reference definition inside the edited region affect remote links.
-      const body = formatRange(old, 0, block.to - start)
-      if (
-        !body ||
-        at < start + body.from ||
-        !next.endsWith(old.slice(body.to - 1)) ||
-        body.to + delta < body.from
-      )
+    const [editFrom, editTo] = resolveEditRange(id, previous, src)
+    // Fast single-block interior fence/prose path before considering multi-block windows.
+    let lo = findBlockIndex(cache, editFrom)
+    let hi = findBlockIndex(cache, Math.max(editFrom, editTo))
+    const canExpand = (i: number) =>
+      i >= 0 &&
+      i < cache.length &&
+      !cache[i].footnoteIds &&
+      incrementalTypes.has(cache[i].type)
+
+    if (editTo > editFrom && editFrom === cache[lo].from && lo > 0) lo--
+    if (hi + 1 < cache.length && editTo >= cache[hi + 1].from) hi++
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (hi - lo > 5) return
+      for (let i = lo; i <= hi; i++) if (!canExpand(i)) return
+      const start = cache[lo].from
+      const end = cache[hi + 1]?.from ?? previous.length
+      if (end + delta <= start || end + delta - start > 65536) return
+      if (lo > 0 && src.slice(start - 2, start) !== '\n\n') {
+        if (canExpand(lo - 1)) {
+          lo--
+          continue
+        }
         return
+      }
+      if (hi + 1 < cache.length && src.slice(end + delta - 2, end + delta) !== '\n\n') {
+        if (canExpand(hi + 1)) {
+          hi++
+          continue
+        }
+        return
+      }
+      const next = src.slice(start, end + delta),
+        old = previous.slice(start, end)
+      // Adding indentation can turn a standalone paragraph or heading into
+      // another paragraph of the preceding item, across a blank separator.
+      if (lo > 0 && cache[lo - 1].type.endsWith('list_open') && /^[ \t]/.test(next)) return
+      if (hi + 1 < cache.length && /[ \t]/.test(src[end + delta])) return
+
+      const singleFence =
+        lo === hi &&
+        cache[lo].type === 'fence' &&
+        (() => {
+          const body = formatRange(old, 0, cache[lo].to - start)
+          return (
+            !!body &&
+            editFrom >= start + body.from &&
+            editTo <= start + body.to - 1 &&
+            next.endsWith(old.slice(body.to - 1)) &&
+            body.to + delta >= body.from
+          )
+        })()
+
+      // Changes to definitions and footnote numbering can affect any block.
+      if (!singleFence && (definitionOrNote.test(old) || definitionOrNote.test(next))) return
+
+      if (lo === hi && (cache[lo].type === 'bullet_list_open' || cache[lo].type === 'ordered_list_open')) {
+        if (hi + 1 < cache.length && cache[hi + 1].type === cache[lo].type) return
+        const prefix = old.match(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/)?.[0]
+        if (!prefix || !next.startsWith(prefix)) return
+        if (fenceOrMath.test(old + next)) return
+      }
+
+      const result = parse(next, id, live, hi + 1 === cache.length, {
+        references: context?.references,
+        before: lo > 0 ? previousTextBlock(cache, lo - 1) : undefined,
+        after: cache[hi + 1]?.type,
+        ordinal: cache[hi + 1]?.items?.[0]?.ordinal,
+      })
+      if (!result.length) return
+      // Re-check trailing separator / empty blocks at the very start of the document.
+      if (lo === 0 && hi === 0 && result[0].type === 'empty' && cache[0].type !== 'empty' && cache.length > 1)
+        return
+      if (singleFence) {
+        if (result.length !== 1 || result[0].type !== 'fence' || result[0].to !== cache[lo].to - start + delta)
+          return
+      } else {
+        if (fenceOrMath.test(old + next) && hasOpenFence(result)) return
+        // Ensure a list doesn't merge across an untouched neighbour.
+        if (
+          lo > 0 &&
+          result[0].type.endsWith('list_open') &&
+          cache[lo - 1].type === result[0].type
+        ) {
+          if (canExpand(lo - 1)) {
+            lo--
+            continue
+          }
+          return
+        }
+        if (
+          hi + 1 < cache.length &&
+          result.at(-1)!.type.endsWith('list_open') &&
+          cache[hi + 1].type === result.at(-1)!.type
+        ) {
+          if (canExpand(hi + 1)) {
+            hi++
+            continue
+          }
+          return
+        }
+        // If the first or last block's type changed, its neighbour's listGap
+        // (separator/suffix/listTail) may need recalculation.
+        if (lo > 0 && result[0].type !== cache[lo].type) {
+          const prevType = cache[lo - 1].type
+          if (
+            (prevType.endsWith('list_open') || prevType === 'paragraph_open' || prevType === 'math') &&
+            canExpand(lo - 1)
+          ) {
+            lo--
+            continue
+          }
+        }
+        if (hi + 1 < cache.length && result.at(-1)!.type !== cache[hi].type) {
+          const nextType = cache[hi + 1].type
+          if ((nextType === 'paragraph_open' || nextType.endsWith('list_open')) && canExpand(hi + 1)) {
+            hi++
+            continue
+          }
+        }
+        if (result.some((b) => b.footnoteIds)) return
+      }
+
+      const out = cache.slice(0, lo)
+      if (context) contexts.set(out, context)
+      for (const b of result) out.push(shiftBlock(b, start))
+      if (delta) {
+        for (let i = hi + 1; i < cache.length; i++) out.push(shiftBlock(cache[i], delta))
+      } else {
+        for (let i = hi + 1; i < cache.length; i++) out.push(cache[i])
+      }
+      return out
     }
-    const result = parse(next, id, live, !cache[index + 1], {
-      references: context?.references,
-      before: previousTextBlock(cache, index - 1),
-      after: cache[index + 1]?.type,
-      ordinal: cache[index + 1]?.items?.[0].ordinal,
-    })
-    if (result.length !== 1 || result[0].type !== block.type) return
-    if (block.type === 'fence' && result[0].to !== block.to - start + delta) return
-    const shift = (b: Block, amount: number) => ({
-      ...b,
-      from: b.from + amount,
-      to: b.to + amount,
-      // Offset attributes occur only in tags. Code and prose can contain
-      // identical strings and must survive an edit in an earlier block.
-      html:
-        b.hasOffsets && amount
-          ? b.html.replace(
-              /( data-(?:start|end|limit)=")(\d+)"(?=[^<>]*>)/g,
-              (_, name, n) => name + (Number(n) + amount) + '"',
-            )
-          : b.html,
-    })
-    const out = cache.slice()
-    if (context) contexts.set(out, context)
-    out[index] = shift(result[0], start)
-    if (delta) for (let i = index + 1; i < out.length; i++) out[i] = shift(out[i], delta)
-    return out
   }
   return (src: string) => {
     if (cache.length && previous === src) return cache
-    cache = incremental(src) ?? (live ? parse(src, id, true) : preview(src, id))
+    const updated = incremental(src)
+    if (updated) {
+      cache = updated
+      previous = src
+      storeCache(id, src, live, cache)
+      return cache
+    }
+    const fresh = live ? parse(src, id, true) : parse(src, id)
+    cache = fresh
     previous = src
+    storeCache(id, src, live, cache)
     return cache
   }
 }

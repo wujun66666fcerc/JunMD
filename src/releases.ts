@@ -5,6 +5,15 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.11.4',
+    {
+      修复: [
+        '在 HTML 文档中，点荧光笔或记号笔后立即显示底色或下划线，无需重新打开文档。',
+        '给 HTML 标记换色、换笔或重新关联时，原文上的标记会同步更新。',
+      ],
+    },
+  ],
+  [
     '1.11.3',
     {
       优化: [

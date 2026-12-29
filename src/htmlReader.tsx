@@ -179,24 +179,23 @@ export function HtmlReader({
     [d?.channel],
   )
 
+  // Notes change in place, while a draft gets a new array on every positions reply.
+  // Only changes to the marks themselves should repaint the frame.
+  const marks = visibleNotes.map(({ id, quote, at, before, after, repeat, kind, color }) => ({
+    id,
+    quote,
+    at,
+    before,
+    after,
+    repeat,
+    kind,
+    color,
+  }))
+  const noteKey = JSON.stringify(marks)
   const pushNotes = useCallback(() => {
     if (!readyRef.current) return
-    post({
-      type: 'applyNotes',
-      notes: visibleNotes.map(({ id, quote, at, before, after, repeat, kind, color, memo, tags }) => ({
-        id,
-        quote,
-        at,
-        before,
-        after,
-        repeat,
-        kind,
-        color,
-        memo,
-        tags,
-      })),
-    })
-  }, [post, visibleNotes])
+    post({ type: 'applyNotes', notes: marks })
+  }, [post, noteKey])
 
   useEffect(() => {
     pushNotes()

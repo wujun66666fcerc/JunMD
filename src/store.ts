@@ -377,17 +377,26 @@ export function useStoreSelector<T>(select: () => T): T {
 }
 
 let projectionTimer = 0
+let projectionDoc = ''
 export const projectionPending = () => !!projectionTimer
 // Background progress has no effect on the editor. A pending render will
 // include these labels after the burst without interrupting the next key.
 export function emitStatus() {
   if (!projectionPending()) emitOverlay()
 }
-function clearProjectionTimer() {
-  if (projectionTimer) {
-    clearTimeout(projectionTimer)
-    projectionTimer = 0
-  }
+function clearProjectionTimer(docId?: string) {
+  if (!projectionTimer) return
+  if (docId !== undefined && projectionDoc && docId !== projectionDoc) return
+  clearTimeout(projectionTimer)
+  projectionTimer = 0
+  projectionDoc = ''
+}
+export function flushPendingProjection() {
+  if (!projectionTimer) return
+  const id = projectionDoc
+  clearProjectionTimer()
+  if (id) emitDoc(id)
+  else emit()
 }
 export function emit() {
   clearProjectionTimer()
@@ -395,35 +404,31 @@ export function emit() {
   notify()
 }
 export function emitDoc(id: string) {
-  clearProjectionTimer()
   if (!id) return emit()
+  clearProjectionTimer(id)
   docVersions.set(id, (docVersions.get(id) ?? 0) + 1)
   notify()
 }
 export function emitPane(paneId: string, docId?: string) {
-  clearProjectionTimer()
+  if (docId) clearProjectionTimer(docId)
   if (paneId) paneVersions.set(paneId, (paneVersions.get(paneId) ?? 0) + 1)
   if (docId) docVersions.set(docId, (docVersions.get(docId) ?? 0) + 1)
   notify()
 }
 export function emitOverlay() {
-  clearProjectionTimer()
   overlayVersion++
   notify()
 }
 export function emitLibrary() {
-  clearProjectionTimer()
   libraryVersion++
   notify()
 }
 export function emitLayout() {
-  clearProjectionTimer()
   layoutVersion++
   libraryVersion++
   notify()
 }
 export function emitPrefs() {
-  clearProjectionTimer()
   prefsVersion++
   notify()
 }
@@ -1315,8 +1320,16 @@ export function edit(d: Doc, text: string, op: Change) {
   if (projected) {
     changes++
     schedule(record)
-    clearTimeout(projectionTimer)
     const docId = record?.id || d.id
+    if (projectionTimer && projectionDoc && projectionDoc !== docId) {
+      const stale = projectionDoc
+      clearProjectionTimer()
+      docVersions.set(stale, (docVersions.get(stale) ?? 0) + 1)
+      notify()
+    } else if (projectionTimer) {
+      clearTimeout(projectionTimer)
+    }
+    projectionDoc = docId
     projectionTimer = window.setTimeout(() => emitDoc(docId), 100)
   } else change(record)
 }

@@ -452,6 +452,7 @@ function Reader({
     const e = event as InputEvent
     if (e.defaultPrevented || !e.cancelable || composing.current || e.isComposing || e.target !== el) return
     const back = e.inputType === 'deleteContentBackward'
+    if (back && !pairs.hasActive()) return
     if (!back && (e.inputType !== 'insertText' || !pairKey(e.data))) return
     // Pair skipping may move the selection without changing any text.
     if (!back || !continuingCell()) flushProjection()
@@ -494,6 +495,12 @@ function Reader({
     },
     commit,
     begin,
+    restoreSelection: () => {
+      if (!live || !paper.current || composing.current) return
+      const prior = lastSelection.current ?? { at: p.spot.offset, end: p.spot.offset }
+      caret.current = prior
+      applyCaret(false)
+    },
     setCell,
     table: operate,
     composing,
@@ -1548,6 +1555,17 @@ function Reader({
   useLayoutEffect(() => {
     if (!paper.current || raw) return
     const root = paper.current
+    const hadFocus = live && document.activeElement === root && !composing.current
+    const savedRange = hadFocus && !caret.current && selected(root) ? range() : undefined
+    const savedMeta = savedRange
+      ? {
+          at: savedRange[0],
+          end: savedRange[1],
+          backward: backwardSelection(),
+          outside: !!selectedBlockEdge(selected(root)),
+          afterBlock: !!elementOf(getSelection()?.focusNode ?? null)?.closest('.afterBlock'),
+        }
+      : undefined
     if (blocks.some((block) => block.hasDiagram)) diagrams(root, s.prefs.theme === 'dark')
     const needed = !!notes.visible.length
     const prevState = lastNoteState.current
@@ -1561,6 +1579,13 @@ function Reader({
     if (needed || hadAnnotations.current) {
       annotate(root, notes.visible, textOnly, blocks, d.text)
       if (!textOnly) notes.showLocation()
+    }
+    if (hadFocus && !caret.current && !selected(root)) {
+      const restoreTarget = savedMeta ?? lastSelection.current
+      if (restoreTarget) {
+        caret.current = restoreTarget
+        applyCaret(false)
+      }
     }
     lastNoteState.current = {
       noteKey: noteKeyOf(notes.visible),
@@ -2805,6 +2830,41 @@ function Reader({
       const cell = el.closest<HTMLTableCellElement>('td,th')
       if (cell && cell.dataset.start && !cell.contains(getSelection()?.focusNode ?? null))
         begin(Number(cell.dataset.start))
+      if (
+        e.button === 0 &&
+        e.detail === 1 &&
+        (el === paper.current || el === scroll.current) &&
+        paper.current &&
+        (document.activeElement !== paper.current || !selected(paper.current))
+      ) {
+        const box = paper.current.getBoundingClientRect()
+        const midX = box.left + box.width / 2
+        const row = document.elementFromPoint(midX, e.clientY)
+        const hitSection =
+          (row && paper.current.contains(row) ? row.closest<HTMLElement>('section[data-from]') : null) ??
+          (sc ? nearest(e.clientY - sc.getBoundingClientRect().top + sc.scrollTop, true) : null)
+        const first = paper.current.querySelector<HTMLElement>('section[data-from]')
+        let at = d.text.length
+        let afterBlock = false
+        if (first && e.clientY < first.getBoundingClientRect().top) {
+          at = 0
+        } else if (hitSection) {
+          const hit = document.caretRangeFromPoint(midX, e.clientY)
+          at =
+            (row && blankOffset(row)) ??
+            (hit && hitSection.contains(hit.startContainer)
+              ? offsetFor(hit.startContainer, hit.startOffset)
+              : Number(hitSection.dataset.from))
+          afterBlock = !!(row && elementOf(row)?.closest('.afterBlock'))
+        } else {
+          const last = paper.current.querySelector<HTMLElement>(
+            '.paperGroup:last-of-type > section:last-of-type',
+          )
+          afterBlock = !!last?.querySelector('.afterBlock')
+        }
+        caret.current = { at, end: at, afterBlock }
+        applyCaret(false)
+      }
       return
     }
     if (section) begin(atPoint(el, document.caretRangeFromPoint(e.clientX, e.clientY)))

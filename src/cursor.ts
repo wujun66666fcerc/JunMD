@@ -245,9 +245,18 @@ export function setLiveRange(
   // the next line. Keep its reading width until the user edits or leaves it.
   if (landing)
     for (const el of exposed.get(root) ?? []) if (el.matches('strong,em,s,a,code')) el.classList.add('landed')
-  root.focus({ preventScroll: true })
   const sel = getSelection()!
-  sel.setBaseAndExtent(from.node, from.offset, to.node, to.offset)
+  const sameFocus = document.activeElement === root
+  const sameRange =
+    sameFocus &&
+    sel.rangeCount > 0 &&
+    sel.anchorNode === from.node &&
+    sel.anchorOffset === from.offset &&
+    sel.focusNode === to.node &&
+    sel.focusOffset === to.offset
+  if (!sameFocus) root.focus({ preventScroll: true })
+  if (!sameRange) sel.setBaseAndExtent(from.node, from.offset, to.node, to.offset)
+  if (!sel.rangeCount) return
   showObjectEdge(root, sel.getRangeAt(0))
   if (!scroll) return
   const end = sel.getRangeAt(0).cloneRange()

@@ -7,6 +7,8 @@ import { Btn, Modal, trackPointer, usePopupPosition } from './common'
 import { copyImage } from './content'
 import { base, defaults, image, imgUrl, Prefs, supported, web } from './model'
 import {
+  actions,
+  active,
   change,
   checkUpdates,
   cancelDownload,
@@ -452,6 +454,7 @@ export function ReadingPreferences() {
           onClick={() => {
             ui.prefs = false
             emit()
+            if (active().mode !== 'read') actions[s.active]?.resumeEditor()
           }}
         >
           <X />

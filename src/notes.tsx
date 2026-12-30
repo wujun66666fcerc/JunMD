@@ -741,11 +741,12 @@ export function useNotes(
   function commitTags() {
     entry.current?.commit()
   }
-  function dismiss() {
+  function dismiss(restoreFocus = false) {
     cancelClick()
     commitTags()
     setBubble(null)
     setSel(null)
+    if (restoreFocus && active().id === p.id && active().mode !== 'read') actions[p.id]?.resumeEditor()
   }
   const show = React.useCallback(
     (n: Mark, el: Element) => {
@@ -947,7 +948,7 @@ export function useNotes(
         </NotePopup>
       )}
       {bubble && n && (
-        <MemoPopup origin={bubble} key={n.id} dismiss={dismiss} updateNote={updateNote}>
+        <MemoPopup origin={bubble} key={n.id} dismiss={() => dismiss(true)} updateNote={updateNote}>
           <MemoField note={n} onChange={updateNote} />
           <TagEditor
             ref={entry}
@@ -1056,8 +1057,9 @@ export function useNotes(
     cancelAttach,
     closePopup: () => {
       if (!attach.current && !sel && !bubble && !pendingClick.current) return false
+      const hadBubble = !!bubble
       cancelAttach()
-      dismiss()
+      dismiss(hadBubble)
       return true
     },
   }

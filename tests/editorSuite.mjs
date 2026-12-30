@@ -120,6 +120,7 @@ const checks = [
   'longRuns --scripts',
   'longRuns --compare',
   'longTyping',
+  'firstKeystroke',
   'sectionTyping --notes',
   'sectionTyping 450 --notes --shared',
   'longPassage',

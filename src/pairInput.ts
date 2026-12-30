@@ -40,6 +40,10 @@ type Pair = { left: Insertion; right: Insertion; tail: string; release: () => vo
 export class AutoPairs {
   private active = new Set<Pair>()
 
+  hasActive() {
+    return this.active.size > 0
+  }
+
   clear() {
     for (const pair of this.active) pair.release()
   }

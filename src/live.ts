@@ -16,7 +16,7 @@ import {
 } from './cursor'
 import { cellText, tableGap, tableRows, type Command } from './table'
 import { enter, erase, imageList, listErase, quoteErase, type Edit } from './writing'
-import { emit, projectionPending, toast } from './store'
+import { flushPendingProjection, projectionPending, toast } from './store'
 import { flushSync } from 'react-dom'
 import { localOffset, longRun, needsParts, textPoint } from './textRuns'
 import { cellPlain, continuingCell, projectCell } from './tableProjection'
@@ -193,7 +193,7 @@ export function projectReading(section: HTMLElement | undefined, source: string,
   return true
 }
 export function flushProjection() {
-  if (projectionPending()) flushSync(emit)
+  if (projectionPending()) flushSync(flushPendingProjection)
 }
 
 type Context = {
@@ -206,6 +206,7 @@ type Context = {
   commitComposition: (op: Edit) => boolean
   commit: (op: Edit, merge?: boolean) => void
   begin: (at: number, end?: number, outside?: boolean, afterBlock?: boolean) => void
+  restoreSelection: () => void
   setCell: (cell: HTMLTableCellElement | null) => void
   table: (cell: HTMLTableCellElement, action: Command | string[][]) => void
   composing: React.MutableRefObject<boolean>
@@ -496,8 +497,12 @@ const literalSelector = 'pre,.mdLiteral,.mdBlock'
 function before(c: Context, e: InputEvent) {
   if (e.defaultPrevented || c.composing.current || e.isComposing || !e.cancelable) return
   e.preventDefault()
-  const r = selected(c.root!)
-  if (!r) return
+  let r = selected(c.root!)
+  if (!r) {
+    c.restoreSelection()
+    r = selected(c.root!)
+    if (!r) return
+  }
   const [from, to] = c.offsets()
   const kind = e.inputType
   const cell = cellAt(r.startContainer)
@@ -652,12 +657,26 @@ export function useLive(
     const root = ref.current
     if (!live || !root) return
     let composing: { from: number; to: number; value: string; index: number; backward: boolean } | undefined
+    const modifiers = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock'])
     const down = (e: KeyboardEvent) => {
-      if (!(e.target as Element).closest('button,.zoomGrip')) key(now.current, e)
+      if ((e.target as Element).closest('button,.zoomGrip')) return
+      if (
+        document.activeElement === root &&
+        !selected(root) &&
+        !e.defaultPrevented &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !modifiers.has(e.key) &&
+        !now.current.composing.current &&
+        !e.isComposing
+      )
+        now.current.restoreSelection()
+      key(now.current, e)
     }
     const boundaries = ['pointerdown', 'paste', 'cut', 'drop', 'contextmenu', 'wheel', 'blur']
     const prepare = (e: KeyboardEvent) => {
-      if (!projectionPending()) return
+      if (!projectionPending() || modifiers.has(e.key)) return
       if (
         !e.ctrlKey &&
         !e.altKey &&
@@ -705,9 +724,10 @@ export function useLive(
       // of a selection that crosses multiple React-managed sections.
       const range = selected(root)
       const index = Number(elementOf(range?.startContainer ?? null)?.closest('section')?.dataset.block ?? -1)
-      composing = { from, to, index, value: c.doc.text, backward: c.backwardSelection() }
+      const session = { from, to, index, value: c.doc.text, backward: c.backwardSelection() }
+      composing = session
       if (range && !range.collapsed && range.startContainer !== range.endContainer) c.begin(from)
-      c.composing.current = true
+      if (composing === session) c.composing.current = true
     }
     const end = (e: CompositionEvent) => {
       const c = now.current
@@ -728,6 +748,12 @@ export function useLive(
       }
       if (changed && !c.pairComposition(from, to, e.data)) update(c, op)
     }
+    const onBlur = () => {
+      if (composing || now.current.composing.current) {
+        composing = undefined
+        now.current.composing.current = false
+      }
+    }
     window.addEventListener('keydown', prepare, true)
     for (const type of boundaries)
       window.addEventListener(type, flushProjection, { capture: true, passive: true })
@@ -735,6 +761,7 @@ export function useLive(
     root.addEventListener('beforeinput', input)
     root.addEventListener('compositionstart', start)
     root.addEventListener('compositionend', end)
+    root.addEventListener('blur', onBlur)
     document.addEventListener('selectionchange', watch)
     return () => {
       now.current.composing.current = false
@@ -744,6 +771,7 @@ export function useLive(
       root.removeEventListener('beforeinput', input)
       root.removeEventListener('compositionstart', start)
       root.removeEventListener('compositionend', end)
+      root.removeEventListener('blur', onBlur)
       document.removeEventListener('selectionchange', watch)
     }
   }, [live, ref])

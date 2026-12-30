@@ -619,7 +619,13 @@ window.addEventListener('keydown', (e) => {
     else if (ui.tagEditor) ui.tagEditor = null
     else if (ui.compare) ui.compare = ''
     else if (ui.deleting.length) ui.deleting = []
-    else if (ui.search || ui.notes || ui.prefs || ui.menu) return hide()
+    else if (ui.search || ui.notes || ui.prefs || ui.menu) {
+      const resume = (ui.prefs || ui.notes) && !ui.menu && p.mode !== 'read'
+      e.preventDefault()
+      hide()
+      if (resume) actions[p.id]?.resumeEditor()
+      return
+    }
     else if (actions[p.id]?.closeNote()) {
       e.preventDefault()
       return

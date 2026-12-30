@@ -104,9 +104,14 @@ function paintBlock(root: HTMLDivElement, old: Block | undefined, next: Block, f
     const first = nextTpl.content.firstChild
     if (plain && first instanceof Element) first.setAttribute('data-run', '0')
     // Joining runs on the actual paragraph would discard the active caret.
-    const run = plain ? paragraph : paragraph.firstElementChild
-    const sample = run?.childNodes.length === 1 ? paragraph : paragraph.cloneNode(true)
-    if (sample !== paragraph) sample.normalize()
+    const needsClone =
+      !plain || paragraph.childNodes.length !== 1 || paragraph.classList.contains('noteFocus')
+    const sample = needsClone ? (paragraph.cloneNode(true) as Element) : paragraph
+    if (needsClone) {
+      sample.classList.remove('noteFocus')
+      if (!sample.getAttribute('class')) sample.removeAttribute('class')
+      sample.normalize()
+    }
     if (first && sample.isEqualNode(first)) {
       first.remove()
       while (paragraph.nextSibling) paragraph.nextSibling.remove()

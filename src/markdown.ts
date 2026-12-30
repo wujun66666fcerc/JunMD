@@ -28,12 +28,12 @@ import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
 import parseImage from 'markdown-it/lib/rules_inline/image.mjs'
 import parseLink from 'markdown-it/lib/rules_inline/link.mjs'
 import footnote from 'markdown-it-footnote'
-import { decode, imgUrl, key, resolve } from './model'
+import { decode, imgUrl, key } from './model'
 import { draftMarker, flow, line, stop } from './flow'
 import { itemStops, requiresSeparator, type ListItem } from './writing'
 import { bindReading, bindSource } from './sourceMap'
 import { longRun } from './textRuns'
-import { docs, folder } from './store'
+import { docs, folder, pictureFile } from './store'
 hl.registerLanguage('python', python)
 hl.registerLanguage('cpp', cpp)
 hl.registerLanguage('csharp', csharp)
@@ -286,7 +286,7 @@ function media(
   const width = m?.[1],
     history = docs[id]?.heldImages,
     name = history && /^img\/(jun-[^/]+)$/i.exec(picturePath(src))?.[1],
-    file = (history && name && history[key(name)]?.path) || resolve(src, folder(id))
+    file = (history && name && history[key(name)]?.path) || pictureFile(src,id)
   return (
     '<span class="photo" draggable="false" ' +
     (span?.marker ? 'data-marker ' : '') +

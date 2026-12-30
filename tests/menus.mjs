@@ -49,6 +49,7 @@ const escape = () => page.keyboard.press('Escape')
 const saved = [
   '编辑文档标签',
   '在文件资源管理器中打开',
+  '变更来源为应用内副本',
   '重命名',
   '复制文件',
   '复制完整路径',
@@ -223,7 +224,16 @@ try {
   await page.keyboard.press('Control+n')
   await page.waitForSelector('.live')
   await title.click()
-  assert.deepEqual(await labels(), saved)
+  assert.deepEqual(
+    await labels(),
+    saved.map((label) =>
+      label === '变更来源为应用内副本'
+        ? '已使用应用内副本'
+        : label === '永久删除原文件…'
+          ? '永久删除应用内文件…'
+          : label,
+    ),
+  )
   await escape()
   await page.keyboard.press('Control+w')
   await page.waitForSelector('.welcome')

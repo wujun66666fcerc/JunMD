@@ -27,6 +27,7 @@ export type Meta = {
   name: string
   removedFromLibrary?: true
   userFile?: true
+  imported?: { from: string; images?: Record<string, string> }
   cloud?: import('./cloudVersions').Binding
   tags: string[]
   notes: Mark[]
@@ -234,6 +235,7 @@ export const equalPath = (a: string[], b: string[]) => a.length === b.length && 
 // Do not try to move it again just because an unrelated branch was edited.
 export type OriginalMove = {
   id: string
+  slot?: string
   path: string
   dest: string
   folders: string[]
@@ -249,8 +251,9 @@ export function originalMoves(tree: Entry[], next: Entry[], records: Record<stri
     if (!m?.userFile || m.removedFromLibrary || !key(m.path).startsWith(prefix)) continue
     const from = before.get(id)
     if (from && equalPath(from, folders)) continue
-    const dest = [root, ...folders, base(m.path)].join('\\')
-    if (key(dest) !== key(m.path)) moves.push({ id, path: m.path, dest, folders })
+    const slot = documentSlot(m.path)
+    const dest = [root, ...folders, ...(slot ? [slot] : []), base(m.path)].join('\\')
+    if (key(dest) !== key(m.path)) moves.push({ id, path: m.path, dest, folders, ...(slot && { slot }) })
   }
   return moves
 }
@@ -335,6 +338,7 @@ export function move(tree: Entry[], ids: string[], parent: string, before?: stri
   return prepareMove(tree, ids)?.project(parent, before) ?? null
 }
 export const base = (s: string) => s.split(/[\\/]/).pop() || ''
+export const documentSlot = (path: string) => /^doc-[a-f0-9]{32}$/.exec(base(dir(path)))?.[0]
 export const dir = (s: string) =>
   s.slice(0, Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')) + 1).replace(/(?<!:)\\$/, '')
 export const stem = (s: string) => base(s).replace(/\.[^.]+$/, '')

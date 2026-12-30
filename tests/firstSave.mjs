@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { launch, root } from './driver.mjs'
 const dir = fs.mkdtempSync(path.join(root, 'firstSave-'))
-const original = path.join(dir, '原文.md'),
-  dest = path.join(dir, 'profile', 'UserData', 'Home', '新建文档.md')
+const original = path.join(dir, '原文.md')
+let dest
 fs.writeFileSync(original, '原文')
 const { page, quit, errors, delay } = await launch([original], path.basename(dir) + '/profile')
 const key = async (k) => {
@@ -18,6 +18,11 @@ try {
   await page.waitForSelector('.paper.read')
   await key('Control+n')
   await page.waitForSelector('.paper.live', { timeout: 3500 })
+  dest = await page.locator('.treeRow[aria-current=page]').getAttribute('title')
+  assert.match(
+    path.relative(path.join(dir, 'profile', 'UserData', 'Home'), dest),
+    /^doc-[a-f0-9]{32}\\新建文档\.md$/,
+  )
   assert.equal(fs.existsSync(dest), true, 'Ctrl+N 应立即在独立配置下创建 Home 文档')
   await page.keyboard.insertText('第一份')
   // Hold the first content write. Both writes use the real native host.

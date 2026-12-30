@@ -49,7 +49,9 @@ import {
   applyTree,
   treeRevision,
   cancelOpen,
-  collectFiles,
+  importDocuments,
+  internalFile,
+  useInternalCopy,
   close,
   confirmLocalDelete,
   getGlobalVersion,
@@ -96,8 +98,8 @@ export async function undoTree() {
 }
 export const reveal = (id: string) => host('reveal', { path: meta(id).path })
 async function addFiles(paths: string[], parent?: Entry, before?: string, positioned = false) {
-  const files = collectFiles(paths)
-  if (!files.length) return toast('只可加入 Markdown、PDF 或 HTML 文档')
+  const files = await importDocuments(paths, parent)
+  if (!files.length) return
   const ids = new Set(files.map((file) => file.id))
   const old = flatten(s.tree).flatMap(({ node }) => (node.doc && ids.has(node.doc) ? [node.id] : []))
   if (
@@ -367,7 +369,14 @@ async function remove(nodes: Entry[]) {
 }
 
 function deleteFiles(ids: string[]): Parameters<typeof menu>[2][number] {
-  return ['永久删除原文件…', () => confirmLocalDelete(ids), undefined, undefined, undefined, true]
+  return [
+    ids.every((id) => internalFile(meta(id).path)) ? '永久删除应用内文件…' : '永久删除原文件…',
+    () => confirmLocalDelete(ids),
+    undefined,
+    undefined,
+    undefined,
+    true,
+  ]
 }
 
 function documentItems(id: string, pane?: Pane) {
@@ -394,6 +403,9 @@ function documentItems(id: string, pane?: Pane) {
     )
     if (!d?.missing)
       items.push(
+        internalFile(m.path)
+          ? ['已使用应用内副本', () => {}, undefined, () => true]
+          : ['变更来源为应用内副本', () => useInternalCopy(id), undefined, () => !!docs[id]?.busy],
         [
           '重命名',
           async () => {
@@ -948,7 +960,7 @@ export function DeleteDialog() {
   const valid = ids.filter((id) => meta(id))
   return (
     <Modal
-      title={failed.length ? '以下项目未处理' : '永久删除 ' + ids.length + ' 份原文件？'}
+      title={failed.length ? '以下项目未处理' : '永久删除 ' + ids.length + ' 份本机文件？'}
       close={() => {
         if (!busy) close()
       }}
@@ -963,7 +975,8 @@ export function DeleteDialog() {
         ))
       ) : (
         <>
-          <p className="error">本机原文件和本机笔记将永久删除，不进入回收站。</p>
+          <p className="error">以下文件和本机笔记将永久删除，不进入回收站。</p>
+          {valid.some((id) => meta(id).imported) && <p>使用应用内副本的文档只删除副本，原文件不受影响。</p>}
           {valid.some((id) => meta(id).cloud) && (
             <p>其他设备的文件不受影响。最后一台设备删除后，云端保留 7 天。</p>
           )}

@@ -491,6 +491,7 @@ async function pull(
     m.name = base(result.path)
     m.assets = []
     delete m.userFile
+    delete m.imported
   }
   if (m) await refreshSynced(m, row.hash)
   const target = m || record(result.path)

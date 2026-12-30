@@ -358,6 +358,25 @@ export function GeneralSettings() {
           </label>
         </div>
       </div>
+      <div className="writingPreference">
+        <div>
+          <strong>导入文件自动备份</strong>
+          <small>新导入的文档使用应用内副本，修改只写入副本。</small>
+          <small>已有文档保持原位置，可右键单独变更来源。</small>
+        </div>
+        <label>
+          <input
+            type="checkbox"
+            aria-label="导入文件自动备份"
+            checked={!!s.backupImports}
+            onChange={(e) => {
+              s.backupImports = e.target.checked
+              change()
+            }}
+          />
+          自动创建副本
+        </label>
+      </div>
       <AppIconSetting />
       <strong>截图保存目录</strong>
       <small>粘贴截图时，优先查找已有图片，避免重复保存。</small>

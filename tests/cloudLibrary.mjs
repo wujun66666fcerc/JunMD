@@ -198,7 +198,10 @@ export async function cloudLibrary({
       .filter({ hasText: target.name })
       .first()
       .click({ button: 'right' })
-    await page.locator('.menu').getByText('永久删除原文件…').click()
+    await page
+      .locator('.menu')
+      .getByText(target.path.includes('\\UserData\\') ? '永久删除应用内文件…' : '永久删除原文件…')
+      .click()
     await button(page, '永久删除').click()
     await page.getByRole('dialog').waitFor({ state: 'hidden' })
     assert(!fs.existsSync(target.path))

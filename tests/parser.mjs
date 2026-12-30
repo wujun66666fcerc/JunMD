@@ -22,7 +22,9 @@ const bundle = await build({
       setup(build) {
         build.onResolve({ filter: /^\.\/store$/ }, () => ({ path: 'folder', namespace: 'fixture' }))
         build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-          contents: "export const folder=()=> 'D:/Docs'; export const docs={}",
+          resolveDir: process.cwd(),
+          contents:
+            "import {resolve} from './src/model'; export const folder=()=> 'D:/Docs'; export const docs={}; export const pictureFile=src=>resolve(src,folder())",
         }))
       },
     },

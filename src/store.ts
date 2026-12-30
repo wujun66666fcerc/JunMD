@@ -1,5 +1,6 @@
 import { useRef, useSyncExternalStore } from 'react'
 import { choose, host, messages } from './bridge'
+import { copyImport } from './importCopies'
 import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImages } from './attachments'
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
@@ -23,6 +24,8 @@ import {
   cut,
   defaults,
   dir,
+  documentFolders,
+  documentSlot,
   docKind,
   type DocKind,
   Entry,
@@ -41,6 +44,7 @@ import {
   Prefs,
   prune,
   readOnly,
+  resolve,
   restorePane,
   restoreRecord,
   spot,
@@ -102,6 +106,7 @@ export type Doc = FileData & {
 }
 type Session = {
   version: number
+  backupImports?: boolean
   screenshots?: string
   feed?: string
   localUpdates?: boolean
@@ -265,7 +270,10 @@ function findEntry(id: string, entries: Entry[], expand: boolean): Entry | undef
     if (node.children.length) {
       const found = findEntry(id, node.children, expand)
       if (found) {
-        if (expand) node.fold = false
+        if (expand && node.fold) {
+          node.fold = false
+          treeRevision++
+        }
         return found
       }
     }
@@ -277,6 +285,32 @@ export const known = (file: string) => {
   return Object.values(s.records).find((x) => x.path && key(x.path) === target)
 }
 export const folder = (id: string) => dir(meta(id)?.path || '') || drafts
+export const internalFile = (path: string) => !!userData && key(path).startsWith(key(userData) + '\\')
+export function pictureFile(src: string, id: string) {
+  const origin = meta(id)?.imported
+  if (origin && !/^(?:https?:|data:)/i.test(src)) {
+    const original = resolve(src, dir(origin.from))
+    const local = origin.images?.[key(original)]
+    if (local) return resolve(local, folder(id))
+    const prefix = dir(origin.from).replace(/\\$/, '') + '\\'
+    if (key(original).startsWith(key(prefix)) && /^(?:file:|[a-z]:|[\\/])/i.test(src))
+      return folder(id) + '\\' + original.slice(prefix.length)
+  }
+  return resolve(src, folder(id))
+}
+// Resolve links between separately managed documents without reviving a
+// deleted download. An original location is an alias, never a write target.
+export function linkedFile(src: string, id: string) {
+  const m = meta(id)
+  const local = resolve(src, folder(id))
+  if (supported(local) && known(local)) return local
+  const original = resolve(src, m?.imported ? dir(m.imported.from) : folder(id))
+  if (!supported(original)) return pictureFile(src, id)
+  const target = key(original)
+  const match =
+    known(original) ?? Object.values(s.records).find((x) => x.imported && key(x.imported.from) === target)
+  return match?.path ?? original
+}
 let drafts = '',
   userData = '',
   version = 0,
@@ -528,7 +562,14 @@ export async function persist(scheduled = false): Promise<void> {
   const revision = same ? libraryRevision : ++libraryRevision
   const nextDraftRev = draftRevision + 1
   const nextSentDrafts = new Map<string, string>()
-  const draftOps: { id: string; kind: 'same' | 'patch' | 'full'; from?: number; to?: number; text?: string; meta: string }[] = []
+  const draftOps: {
+    id: string
+    kind: 'same' | 'patch' | 'full'
+    from?: number
+    to?: number
+    text?: string
+    meta: string
+  }[] = []
   for (const [id, entry] of Object.entries(unsaved)) {
     const { text, ...rest } = entry
     nextSentDrafts.set(id, text)
@@ -606,19 +647,72 @@ function newRecord(path: string, id = uid()) {
     id,
     path,
     name: base(path) || '未命名文档',
+    ...(internalFile(path) && documentSlot(path) && { userFile: true }),
     tags: [],
     notes: [],
     assets: [],
   } as Meta)
 }
-// Resolve a whole drop in one pass. Only the final document needs disk I/O.
-export function collectFiles(paths: string[]) {
-  const files = new Map(paths.filter(supported).map((path) => [key(path), path]))
+function sourceIndex() {
   const index = new Map<string, Meta>()
   for (const m of Object.values(s.records)) {
-    if (m.path && files.has(key(m.path))) index.set(key(m.path), m)
+    if (m.imported && !index.has(key(m.imported.from))) index.set(key(m.imported.from), m)
+    if (m.path) index.set(key(m.path), m)
   }
-  return Array.from(files, ([k, path]) => index.get(k) ?? newRecord(path))
+  return index
+}
+function category(parent = s.tree[0]) {
+  const row = flatten(s.tree).find(({ node }) => node.id === parent.id)
+  if (!row || row.node.doc) throw Error('目标分类已变化，请重新操作')
+  return [...row.parents.map((id) => get(id)!.name), row.node.name]
+}
+const importing = new Map<string, Promise<Meta>>()
+let converting = false
+function adoptCopy(m: Meta, copy: Awaited<ReturnType<typeof copyImport>>) {
+  m.path = copy.path
+  m.imported = copy.imported
+  m.userFile = true
+  relocateImages(m)
+  if (copy.missing) toast(m.name + ' 有 ' + copy.missing + ' 个本地资源未找到，请核对原目录')
+}
+// Shell, Open, links and both drop destinations share this boundary. A
+// failed copy must never enroll the original as a silent fallback.
+export async function importDocuments(paths: string[], parent = s.tree[0]) {
+  const files = new Map(paths.filter(supported).map((path) => [key(path), path]))
+  if (!files.size) {
+    toast('请打开 Markdown、PDF 或 HTML 文件')
+    return []
+  }
+  const existing = sourceIndex()
+  const backup = s.backupImports
+  let chain = Promise.resolve()
+  const result = await Promise.all(
+    Array.from(files, async ([k, path]) => {
+      try {
+        const prior = existing.get(k)
+        if (prior) return prior
+        if (importing.has(k)) return await importing.get(k)!
+        if (!backup || internalFile(path)) return newRecord(path)
+        const task = chain
+          .then(() => copyImport(path, category(parent)))
+          .then((copy) => {
+            const m = newRecord(copy.path)
+            adoptCopy(m, copy)
+            return m
+          })
+          .finally(() => importing.delete(k))
+        chain = task.then(
+          () => {},
+          () => {},
+        )
+        importing.set(k, task)
+        return await task
+      } catch (e) {
+        toast(base(path) + ' 未导入 · ' + (e as Error).message)
+      }
+    }),
+  )
+  return [...new Set(result.filter((m): m is Meta => !!m))]
 }
 export function normalize(f: FileData) {
   const eol = f.text.match(/\r\n|\r|\n/)?.[0] || '\r\n'
@@ -730,7 +824,16 @@ function reopen(d: Doc, data: FileData) {
 type CheckResult = { unavailable: true } | { stamp: string; data: FileData | null } | null
 function refreshVisible(verify = false) {
   if (document.hidden && !verify) return
-  const targets: { id: string; d: Doc; m: Meta; path: string; hash: string; stamp: string | undefined; current: () => boolean; failed: (reason: string) => void }[] = []
+  const targets: {
+    id: string
+    d: Doc
+    m: Meta
+    path: string
+    hash: string
+    stamp: string | undefined
+    current: () => boolean
+    failed: (reason: string) => void
+  }[] = []
   for (const id of new Set(panes(s.layout).map((p) => p.doc))) {
     const d = docs[id],
       m = meta(id),
@@ -770,7 +873,10 @@ function refreshVisible(verify = false) {
   if (targets.length === 1) {
     const t = targets[0]
     host<CheckResult>('refresh', { path: t.path, hash: t.hash, stamp: t.stamp })
-      .then((res) => applyOne(t, res), (e) => t.failed(String(e)))
+      .then(
+        (res) => applyOne(t, res),
+        (e) => t.failed(String(e)),
+      )
       .finally(() => checking.delete(t.id))
     return
   }
@@ -902,6 +1008,7 @@ export async function relink(id: string) {
     const samePath = key(path) === key(prior)
     if (!samePath) {
       delete m.userFile
+      delete m.imported
       removedLocally(m)
       delete m.cloud
       m.path = path
@@ -938,6 +1045,70 @@ const renames = new Map<string, Promise<void>>()
 const changingPath = new Map<string, 'inserting' | 'writing'>()
 export async function waitForPath(id: string) {
   while (renames.has(id) || changingPath.get(id) === 'writing') await (renames.get(id) ?? ongoing.get(id))
+}
+// The native PDF/HTML URL is bound to a physical path, even when bytes
+// are identical. The hash-based external refresh cannot switch that URL.
+async function rebindViewer(m: Meta) {
+  const d = docs[m.id]
+  if (!d || d.kind === 'md') return
+  const token = d.token
+  const path = m.path
+  try {
+    const data = await host<FileData>('read', { path })
+    if (docs[m.id] === d && m.path === path) applyRefresh(d, data)
+    if (token && token !== data.token) await host('docRelease', { token })
+  } catch (e) {
+    if (docs[m.id] === d && m.path === path) {
+      d.missing = true
+      d.error = String(e)
+      emit()
+    }
+  }
+}
+export function useInternalCopy(id: string) {
+  const m = meta(id),
+    d = docs[id]
+  if (!m?.path || internalFile(m.path) || renames.has(id)) return
+  if (treeBusy() || closing || ui.updating) return
+  if (
+    cloud.busy ||
+    reads.has(id) ||
+    ongoing.has(id) ||
+    ui.deleting.includes(id) ||
+    pending[id] ||
+    d?.review ||
+    d?.copyError ||
+    d?.missing ||
+    inserting(d)
+  )
+    return toast('请先完成当前文档的操作，再变更来源')
+  const path = m.path
+  const folders = documentFolders(s.tree).get(id) ?? ['Home']
+  converting = true
+  const task = copyImport(path, folders, d?.hash, dirty(d) ? d.text : undefined)
+    .then(async (copy) => {
+      if (meta(id) !== m || path !== m.path) throw Error('文档已变化，请核对后重试')
+      adoptCopy(m, copy)
+      if (d) stamps.delete(d)
+      await rebindViewer(m)
+      change()
+      await persist()
+      if (!copy.missing) toast('已使用应用内副本，原文件保留在原处')
+    })
+    .catch((e) => {
+      if (m.path === path && d && dirty(d)) {
+        cancelAutosave(d)
+        d.copyError = '变更来源失败，请核对后另存或保存原稿'
+        change()
+      }
+      toast((m.path === path ? '未变更来源 · ' : '副本已创建，工作区保存失败 · ') + e.message)
+    })
+    .finally(() => {
+      converting = false
+      renames.delete(id)
+    })
+  renames.set(id, task)
+  return task
 }
 export type Pasted = string | string[][] | { literal: string } | { link: string }
 export type Insertion = {
@@ -1236,6 +1407,7 @@ async function commit(id: string, as: boolean) {
       tags: [...m.tags],
       removedFromLibrary: m.removedFromLibrary,
       userFile: m.userFile,
+      imported: m.imported,
       cloud: m.cloud,
       codeZoom: m.codeZoom && shiftAnchors(m.codeZoom, sizes),
       codeSize: m.codeSize && shiftAnchors(m.codeSize, sizes),
@@ -1243,6 +1415,7 @@ async function commit(id: string, as: boolean) {
     })
     delete m.cloud
     delete m.userFile
+    delete m.imported
     const item = managed(id)
     if (item) {
       // Rename and Undo may have taken an independent tree snapshot.
@@ -1276,7 +1449,7 @@ async function commit(id: string, as: boolean) {
   unavailableSince.delete(d)
   d.missing = false
   if (firstSave) {
-    enroll([path])
+    enrollRecords([m])
     if (!ui.selecting && !ui.selected.length && active().doc === id) followLibrary(id)
   }
   if (!dirty(d)) {
@@ -1317,9 +1490,10 @@ export async function renameFile(id: string, name: string) {
   const existing = known(destination)
   if (existing && existing !== m) return toast('已有同名文档，请换一个文件名')
   const move = host<string>('rename', { path, name })
-    .then((next) => {
+    .then(async (next) => {
       m.path = next
       m.name = base(next)
+      if (readOnly(m)) await rebindViewer(m)
       if (m.cloud) {
         m.cloud.renamed = true
         cloudChanged(m)
@@ -1557,7 +1731,7 @@ export function rememberTree(label?: string) {
 let organizing: Promise<void> | undefined
 let creating = false
 export function treeBusy() {
-  if (!organizing && !creating) return false
+  if (!organizing && !creating && !importing.size && !converting) return false
   toast('正在整理文档，请稍后重试')
   return true
 }
@@ -1565,6 +1739,12 @@ export function treeBusy() {
 // Wait for previous writes and hold the same writer as rename until both
 // the native batch and all in-memory paths have been committed.
 export async function applyTree(next: Entry[], selected: string[], label?: string, fromCloud = false) {
+  // After committing a move we show Undo while persist() still owns the
+  // path locks. Queue only that exact snapshot, never a stale drag target.
+  if (organizing && !ui.pendingTree && next === ui.previous?.tree) {
+    await organizing
+    if (next !== ui.previous?.tree) return false
+  }
   if (treeBusy()) return false
   const moves = originalMoves(s.tree, next, s.records, userData)
   function commitTree() {
@@ -1607,7 +1787,7 @@ export async function applyTree(next: Entry[], selected: string[], label?: strin
       if (inserting(docs[id])) throw Error('正在插入内容，请稍后再移动')
       if (occupied.has(key(dest))) throw Error('目标目录已有同名文档，请先改名再移动')
       if (hasImages(id) && editing(docs[id])) throw Error('请先完成保存再移动')
-      return meta(id).assets.length
+      return !documentSlot(path) && meta(id).assets.length
     })
     // Only inspect originals with an attachment history. Bound the number of
     // simultaneously decoded files without serializing every disk round trip.
@@ -1635,6 +1815,7 @@ export async function applyTree(next: Entry[], selected: string[], label?: strin
       }
       m.path = dest
       relocateImages(m)
+      if (readOnly(m)) await rebindViewer(m)
     }
     if (remaining.size) {
       // The old name is now occupied. Continue tracking the original, never
@@ -1680,9 +1861,6 @@ function includeDocument(id: string, explicit = false) {
   if (!managed(id)) insertRecords([m])
 }
 // One insertion path for the shell, file dialog, links, drops, saves and session restore.
-export function enroll(paths: string[], parent = s.tree[0], before?: string, append = false) {
-  enrollRecords(collectFiles(paths), parent, before, append)
-}
 export function enrollRecords(files: Meta[], parent = s.tree[0], before?: string, append = false) {
   if (insertRecords(files, parent, before, append)) change()
 }
@@ -1695,7 +1873,7 @@ function insertRecords(files: Meta[], parent = s.tree[0], before?: string, appen
   const existing = new Set(list().map((n) => n.doc))
   for (const m of files) {
     if (existing.has(m.id)) continue
-    if (m.removedFromLibrary) delete m.userFile
+    if (m.removedFromLibrary && !documentSlot(m.path)) delete m.userFile
     delete m.removedFromLibrary
     existing.add(m.id)
     nodes.push({ id: uid(), name: '', doc: m.id, children: [] })
@@ -1741,13 +1919,13 @@ export function locateEntry(id: string) {
   change()
 }
 export async function files(paths: string[], p = active()) {
-  const ok = collectFiles(paths)
-  if (!ok.length) return toast('请打开 Markdown、PDF 或 HTML 文件')
+  const ok = await importDocuments(paths)
+  if (!ok.length) return
   enrollRecords(ok)
   const id = ok.at(-1)!.id
   if (!(await open(id, p, undefined, { batch: ok })) || active() !== p || p.doc !== id) return
   locateEntry(p.doc)
-  if (ok.length > 1) toast('文档库已定位 · ' + ok.length + ' 篇')
+  if (ok.length > 1 && !s.backupImports) toast('文档库已定位 · ' + ok.length + ' 篇')
 }
 export async function browse(p = active()) {
   const paths = await choose(true, false, s.dir)
@@ -1755,12 +1933,10 @@ export async function browse(p = active()) {
 }
 export async function create(parent = s.tree[0], p = active()) {
   if (closing || ui.updating || waitForInsertion(p) || treeBusy()) return
-  const row = flatten(s.tree).find(({ node }) => node.id === parent.id)
-  if (!row || row.node.doc) return
-  const folders = [...row.parents.map((id) => get(id)!.name), row.node.name]
+  const folders = category(parent)
   const target = key([userData, ...folders].join('\\'))
   const reserved = Object.values(s.records)
-    .map((m) => m.path)
+    .map((m) => (documentSlot(m.path) ? dir(dir(m.path)) + '\\' + m.name : m.path))
     .filter((path) => key(dir(path)) === target)
   creating = true
   try {
@@ -1921,7 +2097,7 @@ export async function saveBrowserPage(paneId: string) {
     const captured = await host<{ title: string; url: string; html: string }>('browserCapture', { paneId })
     const target = key([userData, 'Home'].join('\\'))
     const reserved = Object.values(s.records)
-      .map((m) => m.path)
+      .map((m) => (documentSlot(m.path) ? dir(dir(m.path)) + '\\' + m.name : m.path))
       .filter((path) => key(dir(path)) === target)
     const saved = await host<{ path: string; hash: string }>('saveWebPage', {
       folders: ['Home'],
@@ -2079,7 +2255,7 @@ export async function recover(id: string, yes: boolean) {
   change()
 }
 export function confirmLocalDelete(ids: string[]) {
-  if (!ids.length || ui.deleting.length) return
+  if (!ids.length || ui.deleting.length || treeBusy()) return
   ui.deleting = [...new Set(ids)]
   emit()
 }
@@ -2168,7 +2344,7 @@ export function cancelDownload() {
 export async function installUpdate() {
   const offer = ui.update
   if (closing || ui.updating || !offer?.official || !offer.canInstall || ui.recovery.length) return
-  if (creating) return toast('正在新建文档，请稍后更新')
+  if (creating || importing.size) return toast('正在创建或导入文档，请稍后更新')
   const attempt = ++updateAttempt
   checkId++
   const version = offer.version
@@ -2206,7 +2382,7 @@ export async function installUpdate() {
 let flushingCloud = false
 async function shutdown() {
   if (closing || flushingCloud || ui.updating) return
-  if (creating) return toast('正在新建文档，请稍后再关闭')
+  if (creating || importing.size) return toast('正在创建或导入文档，请稍后再关闭')
   if (pendingInsertions.size) return toast('正在插入内容或保存图片，请稍后再关闭')
   closing = true
   try {
@@ -2252,6 +2428,7 @@ export async function boot() {
   userData = b.userData
   s.dir = b.documents
   let migrated = false
+  let migrationFailures = 0
   let repaired = false
   const preloadedMap = new Map<string, FileData>()
   if (b.preloaded && typeof b.preloaded === 'object') {
@@ -2286,6 +2463,22 @@ export async function boot() {
     s.prefs = { ...defaults, ...s.prefs }
     delete (s.prefs as Partial<Record<'wrap', boolean>>).wrap
     Object.assign(pending, unsaved)
+    // Only marked originals from the old installation directory (including
+    // managed cloud downloads) may migrate. Other paths remain external.
+    const folders = documentFolders(s.tree)
+    const legacyRoot = key(b.legacyUserData || '') + '\\'
+    for (const m of records) {
+      if (!m.path || !b.legacyUserData || !key(m.path).startsWith(legacyRoot) || internalFile(m.path))
+        continue
+      if (!m.userFile && !(m.cloud && key(m.path).startsWith(legacyRoot + '坚果云\\'))) continue
+      try {
+        const copy = await copyImport(m.path, folders.get(m.id) ?? ['Home'], undefined, pending[m.id]?.text)
+        adoptCopy(m, copy)
+        migrated = true
+      } catch {
+        migrationFailures++
+      }
+    }
     // Preserve readable drafts even if a partial workspace lost their
     // record. Only an explicit destination may give them a path again.
     for (const id of Object.keys(pending)) if (!meta(id)) newRecord('', id)
@@ -2307,6 +2500,7 @@ export async function boot() {
     ui.recovery = Object.keys(pending)
   }
   ui.loaded = true
+  if (migrated) await persist().catch(warn)
   messages.addEventListener('closing', () => shutdown().catch(warn))
   messages.addEventListener('files', (e) => {
     const a = (e as CustomEvent).detail
@@ -2319,8 +2513,10 @@ export async function boot() {
   emit()
   if (b.args.length) {
     // Hydrate CLI argument files from native preload before files() calls load().
+    const sources = sourceIndex()
     for (const p of b.args as string[]) {
       const hit = preloadedMap.get(key(p))
+      if (s.backupImports || sources.get(key(p))?.imported) continue
       const m = known(p) ?? (hit ? record(p) : undefined)
       if (m && hit && !docs[m.id]) hydrate(m.id, hit)
     }
@@ -2344,6 +2540,7 @@ export async function boot() {
     toast(b.state ? '工作区异常，已从备份恢复并保留损坏的副本' : '工作区无法恢复，已保留损坏的副本')
   else if (b.restarted && !ui.recovery.length) toast('显示进程意外中断，已重新打开工作区。请核对最近的修改。')
   if (migrated || repaired || b.pendingWorkspace) schedule()
+  if (migrationFailures) toast(migrationFailures + ' 篇旧文档迁移失败，仍使用原位置，下次启动会重试')
   const auto = () => checkUpdates(true)
   window.setTimeout(auto, 1800)
   window.setInterval(() => {

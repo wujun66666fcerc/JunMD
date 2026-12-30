@@ -601,6 +601,7 @@ class Window : Form
                                home = Disk.Home,
                                drafts = Disk.Drafts,
                                userData = UserDocuments.Root,
+                               legacyUserData = UserDocuments.Legacy,
                                tourVersion = Disk.TourVersion(),
                                version = AppVersion,
                                appIcon = AppIcon.Preview,

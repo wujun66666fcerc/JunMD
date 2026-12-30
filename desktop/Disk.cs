@@ -444,7 +444,7 @@ static class Disk
         html = System.Net.WebUtility.HtmlDecode(html);
         return Regex.Replace(html, @"\s+", " ").Trim();
     }
-    static bool HasPdfHeader(byte[] bytes)
+    internal static bool HasPdfHeader(byte[] bytes)
     {
         int limit = Math.Min(bytes.Length - 4, 1024);
         for (int i = 0; i < limit; i++)
@@ -934,6 +934,10 @@ static class Disk
             return true;
         case "read":
             return FileLocks.Retry(path, () => Read(path));
+        case "inspectImport":
+            return FileLocks.Retry(path, () => ImportCopies.Inspect(path));
+        case "copyImport":
+            return ImportCopies.Create(m);
         case "readSearchText":
             if (Markdown(path))
                 return FileLocks.Retry(path, () => Read(path));

@@ -35,13 +35,13 @@
 
 ## 安装与上手
 
-1. 下载 [JunMD 1.11.4 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.11.4/JunMD-Setup-1.11.4-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.11.4/JunMD-Setup-1.11.4-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
+1. 下载 [JunMD 1.12.0 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.12.0/JunMD-Setup-1.12.0-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.12.0/JunMD-Setup-1.12.0-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
 2. 运行安装包，选择「快速安装」或指定目录。运行需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。缺少合适的 WebView2 时，安装向导会联网补装。
 3. 按 `Ctrl+O` 打开本地文档，或按 `Ctrl+N` 新建。双击正文开始写作，再双击回到阅读并保存。首次启动的交互引导可以用示例文档练习这些操作。
 
 升级时先保存并退出旧版本，沿用原目录安装即可。安装版默认检查官方更新，可以在「设置中心 → 关于与更新」关闭。更新前会验证清单签名、安装包版本和 SHA-256。
 
-**建议更新至 1.11.4。** 在 HTML 文档中选中文字后，点荧光笔或记号笔即可看到标记。换色、换笔和重新关联也会立即显示，无需重新打开文档。
+**建议更新至 1.12.0。** 在「设置中心 → 常规」开启「导入文件自动备份」，新导入的 Markdown、PDF 和 HTML 将使用应用内副本。已有文档可右键变更来源。新建文档和副本统一按分类存放，升级会迁移旧版管理的文档并保留旧文件。
 
 在文档库点「多选」即可批量复制、删除或加入[坚果云同步](docs/使用说明.md#云端同步)。在「设置中心 → 云端同步 → 云端文档」中可以分别管理本机文件和云端副本。在另一台电脑连接同一目录，就能沿用原来的分类，接着上次的位置阅读和编辑。支持同步笔记和标签。最后一台电脑删除原件后，可在 7 天内恢复。请将各台电脑都更新到 1.10.1 或以上版本。
 
@@ -81,13 +81,13 @@
 
 ## 文件与备份
 
-- 新建文档保存在安装目录的 `UserData` 下。顶部新建默认放入 `Home`，在分类中右键新建则放入相应子目录。改名或拖动分类会同步整理其中新建的文档。外部导入和另存的文件保留在原位置。「从文档库移除」和卸载都会保留磁盘原件。
+- 新建文档和应用内副本统一保存在 `%LOCALAPPDATA%\JunMD\UserData`，每篇文档及其资源共用一个独立目录。改名或拖动分类会同步整理。自动备份默认关闭，原有外部文档和另存到自选位置的文件仍保留在原处。「从文档库移除」和卸载都会保留磁盘原件。
 - 工作区位于 `%LOCALAPPDATA%\JunMD`，包含标签、批注、阅读位置和未保存的内容。备份前先保存并退出，再一起备份工作区、Markdown 原件和附件。
 - 本地文档可以离线编辑。官方更新检查只读取公开版本清单，不上传正文或批注。文档内的远程图片加载时会访问其来源网站。
 
 ## 从源码运行
 
-在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.11.4) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
+在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.12.0) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell
 npm.cmd ci --cache .build/npm --no-audit --no-fund

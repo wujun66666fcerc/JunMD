@@ -58,7 +58,7 @@ import {
   rememberTableScroll,
   usePaperLayout,
 } from './documentBlocks'
-import { image, imgUrl, markdown, Pane, panes, web, webpage } from './model'
+import { image, imgUrl, supported, Pane, panes, web, webpage } from './model'
 import { annotate, useNotes } from './notes'
 import { MarginNotes } from './marginNotes'
 import {
@@ -3052,13 +3052,13 @@ function Reader({
     let paths: string[], str: string
     try {
       paths = await dropped(e.dataTransfer)
-      str = paths.some(markdown) ? '' : (await Promise.all(paths.map((x) => fileLink(x, d.id)))).join('\n\n')
+      str = paths.some(supported) ? '' : (await Promise.all(paths.map((x) => fileLink(x, d.id)))).join('\n\n')
     } catch (e) {
       return warn(e)
     } finally {
       release()
     }
-    if (paths.some(markdown)) return files(paths, p)
+    if (paths.some(supported)) return files(paths, p)
     if (!paths.length || d.missing) return
     if (d.id !== p.doc || docs[d.id] !== d || target.invalid || !actions[p.id])
       return toast('目标已变化，请重新拖入')

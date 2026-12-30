@@ -15,7 +15,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { host } from './bridge'
 import { Btn, usePopupPosition } from './common'
-import { decode, dir, type Mark, type Pane, pdf, resolve, supported, uid, webpage } from './model'
+import { decode, type Mark, type Pane, pdf, supported, uid, webpage } from './model'
 import {
   colors,
   colorsBar,
@@ -40,7 +40,8 @@ import {
   meta,
   open,
   openBrowser,
-  record,
+  importDocuments,
+  linkedFile,
   relink,
   s,
   toast,
@@ -322,10 +323,10 @@ export function HtmlReader({
               const [filePart, ...hashParts] = data.rawHref.split('#')
               const heading = decode(hashParts.join('#'))
               if (!filePart) break
-              const targetPath = resolve(filePart, dir(m.path))
+              const targetPath = linkedFile(filePart, m.id)
               if (supported(targetPath)) {
                 void host<boolean>('exists', { path: targetPath })
-                  .then((ok) => {
+                  .then(async (ok) => {
                     if (!ok) return toast('找不到链接目标：' + targetPath)
                     const pageMatch = pdf(targetPath) ? heading.match(/^page=(\d+)$/i) : null
                     const jump = pageMatch
@@ -333,7 +334,8 @@ export function HtmlReader({
                       : heading
                         ? { heading }
                         : { offset: 0 }
-                    void open(record(targetPath).id, p, jump)
+                    const [target] = await importDocuments([targetPath])
+                    if (target && p.doc === m.id) void open(target.id, p, jump)
                   })
                   .catch(() => {})
               }

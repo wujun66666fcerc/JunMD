@@ -8,12 +8,15 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace JunMD
 {
-// Only individual Markdown originals explicitly created by JunMD participate.
-// Never move a directory wholesale: it may contain imports or unrelated files.
+// A private doc-<id> directory keeps relative references intact. Older
+// shared folders still move individual originals, never the entire category.
 static class UserDocuments
 {
-    public static readonly string Root = Path.Combine(
-        Environment.GetEnvironmentVariable("JUNMD_PROFILE") ?? AppDomain.CurrentDomain.BaseDirectory, "UserData");
+    public static readonly string Root = Path.Combine(Disk.Home, "UserData");
+    public static readonly string Legacy = Path.Combine(
+        Environment.GetEnvironmentVariable("JUNMD_PROFILE") == null ? AppDomain.CurrentDomain.BaseDirectory :
+        Path.Combine(Disk.Home, "Legacy"), "UserData");
+    internal static string NewSlot() { return "doc-" + Guid.NewGuid().ToString("N"); }
     static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
 
     internal static void CheckName(string name)
@@ -52,6 +55,8 @@ static class UserDocuments
         {
             var path = Path.Combine(folder, "新建文档" + (n == 1 ? "" : " (" + n + ")") + ".md");
             if (reserved.Contains(path) || File.Exists(path) || Directory.Exists(path)) continue;
+            path = Path.Combine(Folder(request.List("folders").Concat(new[] { NewSlot() }).ToArray(), true),
+                                Path.GetFileName(path));
             using (File.Open(path, FileMode.CreateNew, FileAccess.Write)) return path;
         }
     }
@@ -71,6 +76,8 @@ static class UserDocuments
         {
             path = Path.Combine(folder, raw + (n == 1 ? "" : " (" + n + ")") + ".html");
             if (reserved.Contains(path) || File.Exists(path) || Directory.Exists(path)) continue;
+            path = Path.Combine(Folder(request.List("folders").Concat(new[] { NewSlot() }).ToArray(), true),
+                                Path.GetFileName(path));
             byte[] bytes = System.Text.Encoding.UTF8.GetBytes(request.S("html"));
             using (var fs = File.Open(path, FileMode.CreateNew, FileAccess.Write))
                 fs.Write(bytes, 0, bytes.Length);
@@ -124,6 +131,7 @@ static class UserDocuments
         var moves = ((IEnumerable)request["moves"]).Cast<Map>().ToArray();
         var targets = new HashSet<string>(Paths);
         var originals = new Dictionary<Map, FileStream>();
+        var slots = new HashSet<Map>();
         try
         {
             // Hold the exact originals from inspection through rollback. A
@@ -131,10 +139,23 @@ static class UserDocuments
             foreach (var item in moves)
             {
                 string path = Original(item.S("path"));
-                string dest = Path.Combine(Folder(item.List("folders"), true), Path.GetFileName(path));
+                string folder = Folder(item.List("folders"), true);
+                string slot = item.S("slot");
+                if (slot != "")
+                {
+                    if (!Regex.IsMatch(slot, @"\Adoc-[a-f0-9]{32}\z") ||
+                        !Paths.Equals(Path.GetFileName(Path.GetDirectoryName(path)), slot))
+                        throw new IOException("文档目录已变化，请重新整理");
+                    folder = Path.Combine(folder, slot);
+                    if (Directory.Exists(folder) || File.Exists(folder))
+                        throw new IOException("目标目录已有同名文件，请先改名再移动");
+                    slots.Add(item);
+                }
+                string dest = Path.Combine(folder, Path.GetFileName(path));
                 if (!Paths.Equals(dest, item.S("dest"))) throw new IOException("文档位置已变化，请重新操作");
                 if (File.Exists(dest) || Directory.Exists(dest) || !targets.Add(dest))
                     throw new IOException("目标目录已有同名文件，请先改名再移动");
+                if (slots.Contains(item)) continue;
                 var file = FileLocks.Retry(path, () => Disk.OpenOriginal(path));
                 originals.Add(item, file);
                 string expected = item.S("hash");
@@ -143,13 +164,15 @@ static class UserDocuments
             }
             using (var copies = new Disk.ImageCopies())
             {
-                foreach (var item in moves) CopyImages(copies, item);
+                foreach (var item in moves) if (!slots.Contains(item)) CopyImages(copies, item);
                 var done = new Stack<Map>();
                 try
                 {
                     foreach (var item in moves)
                     {
-                        Disk.MoveOriginal(originals[item], item.S("dest"));
+                        if (slots.Contains(item))
+                            Directory.Move(Path.GetDirectoryName(item.S("path")), Path.GetDirectoryName(item.S("dest")));
+                        else Disk.MoveOriginal(originals[item], item.S("dest"));
                         done.Push(item);
                     }
                     copies.Commit();
@@ -159,7 +182,12 @@ static class UserDocuments
                     var remaining = new List<string>();
                     foreach (var item in done)
                     {
-                        try { Disk.MoveOriginal(originals[item], item.S("path")); }
+                        try
+                        {
+                            if (slots.Contains(item))
+                                Directory.Move(Path.GetDirectoryName(item.S("dest")), Path.GetDirectoryName(item.S("path")));
+                            else Disk.MoveOriginal(originals[item], item.S("path"));
+                        }
                         catch (Exception)
                         {
                             // Another app may have recreated the old path.
@@ -177,7 +205,11 @@ static class UserDocuments
         {
             foreach (var file in originals.Values) file.Dispose();
         }
-        foreach (var item in moves) CleanEmpty(Path.GetDirectoryName(item.S("path")));
+        foreach (var item in moves)
+        {
+            string dir = Path.GetDirectoryName(item.S("path"));
+            CleanEmpty(slots.Contains(item) ? Path.GetDirectoryName(dir) : dir);
+        }
         return new string[0];
     }
 }

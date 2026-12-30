@@ -7,6 +7,9 @@ import { auditProfiles } from './qaProfiles.mjs'
 const checks = [
   'driverBoot',
   'appIcon',
+  'importCopies',
+  'importDrop',
+  'importMigration',
   'clipboard',
   'linkLibrary',
   'libraryWindow',

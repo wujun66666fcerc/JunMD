@@ -1,4 +1,4 @@
-let purifierPromise: Promise<typeof import('dompurify')['default']> | undefined
+let purifierPromise: Promise<(typeof import('dompurify'))['default']> | undefined
 let turndownPromise: Promise<typeof import('turndown')> | undefined
 const getPurifier = () => (purifierPromise ??= import('dompurify').then((m) => m.default))
 const getTurndown = () => (turndownPromise ??= import('turndown').then((m) => m.default ?? m))
@@ -34,7 +34,9 @@ import {
   openBrowser,
   type Pasted,
   navigationRequest,
-  record,
+  importDocuments,
+  internalFile,
+  linkedFile,
   s,
   toast,
   ui,
@@ -62,7 +64,7 @@ export async function copyImage(path: string, doc: string, markup: string, quiet
   if (!quiet) toast('已复制图片')
 }
 export async function lookup(src: string, id: string, wiki = false) {
-  let path = resolve(src, folder(id))
+  let path = linkedFile(src, id)
   if (web(path) || (await host('exists', { path }))) return path
   if (wiki) {
     if (!image(path) && !markdown(path)) {
@@ -96,7 +98,7 @@ export async function follow(src: string, p: Pane, wiki = false) {
     actions[p.id]?.jump({ heading, remember: true })
     return
   }
-  let path = wiki ? await lookup(file, p.doc, true) : resolve(file, folder(p.doc))
+  let path = wiki ? await lookup(file, p.doc, true) : linkedFile(file, p.doc)
   const exists = await host('exists', { path })
   if (!current()) return
   if (!exists) {
@@ -109,7 +111,9 @@ export async function follow(src: string, p: Pane, wiki = false) {
   }
   if (image(path)) light(path)
   else if (markdown(path) || pdf(path) || html(path)) {
-    const dest = record(path).id
+    const [target] = await importDocuments([path])
+    if (!target || !current()) return
+    const dest = target.id
     const pageMatch = pdf(path) ? heading.match(/^page=(\d+)$/i) : null
     const jump = pageMatch ? { offset: Number(pageMatch[1]) } : heading ? { heading } : { offset: 0 }
     if (dest === p.doc) actions[p.id]?.jump({ ...jump, remember: true })
@@ -134,10 +138,17 @@ export function link(path: string, id: string) {
     '>)'
   )
 }
+const keepImages = (id: string) => isSynced(meta(id)) || internalFile(meta(id).path)
+async function localPicture(path: string, id: string) {
+  const m = meta(id)
+  const local = key(path).startsWith(key(folder(id)) + '\\')
+  if (isSynced(m) && !m.assets.some((a) => key(a.path) === key(path))) return importImage(path, id)
+  return internalFile(m.path) && !local ? importImage(path, id) : source(path, id)
+}
 export async function fileLink(path: string, id: string) {
   await waitForPath(id)
-  if (isSynced(meta(id)) && image(path) && !web(path)) {
-    const local = await importImage(path, id)
+  if (keepImages(id) && image(path) && !web(path)) {
+    const local = await localPicture(path, id)
     return '![' + base(path).replace(/[\[\]]/g, '') + '](<' + local + '>)'
   }
   return link(path, id)
@@ -145,7 +156,7 @@ export async function fileLink(path: string, id: string) {
 export async function importImage(src: string, id: string, reuse = false) {
   await waitForPath(id)
   const m = meta(id)
-  if (isSynced(m)) reuse = false
+  if (keepImages(id)) reuse = false
   const known = new Set(m.assets.map((a) => a.path))
   if (reuse && m.path) {
     const view = panes(s.layout).find((p) => p.doc === id)
@@ -261,11 +272,7 @@ function restoreWebDiagrams(root: DocumentFragment, diagrams: string[], plain: s
 
 // A single column has no tabs. Use the clipboard table to disambiguate it
 // from ordinary multiline text and to recover rows lost in a plain fallback.
-function clipboardTable(
-  DOMPurify: typeof import('dompurify')['default'],
-  html: string,
-  plain: string,
-) {
+function clipboardTable(DOMPurify: (typeof import('dompurify'))['default'], html: string, plain: string) {
   if (!/<table\b/i.test(html) || /<img\b/i.test(html)) return
   const body = DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
@@ -405,14 +412,10 @@ export async function paste(
     let i = 0
     for (const pic of pics) {
       const direct = paths.length === pics.length && image(paths[i]) ? paths[i] : ''
-      let src = direct
-        ? isSynced(meta(id))
-          ? await importImage(direct, id)
-          : source(direct, id)
-        : pic.getAttribute('src') || ''
+      let src = direct ? await localPicture(direct, id) : pic.getAttribute('src') || ''
       if (!direct && /^(file:\/\/\/|[a-z]:[\\/])/i.test(src)) {
         const local = resolve(src, folder(id))
-        src = image(local) && (await host('exists', { path: local })) ? source(local, id) : ''
+        src = image(local) && (await host('exists', { path: local })) ? await localPicture(local, id) : ''
       }
       if ((src.startsWith('blob:') || !src) && files[i]) src = await readFile(files[i])
       if (src.startsWith('data:image/')) src = await importImage(src, id, true)

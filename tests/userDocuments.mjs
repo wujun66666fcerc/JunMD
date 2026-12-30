@@ -53,46 +53,54 @@ const create = async () => {
   await page.locator('.menu').getByText('新建文档').click()
   await page.waitForSelector('.paper.live:focus')
 }
-const renamed = path.join(album, '随笔', file)
+const slot = async () => {
+  const name = path.basename(path.dirname(await row.getAttribute('title')))
+  assert.match(name, /^doc-[a-f0-9]{32}$/)
+  return name
+}
+let renamed
 try {
   await page.waitForSelector('.paper.read')
   await create()
-  await located(path.join(folder, file))
+  const one = await slot()
+  renamed = path.join(album, '随笔', one, file)
+  await located(path.join(folder, one, file))
   await page.keyboard.insertText('第一段')
   await key('Control+s')
   await saved()
   await create()
   const second = '新建文档 (2).md'
-  await located(path.join(folder, second))
+  const two = await slot()
+  await located(path.join(folder, two, second))
   await page.keyboard.insertText('第二段')
   await key('Control+s')
   await saved()
   await row.press('F2')
   await page.locator('.treeRow input').fill('例子')
   await key('Enter')
-  await located(path.join(folder, '例子.md'))
+  await located(path.join(folder, two, '例子.md'))
   await page.locator('.treeRow').filter({ hasText: file }).click()
-  await located(path.join(folder, file))
+  await located(path.join(folder, one, file))
   await notes.press('F2')
   await page.locator('.treeRow input').fill('随笔')
   await key('Enter')
-  const current = path.join(home, '随笔', file)
+  const current = path.join(home, '随笔', one, file)
   await located(current)
-  assert.equal(fs.readFileSync(path.join(home, '随笔', '例子.md'), 'utf8'), '第二段')
-  assert(!fs.existsSync(path.join(folder, file)))
+  assert.equal(fs.readFileSync(path.join(home, '随笔', two, '例子.md'), 'utf8'), '第二段')
+  assert(!fs.existsSync(path.join(folder, one, file)))
   assert.deepEqual(fs.readdirSync(folder), [path.basename(inside)])
   assert.equal(fs.readFileSync(inside, 'utf8'), original)
   assert.equal(fs.readFileSync(outside, 'utf8'), original)
   console.log('PASS create, duplicate names, nested rename and imported files inside and outside UserData')
-  fs.mkdirSync(path.dirname(renamed), { recursive: true })
-  const conflict = path.join(path.dirname(renamed), '例子.md')
+  const conflict = path.join(album, '随笔', two, '例子.md')
+  fs.mkdirSync(path.dirname(conflict), { recursive: true })
   fs.writeFileSync(conflict, original)
   await drag(notes, page.locator('#album'))
   await page.getByText(/目标目录已有同名文件/).waitFor()
   await located(current)
   assert(!fs.existsSync(renamed))
   assert.equal(fs.readFileSync(conflict, 'utf8'), original)
-  fs.renameSync(conflict, conflict + '.keep')
+  fs.renameSync(path.dirname(conflict), path.dirname(conflict) + '.keep')
   await drag(notes, page.locator('#album'))
   await located(renamed)
   assert.equal(fs.readFileSync(renamed, 'utf8'), '第一段')
@@ -118,7 +126,7 @@ try {
   await key('Control+s')
   await page.waitForSelector('.filename[data-save-state=saving]')
   await drag(row, page.locator('#album'))
-  const direct = path.join(album, file)
+  const direct = path.join(album, one, file)
   assert(!fs.existsSync(direct))
   await page.evaluate(() => window.completeSave())
   await located(direct)
@@ -151,15 +159,36 @@ try {
   await saved()
   const withImage = fs.readFileSync(renamed, 'utf8')
   const asset = withImage.match(/jun-\w+\.png/)[0]
+  const originalImage = fs.readFileSync(path.join(path.dirname(renamed), 'img', asset))
+  // The committed row and Undo can be visible before the workspace write
+  // completes. Clicking immediately must not lose the user's request.
+  await page.evaluate(() => {
+    const native = chrome.webview,
+      send = native.postMessage.bind(native)
+    let moving = false
+    native.postMessage = (msg) => {
+      if (msg.op === 'moveDocuments') moving = true
+      if (moving && msg.op === 'state') {
+        native.postMessage = send
+        return setTimeout(() => send(msg), 500)
+      }
+      send(msg)
+    }
+  })
   await drag(row, page.locator('#junmd-home'))
-  await located(path.join(home, file))
-  assert.deepEqual(
-    fs.readFileSync(path.join(home, 'img', asset)),
-    fs.readFileSync(path.join(path.dirname(renamed), 'img', asset)),
-  )
-  assert.equal(fs.readFileSync(path.join(home, file), 'utf8'), withImage)
+  await located(path.join(home, one, file))
+  assert.deepEqual(fs.readFileSync(path.join(home, one, 'img', asset)), originalImage)
+  assert(!fs.existsSync(path.dirname(renamed)))
+  assert.equal(fs.readFileSync(path.join(home, one, file), 'utf8'), withImage)
   await page.getByRole('button', { name: '撤销移动' }).click()
-  await located(renamed)
+  await located(renamed).catch(async (e) => {
+    console.error(
+      'Undo failed',
+      await page.locator('.toast').allTextContents(),
+      await row.getAttribute('title'),
+    )
+    throw e
+  })
   await key('Control+/')
   await page.waitForFunction(() => document.querySelector('.photo img')?.naturalWidth === 1)
   console.log('PASS relative image remains visible, original references and Markdown preserved')

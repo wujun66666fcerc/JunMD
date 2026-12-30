@@ -113,7 +113,7 @@ try {
   assert.equal(await drawer.locator(':scope > button').count(), 1)
   await drawer.getByLabel('搜索本篇笔记').fill('冬雪')
   assert.equal(await drawer.locator(':scope > button').count(), 0)
-  await btn('全部', drawer).click()
+  await btn('全部标签', drawer).click()
   assert.equal(await drawer.locator(':scope > button').count(), 1)
   await drawer.locator(':scope > button').click()
   await delay(150)

@@ -109,6 +109,7 @@ const checks = [
   'replaceSeed --read --menu',
   'searchProjection',
   'noteAnchors',
+  'noteEdits',
   'notes',
   'repeatNotes',
   'noteSource',

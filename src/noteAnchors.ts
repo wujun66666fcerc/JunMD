@@ -1,5 +1,72 @@
 import type { Mark } from './model'
 import { quoteOffsets } from './search.ts'
+import { mappedOffset, type Span } from './textEdits.ts'
+
+// Source coordinates belong to the current document session. Persist only
+// the rendered quote and context, which also work in exports and on other devices.
+type Passage = { from: number; to: number; binding: object; pending?: boolean }
+export const passages = new WeakMap<Mark, Passage>()
+export type NoteHistory = Map<object, Passage>
+export function noteHistory(notes?: Mark[]) {
+  if (!notes?.length) return
+  const saved: NoteHistory = new Map()
+  for (const note of notes) {
+    const range = passages.get(note)
+    if (range) saved.set(range.binding, range)
+  }
+  return saved
+}
+
+export function editPassages(notes: Mark[], spans: Span[], text: string, restore?: NoteHistory) {
+  const ends = new Set(notes.map((n) => passages.get(n)?.to))
+  for (const note of notes) {
+    const range = passages.get(note)
+    if (!range) continue
+    // Reattaching a note creates a new binding. Undoing the Markdown must
+    // never undo a later manual reattachment, memo, tag or colour change.
+    const saved = restore?.get(range.binding)
+    if (saved) {
+      passages.set(note, { ...saved, pending: true })
+      continue
+    }
+    const { from, to } = range
+    let start = mappedOffset(spans, from)
+    let end = mappedOffset(spans, to, true)
+    let pending = range.pending
+    let removed = false
+    let delta = 0
+    for (const change of spans) {
+      const left = change.from + delta
+      delta = change.end - change.to
+      if (change.from > to) break
+      if (change.to < from) continue
+      if (change.from <= from && change.to >= to && (change.from < from || change.to > to)) {
+        // Replacing a larger selection (including a whole document) gives
+        // no evidence about where this particular quote went.
+        removed = true
+        break
+      }
+      if (change.from === change.to) {
+        // At a shared edge, typing continues the mark on the left. A new
+        // paragraph at either edge is outside the selected passage.
+        if (change.from === from || change.from === to) {
+          const inserted = text.slice(left, change.end)
+          if (change.from === to) {
+            end = left + inserted.split('\n', 1)[0].length
+            if (from === to) start = left
+          } else if (!ends.has(from) && !inserted.includes('\n')) start = left
+        }
+      } else if (change.from < from && change.to > from) start = change.end
+      if (change.from < to && change.to > to) end = left
+      pending = true
+    }
+    if (removed || end < start) {
+      passages.delete(note)
+      continue
+    }
+    passages.set(note, { from: start, to: end, binding: range.binding, pending })
+  }
+}
 
 type Limits = (from: number, to: number) => { from: number; to: number }
 function contextScore(text: string, at: number, length: number, before: string, after: string) {

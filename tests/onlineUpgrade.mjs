@@ -129,7 +129,7 @@ try {
   const next = context.pages()[0] ?? (await context.waitForEvent('page', { timeout: 7000 }))
   await next.waitForSelector('.paper.read mark[data-note]', { timeout: 7000 })
   assert.equal(await next.evaluate(() => document.documentElement.dataset.theme), 'warm')
-  assert.equal(await next.locator('mark[data-note]').first().innerText(), '保留批注')
+  assert.equal(await next.locator('mark.pen[data-note="n"]').innerText(), '保留批注与正文')
   const changes = next.getByRole('dialog', { name: 'JunMD 已更新' })
   await changes.waitFor({ timeout: 4000 })
   assert.match(await changes.innerText(), /1\.5\.29/)
@@ -160,6 +160,7 @@ try {
 // Only inspect the durable state when the restarted app can no longer replace workspace.json.
 const saved = JSON.parse(fs.readFileSync(stateFile))
 assert.equal(saved.records[record.id].notes[0].memo, '旧批注')
+assert.equal(saved.records[record.id].notes[0].quote, '保留批注与正文')
 assert.equal(saved.prefs.theme, 'warm')
 assert.equal(fs.readFileSync(file, 'utf8'), '保留批注与正文')
 console.log(

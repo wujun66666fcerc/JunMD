@@ -521,7 +521,7 @@ export function textIndex(root: HTMLElement, nodes = textNodes(root)) {
   }
   // Adjacent paragraphs have no separator in plain. A quote at an edge
   // must not inherit the surrounding paragraph's note when one is removed.
-  function block(at: number) {
+  function point(at: number) {
     let lo = 0,
       hi = nodes.length
     while (lo < hi) {
@@ -529,14 +529,18 @@ export function textIndex(root: HTMLElement, nodes = textNodes(root)) {
       if (starts[mid] <= at) lo = mid + 1
       else hi = mid
     }
-    return nodes[lo - 1]?.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,pre,section')
+    const node = nodes[lo - 1]
+    if (node && at < length) return { node, offset: at - starts[lo - 1] }
+  }
+  function block(at: number) {
+    return point(at)?.node.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,pre,section')
   }
   function limits(from: number, to: number) {
     const first = block(from),
       last = block(to - 1)
     return { from: first ? offset(first, 0) : 0, to: last ? offset(last, last.childNodes.length) : length }
   }
-  return { plain, offset, limits }
+  return { plain, offset, limits, point }
 }
 export function mixedSelection(root: HTMLElement, range: Range | null) {
   const scope = range?.commonAncestorContainer ?? root

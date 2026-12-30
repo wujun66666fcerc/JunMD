@@ -1521,17 +1521,6 @@ function Reader({
     }
   })
   useLayoutEffect(() => {
-    if ((!input.current && !live) || d.missing || s.active !== p.id) return
-    const point = targetSpot.current
-    const at = point && point !== 'end' && point.sourceY !== undefined ? point.at : undefined
-    const prior = lastSelection.current
-    caret.current ??=
-      at !== undefined && at !== prior?.at
-        ? { at, end: at }
-        : (prior ?? { at: p.spot.offset, end: p.spot.offset })
-    applyCaret()
-  }, [p.mode, p.doc, d.missing, live])
-  useLayoutEffect(() => {
     const el = input.current
     if (!el) return
     const rememberInput = (event: InputEvent) => {
@@ -1570,7 +1559,7 @@ function Reader({
       prevState.theme === s.prefs.theme &&
       prevState.rev === revision.generation
     if (needed || hadAnnotations.current) {
-      annotate(root, notes.visible, textOnly, blocks)
+      annotate(root, notes.visible, textOnly, blocks, d.text)
       if (!textOnly) notes.showLocation()
     }
     lastNoteState.current = {
@@ -1581,6 +1570,19 @@ function Reader({
     }
     hadAnnotations.current = needed
   }, [blocks, noteKey, p.mode, s.prefs.theme, revision])
+  // Rendering marks splits text nodes. Place the caret only after that pass,
+  // or a double click inside a mark collapses to the start of its paragraph.
+  useLayoutEffect(() => {
+    if ((!input.current && !live) || d.missing || s.active !== p.id) return
+    const point = targetSpot.current
+    const at = point && point !== 'end' && point.sourceY !== undefined ? point.at : undefined
+    const prior = lastSelection.current
+    caret.current ??=
+      at !== undefined && at !== prior?.at
+        ? { at, end: at }
+        : (prior ?? { at: p.spot.offset, end: p.spot.offset })
+    applyCaret()
+  }, [p.mode, p.doc, d.missing, live])
   function restorePassage(at: number, y: number) {
     const view = scroll.current
     if (!view) return false
@@ -2780,10 +2782,7 @@ function Reader({
       return
     }
     if (tag && (e.altKey || (!live && !a))) {
-      notes.show(
-        m.notes.find((n) => n.id === tag.dataset.note)!,
-        tag,
-      )
+      notes.clickMark(tag, !isEdit && !e.altKey && e.detail === 1)
       return
     }
     if (a && (!live || e.ctrlKey))

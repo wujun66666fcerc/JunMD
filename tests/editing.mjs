@@ -153,6 +153,7 @@ try {
   assert((await btn('荧光笔').boundingBox()).x < (await btn('金黄').boundingBox()).x)
   await btn('荧光笔').click()
   await page.locator('mark.highlight').click()
+  await page.locator('.bubble textarea').waitFor()
   assert.equal(await page.locator('p.noteFocus').count(), 1)
   assert.equal(await btn('删除心得').count(), 1)
   assert.equal(await btn('删除整条批注').count(), 0)

@@ -234,7 +234,7 @@ try {
   await btn('完成').click()
   await btn('私人笔记').click()
   assert.match(await page.locator('.notelist').innerText(), /测试批注/)
-  await page.locator('.notelist header button').click()
+  await page.locator('.notelist header').getByRole('button', { name: '关闭' }).click()
   console.log('PASS search disclosure, nested library width, note editor resize, memo preserved')
   await btn('左右分栏').click()
   await btn('左右分栏').click()

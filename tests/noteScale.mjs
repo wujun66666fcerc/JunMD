@@ -139,12 +139,18 @@ try {
   await writer.evaluate((el, at) => el.setSelectionRange(at, at), index)
   await page.keyboard.insertText('读')
   const marks = page.locator('.paper.edit mark')
+  const edited = page.locator('mark[data-note="n800"]')
+  assert.equal(await edited.textContent(), '杭读州', 'edited quote stays on the chosen occurrence')
   assert.equal(
-    await page.locator('mark[data-note="n800"]').count(),
-    0,
-    'edited quote must not move onto another copy',
+    await edited.evaluate((el) => {
+      const range = new Range()
+      range.selectNodeContents(el.closest('p'))
+      range.setEndBefore(el)
+      return range.toString().slice(-7)
+    }),
+    '站区 800：',
   )
-  assert.equal(await marks.count(), count - 1)
+  assert.equal(await marks.count(), count)
   await page.keyboard.press('Control+z')
   assert.equal(await marks.count(), count)
   assert.equal(await page.locator('mark[data-note="n800"]').textContent(), word)

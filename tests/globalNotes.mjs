@@ -293,7 +293,7 @@ try {
     })
     await button.click()
     await search.fill('南风')
-    await drawer.locator('header button').click()
+    await drawer.getByRole('button', { name: '关闭', exact: true }).click()
     assert(await focused(raw))
     assert.deepEqual(
       await raw.evaluate((el) => [el.selectionStart, el.selectionEnd, el.selectionDirection]),

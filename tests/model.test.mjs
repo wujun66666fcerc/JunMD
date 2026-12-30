@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { anchor, locate } from '../src/noteAnchors.ts'
+import { anchor, editPassages, locate, noteHistory, passages } from '../src/noteAnchors.ts'
 import { searchCatalog } from '../src/librarySearch.ts'
 import {
   resolve,
@@ -130,6 +130,57 @@ test('incomplete context still locates a unique quote but never guesses between 
   const n = { quote: '湖边', at: 0 }
   assert.equal(locate(n, '湖边'), 0)
   assert.equal(locate(n, '湖边和湖边'), -1)
+})
+test('adjacent passages share no inserted text and a new paragraph stays outside', () => {
+  const notes = [{}, {}]
+  passages.set(notes[0], { from: 0, to: 2, binding: {} })
+  passages.set(notes[1], { from: 2, to: 4, binding: {} })
+  const quotes = (s) =>
+    notes.map((n) => {
+      const { from, to } = passages.get(n)
+      return s.slice(from, to)
+    })
+  const initial = noteHistory(notes)
+  editPassages(notes, [{ from: 2, to: 2, end: 3 }], '春天的风景')
+  assert.deepEqual(quotes('春天的风景'), ['春天的', '风景'])
+  editPassages(notes, [{ from: 5, to: 5, end: 9 }], '春天的风景\n\n山林')
+  assert.deepEqual(quotes('春天的风景\n\n山林'), ['春天的', '风景'])
+  editPassages(notes, [{ from: 0, to: 9, end: 4 }], '春天风景', initial)
+  assert.deepEqual(quotes('春天风景'), ['春天', '风景'])
+})
+test('multiple edits move overlapping passages independently and respect a later reattachment', () => {
+  const notes = [{}, {}]
+  passages.set(notes[0], { from: 1, to: 5, binding: {} })
+  passages.set(notes[1], { from: 3, to: 6, binding: {} })
+  const initial = noteHistory(notes)
+  const text = '开头湖边散散步。'
+  editPassages(
+    notes,
+    [
+      { from: 0, to: 1, end: 2 },
+      { from: 3, to: 4, end: 6 },
+    ],
+    text,
+  )
+  assert.deepEqual(
+    notes.map((n) => {
+      const { from, to } = passages.get(n)
+      return text.slice(from, to)
+    }),
+    ['湖边散散步', '散散步。'],
+  )
+  passages.set(notes[0], { from: 2, to: 4, binding: {} })
+  editPassages(
+    notes,
+    [
+      { from: 0, to: 2, end: 1 },
+      { from: 4, to: 6, end: 4 },
+    ],
+    '去湖边散步。',
+    initial,
+  )
+  assert.equal(passages.get(notes[0]).to, 3)
+  assert.equal(passages.get(notes[1]).to, 6)
 })
 test('deleting a duplicate does not redirect the annotation or corrupt undo', () => {
   const first = '北京，带伞，坐地铁。',

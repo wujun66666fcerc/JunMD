@@ -5,6 +5,14 @@ type Release = [version: string, items: Partial<Record<(typeof categories)[numbe
 
 export const releases: Release[] = [
   [
+    '1.12.1',
+    {
+      新增: ['「私人笔记」可按标注、标签或心得筛选，输入关键词只查当前结果。'],
+      优化: ['单击文字标记打开心得，双击在点击处编辑 Markdown 原文。'],
+      修复: ['在标记内增删、替换文字或在末尾续写，标记会跟随原文变化，保留原有心得和标签。'],
+    },
+  ],
+  [
     '1.12.0',
     {
       新增: [

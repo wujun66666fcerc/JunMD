@@ -20,13 +20,15 @@ import { noteExcerpt } from './librarySearch'
 import { Snippet } from './searchSnippet'
 import { TagEditor, type TagEntry, TagList } from './tags'
 import { textIndex, textNodes } from './content'
+import { runOffset } from './cursor'
+import { readingOffset } from './landing'
 import type { Block } from './markdown'
 import { projectMatches } from './searchHighlights'
 import { sourceRange } from './scroll'
 import { layoutText } from './textRuns'
 import { Mark, Pane, uid } from './model'
-import { anchor, positionNotes } from './noteAnchors'
-import { actions, active, ask, change, emit, managed, meta, mode, push, s, toast, ui } from './store'
+import { anchor, passages, positionNotes } from './noteAnchors'
+import { actions, active, ask, change, docs, emit, managed, meta, mode, push, s, toast, ui } from './store'
 
 export const colors = ['#ffcf46', '#66cd9a', '#66b6ff', '#f899b2', '#b7a0ff']
 const attachHint = '请重新选择文字或图片，点击「关联到此处」。按 Esc 取消'
@@ -176,7 +178,10 @@ export function point({ rect, area }: Target, width = 334, height = 280) {
   }
   return { x: place(rect.left, left, right), y: place(below <= bottom ? below : above, top, bottom) }
 }
-export function NotePopup({ origin, ...props }: React.HTMLAttributes<HTMLDivElement> & { origin: Point | Target }) {
+export function NotePopup({
+  origin,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & { origin: Point | Target }) {
   const popup = useRef<HTMLDivElement>(null)
   usePopupPosition(popup, (el) => ('x' in origin ? origin : point(origin, el.offsetWidth, el.offsetHeight)))
   return <div ref={popup} {...props} />
@@ -381,7 +386,85 @@ function clearMarks(marks: HTMLElement[]) {
 }
 const annotateState = new WeakMap<HTMLElement, { blocks: Block[]; plainLens: number[] }>()
 
-export function annotate(root: HTMLElement, notes: Mark[], textOnly = false, blocks?: Block[]) {
+function trackPassages(
+  root: HTMLElement,
+  notes: Mark[],
+  index: ReturnType<typeof textIndex>,
+  blocks: Block[],
+  source: string,
+) {
+  const live = root.isContentEditable
+  let project: ReturnType<typeof projectMatches> | undefined
+  const locate: Mark[] = []
+  for (const n of notes) {
+    if (n.imagesOnly) continue
+    const range = passages.get(n)
+    if (range?.pending && range.from === range.to) {
+      n.at = -1
+      continue
+    }
+    if (!range?.pending) {
+      locate.push(n)
+      continue
+    }
+    // Project the edited source range back onto the actual visible text.
+    // Markdown delimiters, hidden link targets and widgets stay out of quotes.
+    project ??= projectMatches(root, blocks, source, live)
+    const parts = project([range.from], range.to - range.from).current(0)
+    const first = parts[0],
+      last = parts.at(-1)
+    if (!first || !last) {
+      locate.push(n)
+      continue
+    }
+    const at = index.offset(first.startContainer, first.startOffset)
+    const end = index.offset(last.endContainer, last.endOffset)
+    if (end <= at) {
+      locate.push(n)
+      continue
+    }
+    n.quote = index.plain.slice(at, end)
+    anchor(n, index.plain, at, index.limits)
+  }
+  positionNotes(locate, index.plain, index.limits)
+  function boundary(at: number, end: boolean) {
+    const hit = index.point(at - Number(end))
+    if (!hit) return
+    const { node, offset } = hit
+    const section = node.parentElement?.closest<HTMLElement>('section[data-block]')
+    if (!section) return
+    if (live) return runOffset(node, offset + Number(end))
+    return readingOffset(
+      node,
+      offset + Number(end),
+      section,
+      blocks[Number(section.dataset.block)],
+      source,
+      end ? 'end' : 'start',
+    )
+  }
+  for (const n of notes) {
+    if (n.imagesOnly) continue
+    const old = passages.get(n)
+    if (n.at < 0) {
+      if (old && old.from !== old.to) passages.delete(n)
+      continue
+    }
+    const from = boundary(n.at, false),
+      to = boundary(n.at + n.quote.length, true)
+    if (from !== undefined && to !== undefined && to > from)
+      passages.set(n, { from, to, binding: old?.binding ?? {} })
+    else passages.delete(n)
+  }
+}
+
+export function annotate(
+  root: HTMLElement,
+  notes: Mark[],
+  textOnly = false,
+  blocks?: Block[],
+  source?: string,
+) {
   const marks = [...root.querySelectorAll<HTMLElement>('mark')]
   if (textOnly && blocks && marks.length && notes.length) {
     const prev = annotateState.get(root)
@@ -389,7 +472,14 @@ export function annotate(root: HTMLElement, notes: Mark[], textOnly = false, blo
     const textNotes = new Map<string, Mark>()
     if (canFastSkip) {
       for (const n of notes) {
-        if (n.imagesOnly || n.pictures?.length || n.at < 0 || n.repeat || !n.quote.length) {
+        if (
+          n.imagesOnly ||
+          n.pictures?.length ||
+          n.at < 0 ||
+          n.repeat ||
+          !n.quote.length ||
+          passages.get(n)?.pending
+        ) {
           canFastSkip = false
           break
         }
@@ -419,11 +509,7 @@ export function annotate(root: HTMLElement, notes: Mark[], textOnly = false, blo
         const oldBlocks = prev!.blocks
         const minLen = Math.min(oldBlocks.length, blocks.length)
         let p = 0
-        while (
-          p < minLen &&
-          oldBlocks[p].html === blocks[p].html &&
-          oldBlocks[p].plain === blocks[p].plain
-        )
+        while (p < minLen && oldBlocks[p].html === blocks[p].html && oldBlocks[p].plain === blocks[p].plain)
           p++
         if (p === oldBlocks.length && p === blocks.length) {
           prev!.blocks = blocks
@@ -468,7 +554,11 @@ export function annotate(root: HTMLElement, notes: Mark[], textOnly = false, blo
             for (const n of notes) {
               const nStart = n.at - 40
               const nEnd = n.at + n.quote.length + 40
-              if (editStart === editEnd ? nStart < editStart && nEnd > editStart : nEnd > editStart && nStart < editEnd) {
+              if (
+                editStart === editEnd
+                  ? nStart < editStart && nEnd > editStart
+                  : nEnd > editStart && nStart < editEnd
+              ) {
                 safe = false
                 break
               }
@@ -529,7 +619,8 @@ export function annotate(root: HTMLElement, notes: Mark[], textOnly = false, blo
   }
   const sections: Mark[] = []
   const groups = bySource(photos)
-  positionNotes(notes, plain, index.limits)
+  if (blocks && source !== undefined) trackPassages(root, notes, index, blocks, source)
+  else positionNotes(notes, plain, index.limits)
   for (const n of notes) {
     let found = false
     for (const ref of n.pictures || []) {
@@ -641,10 +732,17 @@ export function useNotes(
     if (ui.toast === attachHint) toast('')
   }, [])
   const entry = useRef<TagEntry>(null)
+  const pendingClick = useRef<number>(undefined)
+  function cancelClick() {
+    clearTimeout(pendingClick.current)
+    pendingClick.current = undefined
+  }
+  useEffect(() => cancelClick, [p.mode, p.doc])
   function commitTags() {
     entry.current?.commit()
   }
   function dismiss() {
+    cancelClick()
     commitTags()
     setBubble(null)
     setSel(null)
@@ -658,6 +756,18 @@ export function useNotes(
     },
     [cancelAttach],
   )
+  function clickMark(tag: HTMLElement, wait: boolean) {
+    cancelClick()
+    const open = () => {
+      pendingClick.current = undefined
+      const n = m.notes.find((item) => item.id === tag.dataset.note)
+      if (n && tag.isConnected && s.active === p.id) show(n, tag)
+    }
+    // The second pointerdown cancels this before the popup can take focus
+    // or cover the second click. Alt+click and keyboard activation are direct.
+    if (wait) pendingClick.current = window.setTimeout(open, 280)
+    else open()
+  }
   function picture(img: HTMLElement) {
     if (!root.current) return
     const existing = m.notes.find((n) => n.id === img.dataset.note)
@@ -734,6 +844,7 @@ export function useNotes(
       at: 0,
     }
     n.quote = sel.quote
+    if (prior) passages.delete(n)
     if (attach.current && n.margin) n.margin = { height: n.margin.height }
     const index = textIndex(root.current)
     const images = sel.images ?? []
@@ -893,17 +1004,30 @@ export function useNotes(
     </>
   )
   const preview = ui.notes && s.active === p.id && p.mode === 'raw'
-  const listed = React.useMemo(() => {
-    if (!preview || !m.notes.length) return m.notes
+  React.useLayoutEffect(() => {
+    if (p.mode !== 'raw' || !m.notes.length) return
+    if (!preview && !m.notes.some((n) => !n.imagesOnly && (!passages.has(n) || passages.get(n)?.pending)))
+      return
+    // Source-only mode has no mounted preview. Use inert sections so closing
+    // or saving straight from the writer also keeps the updated excerpt.
     const content = document.createElement('template')
-    content.innerHTML = '<div>' + blocks.map((b) => '<section>' + b.html + '</section>').join('') + '</div>'
-    const copies = m.notes.map((n) => ({ ...n }))
-    annotate(content.content.firstElementChild as HTMLElement, copies)
-    return copies
-  }, [preview, m.notes, blocks])
+    content.innerHTML =
+      '<div>' +
+      blocks
+        .map(
+          (b, i) => `<section class="paperBlock" data-block="${i}" data-from="${b.from}">${b.html}</section>`,
+        )
+        .join('') +
+      '</div>'
+    const view = content.content.firstElementChild as HTMLElement
+    if (preview) {
+      annotate(view, m.notes, false, blocks, docs[p.doc].text)
+      emit()
+    } else trackPassages(view, m.notes, textIndex(view), blocks, docs[p.doc].text)
+  }, [p.mode, m.notes, blocks, preview])
   const drawer = ui.notes && p.doc && (
     <NoteList
-      notes={listed}
+      notes={m.notes}
       open={(item) => {
         const n = m.notes.find((n) => n.id === item.id)
         if (!n) return
@@ -924,13 +1048,14 @@ export function useNotes(
     dismiss,
     commitTags,
     show,
+    clickMark,
     select,
     picture,
     overlay,
     drawer,
     cancelAttach,
     closePopup: () => {
-      if (!attach.current && !sel && !bubble) return false
+      if (!attach.current && !sel && !bubble && !pendingClick.current) return false
       cancelAttach()
       dismiss()
       return true
@@ -938,8 +1063,18 @@ export function useNotes(
   }
 }
 
+const noteTypes = ['全部', '标注', '标签', '心得'] as const
+type NoteType = (typeof noteTypes)[number]
+function matchesType(n: Mark, type: NoteType) {
+  if (type === '标注') return !n.memo.trim() && !n.tags.length
+  if (type === '标签') return n.tags.length > 0
+  if (type === '心得') return !!n.memo.trim()
+  return true
+}
+
 export function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => void }) {
   const [query, setQuery] = useState('')
+  const [type, setType] = useState<NoteType>('全部')
   const [tag, setTag] = useState('')
   const panel = useRef<HTMLDivElement>(null)
   const trigger = useRef(document.activeElement)
@@ -951,10 +1086,11 @@ export function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => vo
   }
   React.useLayoutEffect(() => {
     panel.current!.scrollTop = 0
-  }, [query, tag])
-  const labels = [...new Set(notes.flatMap((n) => n.tags))]
+  }, [query, tag, type])
+  const filtered = notes.filter((n) => matchesType(n, type))
+  const labels = [...new Set(filtered.flatMap((n) => n.tags))]
   const word = query.trim()
-  const visible = notes.flatMap((n) => {
+  const visible = filtered.flatMap((n) => {
     if (tag && !n.tags.includes(tag)) return []
     const quote = noteExcerpt(n.quote, word),
       memo = noteExcerpt(n.memo, word)
@@ -1001,7 +1137,7 @@ export function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => vo
       <header>
         <strong>
           私人笔记 · {visible.length}
-          {(tag || word) && ' / ' + notes.length}
+          {(type !== '全部' || tag || word) && ' / ' + notes.length}
         </strong>
         <Btn label="关闭" onClick={close}>
           <X />
@@ -1016,6 +1152,24 @@ export function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => vo
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
+        {!!notes.length && (
+          <div className="noteTypes" role="group" aria-label="笔记类型">
+            {noteTypes.map((name) => (
+              <button
+                key={name}
+                aria-pressed={type === name}
+                title={name === '标注' ? '只看没有标签和心得的标记' : undefined}
+                onClick={(e) => {
+                  setType(name)
+                  if (tag && !notes.some((n) => matchesType(n, name) && n.tags.includes(tag))) setTag('')
+                  if (e.detail) panel.current?.querySelector('input')?.focus({ preventScroll: true })
+                }}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        )}
       </header>
       {!!labels.length && (
         <div className="tagRow noteFilters">
@@ -1026,7 +1180,7 @@ export function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => vo
               aria-pressed={name === tag}
               onClick={() => setTag(name === tag ? '' : name)}
             >
-              <span>{name || '全部'}</span>
+              <span>{name || '全部标签'}</span>
             </button>
           ))}
         </div>

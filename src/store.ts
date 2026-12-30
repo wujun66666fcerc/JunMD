@@ -5,6 +5,7 @@ import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImag
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
 import { rememberReading, studyChanged } from './cloudSession'
 import { repairNotes } from './noteData'
+import { editPassages, noteHistory, passages, type NoteHistory } from './noteAnchors'
 import type { ListExit } from './writing'
 import {
   changedRange,
@@ -67,6 +68,7 @@ export type FileData = {
 }
 type Revision = { text: string; endings?: string[] }
 export type Snapshot = {
+  notes?: NoteHistory
   spans?: Span[]
   paragraphBreak?: number
   text: string
@@ -1166,6 +1168,7 @@ function shiftAnchors<T>(zoom: Record<number, T>, spans: Span[], move?: Move) {
   return Object.keys(next).length ? next : undefined
 }
 type Change = {
+  notes?: NoteHistory
   origin?: Pane
   spans?: Span[]
   projected?: boolean
@@ -1186,6 +1189,7 @@ type Change = {
 }
 export function edit(d: Doc, text: string, op: Change) {
   if (!d || d.text === text) return
+  const record = meta(d.id)
   const { from: caret, to, typing, history = true, undoCaret = caret, undoEnd, exit, move } = op
   let ranges = op.spans
   if (!ranges && move) ranges = moveSpans(move)
@@ -1203,6 +1207,7 @@ export function edit(d: Doc, text: string, op: Change) {
       !d.undo.length
     ) {
       d.undo.push({
+        notes: noteHistory(record?.notes),
         spans: reverseSpans(ranges),
         paragraphBreak: d.paragraphBreak,
         text: d.text,
@@ -1261,7 +1266,6 @@ export function edit(d: Doc, text: string, op: Change) {
     const previous = history && mapped !== d.endings && d.undo.at(-2)
     d.endings = previous && previous.endings !== null && previous.text === text ? previous.endings : mapped
   }
-  const record = meta(d.id)
   if (record?.codeZoom) record.codeZoom = shiftAnchors(record.codeZoom, spans(), move)
   if (record?.codeSize) record.codeSize = shiftAnchors(record.codeSize, spans(), move)
   if (record?.formulaZoom) record.formulaZoom = shiftAnchors(record.formulaZoom, spans(), move)
@@ -1276,6 +1280,11 @@ export function edit(d: Doc, text: string, op: Change) {
     pane.fold = Object.keys(shiftAnchors(offsets, spans(), move) ?? {}).map(Number)
   }
   const editSpans = spans()
+  if (record?.notes.length) {
+    // An external rewrite or object move has no reliable local text selection.
+    if (op.disk || move) for (const n of record.notes) passages.delete(n)
+    else editPassages(record.notes, editSpans, text, op.notes)
+  }
   if (editSpans.length === 1) {
     const trail = (d.editTrail ??= [])
     trail.push({ prev: d.text, next: text, ...editSpans[0] })
@@ -1323,6 +1332,7 @@ export function history(
   const v = (redo ? d.redo : d.undo).pop()
   if (!v) return
   ;(redo ? d.undo : d.redo).push({
+    notes: noteHistory(meta(d.id)?.notes),
     spans: reverseSpans(v.spans),
     paragraphBreak: d.paragraphBreak,
     text: d.text,
@@ -1335,6 +1345,7 @@ export function history(
     endings: d.endings,
   })
   edit(d, v.text, {
+    notes: v.notes,
     origin: p,
     spans: v.spans,
     from: 0,

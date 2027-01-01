@@ -29,7 +29,7 @@ import {
 import React, { Suspense, lazy, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
-import { Btn, drag, Modal, Welcome } from './common'
+import { Btn, Modal, resizeLayout, usePopupPosition, Welcome } from './common'
 import { OutlineButton, useOutline, type OutlineHeading } from './outline'
 import { BrowserPane } from './browserPane'
 const PdfReader = lazy(() => import('./pdfReader').then((m) => ({ default: m.PdfReader })))
@@ -297,11 +297,72 @@ export function PaneView({ p }: { p: Pane }) {
     </div>
   )
 }
+function WordCountPop({
+  anchor,
+  popRef,
+  count,
+  stats,
+}: {
+  anchor: HTMLButtonElement | null
+  popRef: React.RefObject<HTMLDivElement | null>
+  count: string
+  stats: {
+    charsAll: number
+    charsNoSpace: number
+    paragraphs: number
+    readMin: number
+    line: number
+    col: number
+    showPos: boolean
+  }
+}) {
+  usePopupPosition(
+    popRef,
+    (el) => {
+      const box = anchor!.getBoundingClientRect()
+      return { x: box.right - el.offsetWidth, y: box.top - el.offsetHeight - 6 }
+    },
+    anchor,
+  )
+  return (
+    <div className="pop wordCountPop" ref={popRef} role="dialog" aria-label="文档统计">
+      <div>
+        <span>总字数</span>
+        <b>{count}</b>
+      </div>
+      <div>
+        <span>字符（含空格）</span>
+        <b>{stats.charsAll.toLocaleString('zh-CN')}</b>
+      </div>
+      <div>
+        <span>字符（不含空格）</span>
+        <b>{stats.charsNoSpace.toLocaleString('zh-CN')}</b>
+      </div>
+      <div>
+        <span>段落 / 区块</span>
+        <b>{stats.paragraphs.toLocaleString('zh-CN')}</b>
+      </div>
+      <div>
+        <span>预计阅读</span>
+        <b>约 {stats.readMin} 分钟</b>
+      </div>
+      {stats.showPos && (
+        <div>
+          <span>源码位置</span>
+          <b>
+            第 {stats.line} 行，第 {stats.col} 列
+          </b>
+        </div>
+      )}
+    </div>
+  )
+}
 function WordCount({ blocks, text, mode: viewMode }: { blocks: Block[]; text: string; mode: string }) {
   const [open, setOpen] = useState(false)
   const [selectedWords, setSelectedWords] = useState(0)
   const total = useMemo(() => blocks.reduce((sum, b) => sum + b.words, 0), [blocks])
   const count = total.toLocaleString('zh-CN')
+  const btnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     let raf = 0
@@ -362,6 +423,7 @@ function WordCount({ blocks, text, mode: viewMode }: { blocks: Block[]; text: st
   return (
     <div className="wordCountWrap">
       <button
+        ref={btnRef}
         type="button"
         className="wordCount"
         aria-expanded={open}
@@ -370,37 +432,8 @@ function WordCount({ blocks, text, mode: viewMode }: { blocks: Block[]; text: st
       >
         {label}
       </button>
-      {open && stats && (
-        <div className="pop wordCountPop" ref={popRef} role="dialog" aria-label="文档统计">
-          <div>
-            <span>总字数</span>
-            <b>{count}</b>
-          </div>
-          <div>
-            <span>字符（含空格）</span>
-            <b>{stats.charsAll.toLocaleString('zh-CN')}</b>
-          </div>
-          <div>
-            <span>字符（不含空格）</span>
-            <b>{stats.charsNoSpace.toLocaleString('zh-CN')}</b>
-          </div>
-          <div>
-            <span>段落 / 区块</span>
-            <b>{stats.paragraphs.toLocaleString('zh-CN')}</b>
-          </div>
-          <div>
-            <span>预计阅读</span>
-            <b>约 {stats.readMin} 分钟</b>
-          </div>
-          {stats.showPos && (
-            <div>
-              <span>源码位置</span>
-              <b>
-                第 {stats.line} 行，第 {stats.col} 列
-              </b>
-            </div>
-          )}
-        </div>
+      {open && stats && btnRef.current && (
+        <WordCountPop anchor={btnRef.current} popRef={popRef} count={count} stats={stats} />
       )}
     </div>
   )
@@ -3503,16 +3536,15 @@ function Reader({
         {isEdit && !raw && !live && !d.missing && (
           <div
             className="editDivider"
-            title="拖动调整编辑与预览宽度"
+            title="拖动调整编辑与预览宽度，双击均分"
+            onDoubleClick={() => setRatio(0.5)}
             onPointerDown={(e) => {
               const start = ratio,
                 width = e.currentTarget.parentElement!.clientWidth
-              drag(
+              resizeLayout(
                 e,
-                (_x, _y, dx) => setRatio(Math.max(0.22, Math.min(0.78, start + dx / width))),
-                (cancel) => {
-                  if (cancel) setRatio(start)
-                },
+                (dx) => setRatio(Math.max(0.22, Math.min(0.78, start + dx / width))),
+                () => setRatio(start),
               )
             }}
           />

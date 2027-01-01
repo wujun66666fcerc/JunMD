@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { reportProfile } from './qaProfiles.mjs'
+import { releaseProfile, reportProfile } from './qaProfiles.mjs'
 const qa = path.resolve('.build', 'qa')
 const batch = process.send && process.env.JUNMD_QA_BATCH
 export const root = batch && /^run-[a-zA-Z0-9]{6}\/\d+$/.test(batch) ? path.join(qa, batch) : qa
@@ -94,7 +94,8 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
   phase('launch ' + process.version + ' libuv ' + process.versions.uv)
   const home = path.join(root, profile)
   const folder = path.join(home, 'WebView')
-  if (root !== qa && !process.env.JUNMD_QA_KEEP_WEBVIEW && !fs.existsSync(folder)) owned.add(folder)
+  const profiles = []
+  if (!process.env.JUNMD_QA_KEEP_WEBVIEW && !fs.existsSync(folder)) owned.add(folder)
   // Unrelated scenarios start with onboarding already seen, like a returning reader.
   const marker = path.join(home, 'tour-version')
   if (!tour && !fs.existsSync(marker)) {
@@ -132,7 +133,11 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
       if (url && url !== previous) {
         phase('connecting to WebView')
         const connected = await chromium.connectOverCDP(url, { timeout: 8000 })
-        if (owned.has(folder)) process.send(await reportProfile(connected, folder))
+        if (owned.has(folder)) {
+          const report = await reportProfile(connected, folder)
+          if (process.send) process.send(report)
+          else profiles.push(report)
+        }
         previous = url
         phase('connected to WebView')
         return connected
@@ -185,6 +190,11 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
       await delay(350)
       await page.screenshot({ path: path.join(qa, name + '.png') })
     }
+    const releaseLocal = async () => {
+      if (process.send || process.env.JUNMD_QA_KEEP_WEBVIEW || !profiles.length) return
+      const pending = profiles.splice(0)
+      for (const report of pending) await releaseProfile(report)
+    }
     const quit = async (crash = false) => {
       phase(crash ? 'simulate interruption' : 'test cleanup')
       if (child.exitCode === null) {
@@ -194,6 +204,7 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
       await browser.close().catch(() => {})
       for (let i = 0; i < 30 && child.exitCode === null; i++) await delay(100)
       if (child.exitCode === null) child.kill()
+      await releaseLocal()
     }
     return {
       page,
@@ -211,6 +222,9 @@ export async function launch(args = [], profile = 'profile', { tour = false } = 
   } catch (e) {
     if (child.pid && child.exitCode === null) child.kill()
     if (browser) await browser.close()
+    if (!process.send && !process.env.JUNMD_QA_KEEP_WEBVIEW && profiles.length) {
+      for (const report of profiles.splice(0)) await releaseProfile(report)
+    }
     throw e
   }
 }

@@ -2,11 +2,15 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { auditProfiles, identify, reportProfile } from './qaProfiles.mjs'
+import { auditProfiles, identify, releaseProfile, reportProfile } from './qaProfiles.mjs'
 
 test('recycle only verified new WebView data for successful, stopped isolated sessions', async (t) => {
   const batch = auditProfiles()
   const other = auditProfiles()
+  t.after(() => {
+    fs.rmSync(batch.root, { recursive: true, force: true })
+    fs.rmSync(other.root, { recursive: true, force: true })
+  })
   const writeProfile = (name, root = batch.root) => {
     const home = path.join(root, name)
     const web = path.join(home, 'WebView')
@@ -24,7 +28,9 @@ test('recycle only verified new WebView data for successful, stopped isolated se
   const external = writeProfile('elsewhere', other.root)
   const linked = writeProfile('linked')
   fs.symlinkSync(path.dirname(external), path.join(linked, 'junction'), 'junction')
-  t.after(() => fs.unlinkSync(path.join(linked, 'junction')))
+  t.after(() => {
+    if (fs.existsSync(path.join(linked, 'junction'))) fs.unlinkSync(path.join(linked, 'junction'))
+  })
   // A finished process, a profile reused by another still-active instance,
   // a missing process list and an unclaimed pre-existing directory.
   const stopped = 2147483646
@@ -36,9 +42,18 @@ test('recycle only verified new WebView data for successful, stopped isolated se
   batch.remember({ ...identify(wrong, [stopped]), identity: 'different' })
   const result = await batch.release(0)
   assert.equal(result, 1)
+  assert.equal(await batch.release(0), 0)
   assert(!fs.existsSync(fresh))
   for (const file of ['workspace.json', 'sample.md'])
     assert(fs.existsSync(path.join(path.dirname(fresh), file)))
   for (const dir of [busy, existing, wrong, bad, external, linked])
     assert.equal(fs.readFileSync(path.join(dir, 'cache'), 'utf8'), 'generated')
+
+  const single = writeProfile('single', other.root)
+  assert.equal(await releaseProfile(identify(single, [process.pid]), 0), false)
+  assert(fs.existsSync(single))
+  assert.equal(await releaseProfile(identify(linked, [stopped]), 0), false)
+  assert(fs.existsSync(linked))
+  assert.equal(await releaseProfile(identify(single, [stopped]), 0), true)
+  assert(!fs.existsSync(single))
 })

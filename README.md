@@ -35,13 +35,13 @@
 
 ## 安装与上手
 
-1. 下载 [JunMD 1.13.0 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.13.0/JunMD-Setup-1.13.0-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.13.0/JunMD-Setup-1.13.0-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
+1. 下载 [JunMD 1.13.1 安装包](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.13.1/JunMD-Setup-1.13.1-x64.exe)。发布页同时提供 [SHA-256 校验文件](https://github.com/wujun66666fcerc/JunMD-Releases/releases/download/v1.13.1/JunMD-Setup-1.13.1-x64.exe.sha256)。安装包暂无 Windows 代码签名，请从官方发布页获取。
 2. 运行安装包，选择「快速安装」或指定目录。运行需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。缺少合适的 WebView2 时，安装向导会联网补装。
 3. 按 `Ctrl+O` 打开本地文档，或按 `Ctrl+N` 新建。双击正文开始写作，再双击回到阅读并保存。首次启动的交互引导可以用示例文档练习这些操作。
 
 升级时先保存并退出旧版本，沿用原目录安装即可。安装版默认检查官方更新，可以在「设置中心 → 关于与更新」关闭。更新前会验证清单签名、安装包版本和 SHA-256。
 
-**建议更新至 1.13.0。** 大幅提升超长文档打开、分栏与原位编辑流畅度，并精简启动资源；新增命令面板、斜杠插入、GFM 提示框、40 种代码语言按需高亮、代码折行开关、字数统计浮窗、跟随系统主题、字体预设、移至回收站、多词全库搜索与批注 Markdown 导出；修复输入法、PDF/HTML 阅读、分栏滚动与桌面宿主等多处根因问题。
+**建议更新至 1.13.1。** 拖动文档库、章节大纲、分栏与对照分隔条时，正文、滚动条与页边心得气泡实时同步渲染并支持双击恢复默认或均分；统一全界面克制微动效与层级反馈，长文拖动保持流畅；修复大纲筛选框、命令面板、字体预设等控件边框缺失、窄窗侧栏上限偏差及分栏字数浮窗错位。
 
 在文档库点「多选」即可批量复制、删除或加入[坚果云同步](docs/使用说明.md#云端同步)。在「设置中心 → 云端同步 → 云端文档」中可以分别管理本机文件和云端副本。在另一台电脑连接同一目录，就能沿用原来的分类，接着上次的位置阅读和编辑。支持同步笔记和标签。最后一台电脑删除原件后，可在 7 天内恢复。请将各台电脑都更新到 1.10.1 或以上版本。
 
@@ -88,7 +88,7 @@
 
 ## 从源码运行
 
-在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.13.0) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
+在 Windows 11 x64 上准备 Node.js 24、npm、Windows PowerShell 和上面列出的运行环境。下载 [对应版本源码](https://github.com/wujun66666fcerc/JunMD/releases/tag/v1.13.1) 解压，或克隆本仓库。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell
 npm.cmd ci --cache .build/npm --no-audit --no-fund

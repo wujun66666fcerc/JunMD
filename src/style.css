@@ -15,7 +15,13 @@
   --type-pdf: #b84a39;
   --type-html: #2f6db5;
   --type-web: #1d7569;
-  --shadow: 0 10px 38px #162e3818, 0 2px 6px #162e380c;
+  --shadow:
+    0 12px 32px #162e3816,
+    0 2px 8px #162e380d,
+    0 0 0 1px color-mix(in srgb, var(--edge) 60%, transparent);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.25, 1);
+  --dur-fast: 110ms;
+  --dur-med: 150ms;
   font:
     14px/1.55 'Segoe UI Variable Text',
     'Microsoft YaHei UI',
@@ -42,7 +48,7 @@
   --type-pdf: #f08a7a;
   --type-html: #7bb4f0;
   --type-web: #78d9c6;
-  --shadow: 0 10px 40px #0005;
+  --shadow: 0 14px 36px #00000066, 0 2px 8px #00000040;
 }
 :root[data-theme='warm'] {
   --bg: #fffae9;
@@ -119,8 +125,11 @@ button {
   white-space: nowrap;
   padding: 6px 11px;
   transition:
-    background 0.14s,
-    color 0.14s;
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
 }
 button:hover {
   background: var(--hover);
@@ -160,6 +169,23 @@ select {
   background: var(--bg);
   padding: 8px 10px;
   min-width: 0;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+input:not(
+    [type='checkbox'],
+    [type='range'],
+    .global header input,
+    .find input,
+    .paletteInputWrap input,
+    .tagEditor .tagField input
+  ):focus,
+textarea:not(.writer, .marginEdit textarea):focus,
+select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  outline: none;
 }
 input[type='range'],
 input[type='checkbox'] {
@@ -188,10 +214,17 @@ button.danger {
   color: var(--soft);
   flex: none;
 }
+.btn > svg {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.btn:active:not(:disabled) > svg {
+  transform: scale(0.92);
+}
 .btn.on,
 .btn.on:hover {
   color: var(--accent);
   background: var(--tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .historyBtn:disabled {
   pointer-events: auto;
@@ -206,7 +239,7 @@ button.danger {
   border: 1px solid var(--edge);
   border-radius: 6px;
   background: var(--raised);
-  box-shadow: 0 2px 9px #1423271c;
+  box-shadow: 0 4px 12px #1423271e;
   color: var(--ink);
   font-size: 12px;
   padding: 5px 9px;
@@ -214,6 +247,15 @@ button.danger {
   pointer-events: none;
   overflow-wrap: anywhere;
   user-select: none;
+  transition: opacity 95ms var(--ease-out);
+}
+.controlHint:popover-open {
+  opacity: 1;
+}
+@starting-style {
+  .controlHint:popover-open {
+    opacity: 0;
+  }
 }
 header,
 .multi,
@@ -299,6 +341,10 @@ div.filename {
 .filename svg {
   width: 14px !important;
   color: var(--muted);
+  transition: transform var(--dur-med) var(--ease-out);
+}
+.filename[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 .spacer {
   flex: 1;
@@ -309,6 +355,7 @@ div.filename {
   height: 29px;
   padding: 0 12px;
   gap: 6px;
+  border: 1px solid var(--edge);
 }
 .sourceToggle .lucide {
   width: 15px;
@@ -318,6 +365,7 @@ div.filename {
 .sourceToggle.on:hover {
   color: var(--accent);
   background: var(--tint);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
   font-weight: 600;
 }
 .welcome {
@@ -418,21 +466,38 @@ div.filename {
   height: 1px;
   cursor: row-resize;
 }
+.split > i::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.split > i:hover::before,
+.split > i.adjusting::before {
+  opacity: 1;
+}
+.split > i.row:hover::before,
+.split > i.row.adjusting::before {
+  inset-inline: -0.5px;
+}
+.split > i.column:hover::before,
+.split > i.column.adjusting::before {
+  inset-block: -0.5px;
+}
 .split > i:after {
   content: '';
   position: absolute;
   inset: -3px;
 }
-.split > i.adjusting,
-.sizer.adjusting {
-  background: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-  will-change: transform;
+.split > i.adjusting {
   z-index: 12;
 }
-.split > i:hover,
-.sizer:hover {
-  background: var(--accent);
+.split > i.adjusting::before {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  transition: none;
 }
 .sidebar,
 .treeCarry {
@@ -564,19 +629,52 @@ div.filename {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 4px;
-  z-index: 3;
+  width: 6px;
+  z-index: 4;
   cursor: col-resize;
-  transition: background 0.2s;
+  touch-action: none;
+}
+.sizer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.sizer:hover::before {
+  opacity: 1;
+  transition-delay: 50ms;
+}
+.sizer.adjusting {
+  z-index: 12;
+}
+.sizer.adjusting::before {
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  transition: none;
 }
 .left .sizer {
-  right: -2px;
+  right: -3px;
 }
 .right .sizer {
-  left: -2px;
+  left: -3px;
 }
 .draggingLayout {
   user-select: none;
+}
+body.draggingLayout.draggingCol,
+body.draggingLayout.draggingCol * {
+  cursor: col-resize !important;
+}
+body.draggingLayout.draggingRow,
+body.draggingLayout.draggingRow * {
+  cursor: row-resize !important;
 }
 .dragging {
   user-select: none;
@@ -616,7 +714,9 @@ div.filename {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.12s;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
   font-size: 13px;
 }
 .dockZone span {
@@ -658,6 +758,9 @@ div.filename {
   border-radius: 6px;
   gap: 7px;
   margin: 1px 0;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
 }
 
 .treeRow {
@@ -742,6 +845,10 @@ div.filename {
   background: var(--tint);
   color: var(--accent);
   font-weight: 600;
+}
+.treeRow.current,
+.heading.current {
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .treeRow.batch:not(:focus-visible, [data-lifted]) {
   outline: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
@@ -872,6 +979,9 @@ div.filename {
   opacity: 0;
   width: 22px;
   height: 24px;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
 }
 .treeRow:is(:hover, :focus-within) .hover,
 .treeRow .hover[aria-expanded='true'] {
@@ -998,14 +1108,14 @@ div.filename {
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: var(--text);
+  color: var(--ink);
   font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
 .welcomeRecent button:hover {
   background: var(--hover);
-  border-color: var(--line);
+  border-color: var(--edge);
 }
 .welcomeRecent button b {
   font-weight: 500;
@@ -1038,14 +1148,14 @@ dialog.paletteDialog > div > header {
   align-items: center;
   gap: 8px;
   padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--edge);
   color: var(--muted);
 }
 .paletteInputWrap input {
   flex: 1;
   border: 0;
   background: transparent;
-  color: var(--text);
+  color: var(--ink);
   font-size: 14px;
   outline: none;
   padding: 0;
@@ -1071,17 +1181,22 @@ dialog.paletteDialog > div > header {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--text);
+  color: var(--ink);
   font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
 .paletteItem.active {
-  background: var(--hover);
+  background: var(--tint);
+  color: var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .paletteItem svg {
   flex: none;
   color: var(--muted);
+}
+.paletteItem.active svg {
+  color: var(--accent);
 }
 .paletteTitle {
   font-weight: 500;
@@ -1106,14 +1221,15 @@ dialog.paletteDialog > div > header {
   border-radius: 4px;
   background: var(--panel);
   color: var(--muted);
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
+  box-shadow: 0 1px 0 var(--edge);
 }
 .paletteHint {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
   padding: 8px 14px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--edge);
   color: var(--muted);
   font-size: 11px;
 }
@@ -1165,6 +1281,10 @@ dialog.paletteDialog > div > header {
   background: var(--panel);
   color: var(--soft);
   gap: 1px;
+  transition:
+    background-color var(--dur-med) var(--ease-out),
+    color var(--dur-med) var(--ease-out),
+    box-shadow var(--dur-med) var(--ease-out);
 }
 .paneTitle > .paneTab {
   justify-content: flex-start;
@@ -1206,7 +1326,7 @@ body.movingPane::after {
   white-space: nowrap;
   text-overflow: ellipsis;
   border: 1px solid var(--edge);
-  border-radius: 5px;
+  border-radius: 8px;
   background: var(--panel);
   box-shadow: var(--shadow);
   pointer-events: none;
@@ -2002,13 +2122,30 @@ hr {
   touch-action: none;
   z-index: 2;
 }
+.editDivider::before {
+  content: '';
+  position: absolute;
+  inset: 0 -0.5px;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
 .editDivider:after {
   content: '';
   position: absolute;
   inset: 0 -3px;
 }
-.editDivider:hover {
-  background: var(--accent);
+.editDivider:hover::before,
+.editDivider.adjusting::before {
+  opacity: 1;
+}
+.editDivider.adjusting {
+  z-index: 12;
+}
+.editDivider.adjusting::before {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  transition: none;
 }
 .sourceScroll,
 .scroll {
@@ -2105,22 +2242,21 @@ textarea.writer {
   width: 100%;
   padding-block: 2px;
   will-change: transform;
-  will-change: transform;
 }
 .rail > div:before {
   content: '';
   display: block;
   height: 100%;
-  width: 7px;
+  width: 6px;
   margin: auto;
-  border-radius: 6px;
+  border-radius: 999px;
   background: var(--thumb-idle);
   transition:
-    width 0.12s,
-    background 0.12s;
+    width 120ms var(--ease-out),
+    background-color 120ms var(--ease-out);
 }
 .rail:is(:hover, .held, :focus-visible:not([data-pointer])) > div:before {
-  width: 11px;
+  width: 10px;
   background: var(--thumb-hover);
 }
 .sheet > .scroller:focus-visible ~ .rail > div:before,
@@ -2256,17 +2392,16 @@ button.wordCount {
   margin-right: 0;
 }
 button.wordCount:hover {
-  color: var(--text);
+  color: var(--ink);
 }
 .wordCountPop {
   position: fixed;
-  right: 16px;
-  bottom: 34px;
   min-width: 210px;
-  padding: 10px 12px;
+  padding: 10px 13px;
   display: grid;
-  gap: 6px;
+  gap: 7px;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   z-index: 60;
 }
 .wordCountPop > div {
@@ -2281,7 +2416,7 @@ button.wordCount:hover {
   padding: 4px 10px;
   font-size: 11px;
   color: var(--muted);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--edge);
 }
 .pop.blocks button.active {
   background: var(--hover);
@@ -2433,6 +2568,14 @@ dialog {
   position: fixed;
   z-index: 15;
 }
+.pop {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+@starting-style {
+  .pop {
+    opacity: 0;
+  }
+}
 .menu {
   width: max-content;
   max-width: calc(100vw - 16px);
@@ -2440,10 +2583,14 @@ dialog {
   max-height: min(90vh, calc(100vh - 16px));
   overscroll-behavior: contain;
   overflow: auto;
+  padding: 5px;
   z-index: 70;
 }
 .menu button[data-danger] {
   color: var(--red);
+}
+.menu button[data-danger]:hover {
+  background: color-mix(in srgb, var(--red) 10%, transparent);
 }
 .menu button:disabled {
   pointer-events: auto;
@@ -2487,6 +2634,18 @@ dialog {
 dialog.large {
   width: 85vw;
   max-width: 1200px;
+}
+dialog[open] {
+  transition: opacity var(--dur-med) var(--ease-out);
+}
+dialog[open]::backdrop {
+  transition: opacity var(--dur-med) var(--ease-out);
+}
+@starting-style {
+  dialog[open],
+  dialog[open]::backdrop {
+    opacity: 0;
+  }
 }
 dialog::backdrop,
 .searchShade {
@@ -2688,48 +2847,51 @@ footer button {
 }
 .fontPresets button {
   padding: 5px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 6px;
-  background: transparent;
-  color: var(--text);
+  background: var(--bg);
+  color: var(--ink);
   font-size: 12px;
   cursor: pointer;
 }
 .fontPresets button[aria-pressed='true'] {
-  background: var(--hover);
+  background: var(--tint);
   border-color: var(--accent);
   color: var(--accent);
+  font-weight: 600;
 }
 .outlineTools {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--edge);
 }
 .outlineTools input {
   flex: 1;
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text);
+  height: 28px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
   font-size: 12px;
-  padding: 3px 6px;
+  padding: 0 8px;
 }
 .outlineFoldBtn {
   flex: none;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
+  height: 28px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--soft);
   font-size: 11px;
-  padding: 3px 6px;
+  padding: 0 8px;
   cursor: pointer;
 }
 .outlineFoldBtn:hover {
   background: var(--hover);
-  color: var(--text);
+  color: var(--ink);
 }
 .heading[data-level='1'] > button:last-child {
   font-weight: 650;
@@ -2744,17 +2906,18 @@ footer button {
   opacity: 0.82;
 }
 .libraryFilter {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--edge);
 }
 .libraryFilter input {
   width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text);
+  height: 28px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
   font-size: 12px;
-  padding: 4px 8px;
+  padding: 0 8px;
 }
 .treeRow .noteBadge,
 .noteBadge {
@@ -2768,6 +2931,10 @@ footer button {
   text-align: center;
   color: var(--muted);
   background: var(--hover);
+}
+.treeRow.current .noteBadge {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
 }
 .pdfIndexPill {
   border: 1px solid var(--accent);
@@ -2882,6 +3049,18 @@ footer button {
   padding: 10px 20px;
   pointer-events: none;
   border-radius: 9px;
+  transition:
+    opacity var(--dur-med) var(--ease-out),
+    transform var(--dur-med) var(--ease-out);
+}
+@starting-style {
+  .toast {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  .toastStack .toast {
+    transform: translateY(6px);
+  }
 }
 .preferences,
 .notelist {
@@ -2954,6 +3133,14 @@ footer button {
   height: 40px;
   border: 1px solid var(--edge);
   border-radius: 7px;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.themes button:hover span {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--edge));
 }
 .themes button.selected span {
   outline: 2px solid var(--accent);
@@ -3450,8 +3637,11 @@ canvas.findTab {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
+    animation: none !important;
   }
 }
 
@@ -3597,6 +3787,9 @@ canvas.findTab {
   background: var(--memo-edge);
   opacity: 0.46;
   border-radius: 3px;
+  transition:
+    opacity 120ms var(--ease-out),
+    background-color 120ms var(--ease-out);
 }
 .marginOrigin {
   width: 16px;
@@ -3611,6 +3804,10 @@ canvas.findTab {
   border-radius: 50%;
   background: var(--raised);
   border: 1.5px solid var(--memo-edge);
+  transition:
+    opacity 120ms var(--ease-out),
+    background-color 120ms var(--ease-out),
+    border-color 120ms var(--ease-out);
 }
 .marginEntry[data-linked] .marginGrip::after,
 .marginOrigin:is(:hover, :focus-visible)::after,

@@ -178,7 +178,6 @@ function LayoutView({ layout }: { layout: Layout }) {
               () => {
                 l.ratio = old
               },
-              (dx, dy) => (next(dx, dy) - old) * span,
             )
           }}
         />,

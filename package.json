@@ -1,12 +1,13 @@
 {
   "name": "junmd",
-  "version": "1.13.0",
+  "version": "1.13.1",
   "author": "JunMD contributors",
   "license": "MIT",
   "repository": "https://github.com/wujun66666fcerc/JunMD.git",
   "private": true,
   "type": "module",
   "scripts": {
+    "clean:qa": "node tests/cleanQa.mjs",
     "build": "tsc --noEmit && node build.mjs",
     "package": "npm run build && node installer/build.mjs",
     "share": "npm test && npm run build && npm run audit:cloud && npm run audit:editor && npm run audit:updates && node installer/build.mjs --share",

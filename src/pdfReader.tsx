@@ -292,14 +292,28 @@ export function PdfReader({
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
+    let pendingResize = false
     const update = () => {
+      if (document.body.classList.contains('draggingLayout')) {
+        pendingResize = true
+        return
+      }
       setContainerWidth(el.clientWidth)
       setContainerHeight(el.clientHeight)
+    }
+    const onResizeEnd = () => {
+      if (!pendingResize) return
+      pendingResize = false
+      update()
     }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(el)
-    return () => observer.disconnect()
+    window.addEventListener('junmd:layout-resize-end', onResizeEnd)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('junmd:layout-resize-end', onResizeEnd)
+    }
   }, [])
 
   // Load PDF document lazily. Reload cleanly if the external file hash changes.

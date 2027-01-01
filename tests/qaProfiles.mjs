@@ -44,6 +44,32 @@ function ordinary(folder) {
   return true
 }
 
+// Remove one verified WebView directory after its recorded processes stop.
+// Never follow a junction or touch anything outside .build/qa.
+export async function releaseProfile(report, wait = 8500) {
+  const { folder, identity, pids } = report ?? {}
+  if (typeof folder !== 'string' || !path.isAbsolute(folder) || path.basename(folder) !== 'WebView') return false
+  if (!Array.isArray(pids) || !pids.length || pids.some((id) => !Number.isInteger(id) || id <= 0)) return false
+  const qaRoot = path.resolve('.build', 'qa')
+  const rel = path.relative(qaRoot, folder)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
+  const busy = () => pids.some(running)
+  const until = Date.now() + wait
+  while (Date.now() < until && busy()) await delay(150)
+  if (busy()) return false
+  try {
+    const canonicalRoot = fs.realpathSync.native(qaRoot)
+    const expected = path.join(canonicalRoot, rel)
+    if (fs.realpathSync.native(folder) !== expected || fs.lstatSync(folder).isSymbolicLink()) return false
+    if (!ordinary(folder) || identify(folder, []).identity !== identity) return false
+    fs.rmSync(folder, { recursive: true })
+    return true
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('QA browser data retained', error.code)
+    return false
+  }
+}
+
 // One fresh directory per editor suite. Never discover or recycle old
 // sessions by scanning .build, and never follow a junction out of the suite.
 export function auditProfiles() {
@@ -81,6 +107,7 @@ export function auditProfiles() {
         if (fs.realpathSync.native(folder) !== expected || fs.lstatSync(folder).isSymbolicLink()) continue
         if (!ordinary(folder) || identify(folder, []).identity !== entry.identity) continue
         fs.rmSync(folder, { recursive: true })
+        sessions.delete(folder)
         removed++
       } catch (error) {
         if (error.code !== 'ENOENT') console.warn('QA browser data retained', error.code)

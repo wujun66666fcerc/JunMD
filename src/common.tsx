@@ -151,6 +151,8 @@ export function Modal({
       n.close()
       requestAnimationFrame(() => {
         if (document.querySelector('dialog[open]')) return
+        const now = document.activeElement
+        if (now && now !== document.body && now !== document.documentElement && now.isConnected) return
         if (opener && opener.isConnected && opener !== document.body) opener.focus({ preventScroll: true })
         else {
           const p = active()
@@ -478,29 +480,16 @@ export function trackPointer(
   return { abort, signal: lifetime.signal }
 }
 
-// Hold the line width of large documents while the divider follows the
-// pointer. Clip within the moving pane, then rewrap once on release.
+// Update layout geometry in real time during drags while locking the global
+// resize cursor. Background layout measurements listen for the end event.
 export function resizeLayout(
   e: React.PointerEvent,
   update: (dx: number, dy: number) => void,
   cancel: () => void,
-  preview: (dx: number, dy: number) => number,
 ) {
   const handle = e.currentTarget as HTMLElement
-  // On very large sheets even clipping a moving surface costs multiple
-  // frames. Move only the exact divider and commit the new bounds on release.
-  const guide = !!document.querySelector('.paneSlot:not([hidden]) .paperGroup:nth-child(76)')
-  const vertical = handle.classList.contains('column')
-  const held = guide
-    ? []
-    : Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '.paneSlot:not([hidden]) :is(.sheets:has(.paperGroup:nth-child(16)),.pdfRoot,.htmlRoot)',
-        ),
-        (el) => ({ el, width: el.getBoundingClientRect().width }),
-      )
-  for (const { el, width } of held) el.style.width = width + 'px'
-  document.body.classList.add('draggingLayout')
+  const axisClass = handle.classList.contains('column') ? 'draggingRow' : 'draggingCol'
+  document.body.classList.add('draggingLayout', axisClass)
   handle.classList.add('adjusting')
   const x = e.clientX,
     y = e.clientY
@@ -514,19 +503,16 @@ export function resizeLayout(
       dy = b
       frame ||= requestAnimationFrame(() => {
         frame = 0
-        if (guide)
-          handle.style.transform = (vertical ? 'translateY(' : 'translateX(') + preview(dx, dy) + 'px)'
-        else update(dx, dy)
+        update(dx, dy)
       })
     },
     (release) => {
       cancelAnimationFrame(frame)
-      handle.style.transform = ''
       handle.classList.remove('adjusting')
       if (release) update(release.clientX - x, release.clientY - y)
       else cancel()
-      for (const { el } of held) el.style.width = ''
-      document.body.classList.remove('draggingLayout')
+      document.body.classList.remove('draggingLayout', 'draggingCol', 'draggingRow')
+      window.dispatchEvent(new Event('junmd:layout-resize-end'))
       change()
     },
   )
@@ -817,6 +803,11 @@ export function Sidebar({
       {!dismiss && (
         <div
           className="sizer"
+          title="拖动调整宽度，双击恢复默认"
+          onDoubleClick={() => {
+            target.width = p ? 220 : 242
+            change()
+          }}
           onPointerDown={(e) => {
             const panel = e.currentTarget.parentElement!
             const width = panel.getBoundingClientRect().width
@@ -825,14 +816,16 @@ export function Sidebar({
               target.width = w
               panel.style.width = w + 'px'
             }
-            const limit = Math.min(520, panel.parentElement!.clientWidth * 0.29)
+            const rawMax = getComputedStyle(panel).maxWidth
+            const parentW = panel.parentElement!.clientWidth
+            const maxPx = rawMax.endsWith('%') ? (parentW * parseFloat(rawMax)) / 100 : parseFloat(rawMax)
+            const limit = Math.min(520, Number.isFinite(maxPx) && maxPx > 0 ? maxPx : parentW * 0.29)
             const direction = side === 'left' ? 1 : -1
             const next = (dx: number) => Math.min(limit, Math.max(102, width + direction * dx))
             resizeLayout(
               e,
               (dx) => resize(dx === 0 ? initial : next(dx)),
               () => resize(initial),
-              (dx) => (next(dx) - width) * direction,
             )
           }}
         />

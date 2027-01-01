@@ -1,6 +1,7 @@
 import './qaRuntime.mjs'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
+import fs from 'node:fs'
 import path from 'node:path'
 import { auditProfiles } from './qaProfiles.mjs'
 
@@ -196,18 +197,28 @@ const cases = requested.length ? checks.filter((check) => requested.includes(che
 const batch = auditProfiles()
 console.log('Editor suite', cases.length, path.relative('.', batch.root))
 const start = Date.now()
-for (const [index, check] of cases.entries()) {
-  const [name, ...args] = check.split(' ')
-  console.log('[' + (index + 1) + '/' + cases.length + '] ' + check)
-  const child = fork(path.join('tests', name + '.mjs'), args, {
-    env: { ...process.env, JUNMD_QA_BATCH: path.basename(batch.root) + '/' + (index + 1) },
-    windowsHide: true,
-  })
-  child.on('message', batch.remember)
-  const [code, signal] = await once(child, 'exit')
-  if (code !== 0) throw Error(check + ' failed ' + (signal ?? code))
+let removed = 0
+let passed = false
+try {
+  for (const [index, check] of cases.entries()) {
+    const [name, ...args] = check.split(' ')
+    console.log('[' + (index + 1) + '/' + cases.length + '] ' + check)
+    const child = fork(path.join('tests', name + '.mjs'), args, {
+      env: { ...process.env, JUNMD_QA_BATCH: path.basename(batch.root) + '/' + (index + 1) },
+      windowsHide: true,
+    })
+    child.on('message', batch.remember)
+    const [code, signal] = await once(child, 'exit')
+    removed += await batch.release()
+    if (code !== 0) throw Error(check + ' failed ' + (signal ?? code))
+  }
+  passed = true
+} finally {
+  removed += await batch.release()
+  if (passed && !process.env.JUNMD_QA_KEEP_WEBVIEW) {
+    fs.rmSync(batch.root, { recursive: true, force: true })
+  }
 }
-const removed = await batch.release()
 console.log(
   'PASS editor suite in seconds',
   Math.round((Date.now() - start) / 1000),

@@ -252,6 +252,7 @@ function measureInBackground(
   // and scrollIntoView. Preserve the line at the viewport midpoint even
   // when a preceding group expands from an estimated to a measured size.
   const measured = new ResizeObserver((entries) => {
+    if (document.body.classList.contains('draggingLayout')) return
     const middle = scroller.getBoundingClientRect().top + scroller.clientHeight / 2
     let delta = 0
     for (const entry of entries) {
@@ -378,10 +379,25 @@ function measureInBackground(
     pause()
   }
 
+  let pendingResize = false
+  let latestWidth = 0
   const first = root.querySelector<HTMLElement>(':scope > .paperGroup[data-static]')
   if (first) start(first.getBoundingClientRect().width)
-  const observer = new ResizeObserver(([entry]) => start(entry.contentRect.width))
+  const observer = new ResizeObserver(([entry]) => {
+    if (document.body.classList.contains('draggingLayout')) {
+      latestWidth = entry.contentRect.width
+      pendingResize = true
+      cancel()
+      return
+    }
+    start(entry.contentRect.width)
+  })
   observer.observe(root)
+  const onResizeEnd = () => {
+    if (!pendingResize || latestWidth <= 0) return
+    pendingResize = false
+    start(latestWidth)
+  }
   const groupObserver = new MutationObserver(() => {
     if (!root.isConnected || last <= 0) return
     const nextGroups = getGroups()
@@ -411,6 +427,7 @@ function measureInBackground(
   window.addEventListener('keydown', pause, opts)
   window.addEventListener('beforeinput', pause, opts)
   window.addEventListener('pointerdown', pause, opts)
+  window.addEventListener('junmd:layout-resize-end', onResizeEnd, { signal: events.signal })
   return () => {
     cancel()
     observer.disconnect()

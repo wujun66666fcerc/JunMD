@@ -22,6 +22,8 @@ sealed class BrowserHost
     Task<CoreWebView2Environment> creatingEnv;
     readonly Dictionary<string, WebView2> views = new Dictionary<string, WebView2>(StringComparer.Ordinal);
     readonly Dictionary<string, string> pending = new Dictionary<string, string>(StringComparer.Ordinal);
+    readonly Dictionary<string, long> pendingGen = new Dictionary<string, long>(StringComparer.Ordinal);
+    long nextOpenGen;
 
     public BrowserHost(Form owner, Action<object> emit)
     {
@@ -86,19 +88,24 @@ sealed class BrowserHost
                 view.CoreWebView2.Navigate(url);
             return true;
         }
+        long gen = ++nextOpenGen;
         pending[id] = url;
+        pendingGen[id] = gen;
         try
         {
             var env = await EnsureEnv();
-            if (owner.IsDisposed || !pending.ContainsKey(id)) return false;
+            long activeGen;
+            if (owner.IsDisposed || !pendingGen.TryGetValue(id, out activeGen) || activeGen != gen) return false;
             view = new WebView2 { Visible = false, Bounds = new Rectangle(0, 0, 100, 100) };
             owner.Controls.Add(view);
             view.BringToFront();
             views[id] = view;
             await view.EnsureCoreWebView2Async(env);
-            if (owner.IsDisposed || !views.ContainsKey(id))
+            WebView2 currentView;
+            if (owner.IsDisposed || !views.TryGetValue(id, out currentView) || currentView != view)
             {
-                view.Dispose();
+                try { owner.Controls.Remove(view); } catch { }
+                try { view.Dispose(); } catch { }
                 return false;
             }
             var core = view.CoreWebView2;
@@ -147,12 +154,18 @@ sealed class BrowserHost
             view.KeyDown += (s, e) => {
                 bool ctrl = e.Control;
                 bool shift = e.Shift;
+                bool alt = e.Alt;
                 var key = e.KeyCode;
                 string shortcut = null;
-                if (ctrl && shift && key == Keys.L) shortcut = "library";
-                else if (ctrl && shift && key == Keys.F) shortcut = "search";
-                else if (ctrl && key == Keys.Oemcomma) shortcut = "settings";
-                else if (!ctrl && !shift && key == Keys.F11) shortcut = "focus";
+                if (ctrl && !shift && !alt && key == Keys.L) shortcut = "url";
+                else if (ctrl && !shift && !alt && key == Keys.W) shortcut = "close";
+                else if (ctrl && shift && !alt && key == Keys.P) shortcut = "commandPalette";
+                else if (ctrl && shift && !alt && key == Keys.L) shortcut = "library";
+                else if (ctrl && shift && !alt && key == Keys.F) shortcut = "search";
+                else if (ctrl && !shift && !alt && key == Keys.Oemcomma) shortcut = "settings";
+                else if (!ctrl && !shift && !alt && key == Keys.F11) shortcut = "focus";
+                else if (!ctrl && !shift && alt && key == Keys.Left) shortcut = "back";
+                else if (!ctrl && !shift && alt && key == Keys.Right) shortcut = "forward";
                 if (shortcut != null)
                 {
                     e.Handled = true;
@@ -163,19 +176,26 @@ sealed class BrowserHost
             if (pending.TryGetValue(id, out url) && !String.IsNullOrEmpty(url)) core.Navigate(url);
             return true;
         }
+        catch
+        {
+            if (view != null)
+            {
+                WebView2 currentView;
+                if (views.TryGetValue(id, out currentView) && currentView == view) views.Remove(id);
+                try { owner.Controls.Remove(view); } catch { }
+                try { view.Dispose(); } catch { }
+            }
+            throw;
+        }
         finally
         {
-            pending.Remove(id);
+            long activeGen;
+            if (pendingGen.TryGetValue(id, out activeGen) && activeGen == gen)
+            {
+                pending.Remove(id);
+                pendingGen.Remove(id);
+            }
         }
-    }
-
-    public void Navigate(string id, string url)
-    {
-        if (!AllowedUrl(url))
-            throw new IOException("内置浏览器仅支持 http:// 或 https:// 网页地址");
-        WebView2 view;
-        if (views.TryGetValue(id, out view) && view.CoreWebView2 != null)
-            view.CoreWebView2.Navigate(url);
     }
 
     public void Action(string id, string action)
@@ -275,8 +295,8 @@ sealed class BrowserHost
   return JSON.stringify({ title: document.title || location.hostname, url: location.href, html: '<!doctype html>\n' + clone.outerHTML });
 })()";
         string raw = await view.CoreWebView2.ExecuteScriptAsync(script);
-        string inner = Json.Codec.Deserialize<string>(raw);
-        var data = Json.Codec.Deserialize<Map>(inner);
+        string inner = Json.Deserialize<string>(raw);
+        var data = Json.Deserialize<Map>(inner);
         string html = data.S("html");
         if (Encoding.UTF8.GetByteCount(html) > 20 * 1024 * 1024)
             throw new IOException("网页体积超过 20 MB，无法直接保存为离线文档");
@@ -290,14 +310,15 @@ sealed class BrowserHost
             return new { text = "", title = "", url = "" };
         string raw = await view.CoreWebView2.ExecuteScriptAsync(
             "JSON.stringify({text:String(getSelection()||''),title:document.title||location.hostname,url:location.href})");
-        string inner = Json.Codec.Deserialize<string>(raw);
-        var data = Json.Codec.Deserialize<Map>(inner);
+        string inner = Json.Deserialize<string>(raw);
+        var data = Json.Deserialize<Map>(inner);
         return new { text = data.S("text"), title = data.S("title"), url = data.S("url") };
     }
 
     public void Close(string id)
     {
         pending.Remove(id);
+        pendingGen.Remove(id);
         WebView2 view;
         if (!views.TryGetValue(id, out view)) return;
         views.Remove(id);

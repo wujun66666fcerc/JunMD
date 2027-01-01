@@ -50,7 +50,7 @@ static class FastJson
 
     public static string Serialize(object value)
     {
-        var sb = new StringBuilder(128);
+        var sb = new StringBuilder(512);
         WriteValue(sb, value);
         return sb.ToString();
     }

@@ -1,7 +1,7 @@
 import React, { memo, useLayoutEffect, useRef } from 'react'
 import { stop } from './flow'
 import { projectedParagraphs } from './live'
-import type { Block } from './markdown'
+import { sameBlockVisual, type Block } from './markdown'
 import type { Prefs } from './model'
 import { acceptTable } from './tableProjection'
 import { changedRange } from './textEdits'
@@ -173,7 +173,7 @@ function renderGroupHtml(blocks: Block[], first: number) {
 }
 
 function isStaticGroup(blocks: Block[]) {
-  return blocks.every((b) => !b.hasDiagram && !/class="(?:photo|formula|inlineFormula)|<img\b/.test(b.html))
+  return blocks.every((b) => !b.hasDiagram && !/class="photo|<img\b/.test(b.html))
 }
 
 function createSectionElement(b: Block, index: number) {
@@ -382,6 +382,29 @@ function measureInBackground(
   if (first) start(first.getBoundingClientRect().width)
   const observer = new ResizeObserver(([entry]) => start(entry.contentRect.width))
   observer.observe(root)
+  const groupObserver = new MutationObserver(() => {
+    if (!root.isConnected || last <= 0) return
+    const nextGroups = getGroups()
+    if (nextGroups.length !== groups.length) {
+      groups = nextGroups
+      heights.length = 0
+      for (let i = 0; i < groups.length; i++) {
+        positions.set(groups[i], i)
+        measured.observe(groups[i])
+      }
+      index = 0
+      pause()
+    } else {
+      for (let i = 0; i < nextGroups.length; i++) {
+        if (nextGroups[i] !== groups[i]) {
+          positions.set(nextGroups[i], i)
+          measured.observe(nextGroups[i])
+        }
+      }
+      groups = nextGroups
+    }
+  })
+  groupObserver.observe(root, { childList: true })
   const events = new AbortController()
   const opts = { capture: true, passive: true, signal: events.signal }
   window.addEventListener('wheel', pause, opts)
@@ -391,6 +414,7 @@ function measureInBackground(
   return () => {
     cancel()
     observer.disconnect()
+    groupObserver.disconnect()
     measured.disconnect()
     events.abort()
   }
@@ -427,7 +451,8 @@ export function usePaperLayout(
   }
   const progressive = large && modeRef.current.progressive
   const blocksDep = progressive ? null : blocks
-  const lastDocRef = useRef('')
+  const lastDocRef = useRef(docId)
+  lastDocRef.current = docId
   useLayoutEffect(() => {
     const root = paper.current
     if (!large || !root) {
@@ -441,14 +466,12 @@ export function usePaperLayout(
       }
       return
     }
-    const prevDoc = lastDocRef.current
-    lastDocRef.current = docId
     const style = [size, line, width, theme].join('/')
     if (progressive) {
       const dispose = measureInBackground(root, docId, style, isLive)
       return () => {
         dispose()
-        if (!root.isConnected || prevDoc !== lastDocRef.current) {
+        if (!root.isConnected || lastDocRef.current !== docId) {
           delete root.dataset.progressive
           delete root.dataset.measured
           for (const group of root.querySelectorAll<HTMLElement>(':scope > .paperGroup[data-sized]')) {
@@ -531,7 +554,7 @@ export function usePaperLayout(
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
-      if (!root.isConnected || prevDoc !== lastDocRef.current) {
+      if (!root.isConnected || lastDocRef.current !== docId) {
         delete root.dataset.measured
         for (const group of root.querySelectorAll<HTMLElement>(':scope > .paperGroup[data-sized]')) {
           group.style.containIntrinsicBlockSize = ''
@@ -605,7 +628,7 @@ const BlockGroup = memo(
         for (let i = 0; i < blocks.length; i++) {
           const b = blocks[i]
           const prev = old[i]
-          if (b.html !== prev.html || b.plain !== prev.plain || i === repIndex) {
+          if (!sameBlockVisual(b, prev) || i === repIndex) {
             changedCount++
             if (
               b.html.length >= longRun ||
@@ -640,9 +663,11 @@ const BlockGroup = memo(
           const b = blocks[i]
           const prev = old[i]
           const force = i === repIndex
-          if (force || b.html !== prev.html || b.plain !== prev.plain) {
-            const rendered = el.children[i].firstElementChild as HTMLDivElement
-            paintBlock(rendered, prev, b, force)
+          if (force || !sameBlockVisual(b, prev)) {
+            const sec = el.children[i] as HTMLElement
+            paintBlock(sec.firstElementChild as HTMLDivElement, prev, b, force)
+            const fromStr = String(b.from)
+            if (sec.dataset.from !== fromStr) sec.dataset.from = fromStr
           }
         }
         return
@@ -697,7 +722,7 @@ const BlockGroup = memo(
     a.theme === b.theme &&
     a.repair === b.repair &&
     a.blocks.length === b.blocks.length &&
-    a.blocks.every((item, i) => item.html === b.blocks[i].html && item.plain === b.blocks[i].plain),
+    a.blocks.every((item, i) => sameBlockVisual(item, b.blocks[i])),
 )
 
 type Chunk = { id: number; blocks: Block[]; first: number }
@@ -735,22 +760,12 @@ export const RenderedBlocks = memo(function RenderedBlocks({
     let sameContent = prev.length === blocks.length
     let p = 0
     const minLen = Math.min(prev.length, blocks.length)
-    while (
-      p < minLen &&
-      prev[p].html === blocks[p].html &&
-      prev[p].plain === blocks[p].plain
-    )
-      p++
+    while (p < minLen && sameBlockVisual(prev[p], blocks[p])) p++
     if (sameContent && p === blocks.length) {
       // Nothing changed visually; only offsets may have shifted. Keep every chunk reference intact.
     } else {
       let s = 0
-      while (
-        s < minLen - p &&
-        prev[prev.length - 1 - s].html === blocks[blocks.length - 1 - s].html &&
-        prev[prev.length - 1 - s].plain === blocks[blocks.length - 1 - s].plain
-      )
-        s++
+      while (s < minLen - p && sameBlockVisual(prev[prev.length - 1 - s], blocks[blocks.length - 1 - s])) s++
       const oldEnd = prev.length - s
       const newEnd = blocks.length - s
       const changedOld = oldEnd - p
@@ -847,15 +862,34 @@ export const RenderedBlocks = memo(function RenderedBlocks({
             const sec = secs[j] as HTMLElement
             if (!sameOffsets) {
               const fromStr = String(b.from)
-              if (sec.getAttribute('data-from') !== fromStr) sec.setAttribute('data-from', fromStr)
+              if (sec.dataset.from !== fromStr) {
+                // BlockGroup already updated data-from for repainted blocks, so
+                // any remaining mismatch means this section's DOM kept its prior
+                // absolute offsets and only needs an in-place shift.
+                const oldDomFrom = Number(sec.dataset.from)
+                const shift = b.hasOffsets && Number.isFinite(oldDomFrom) ? b.from - oldDomFrom : 0
+                if (shift) {
+                  const rendered = sec.firstElementChild
+                  if (rendered)
+                    for (const el of rendered.querySelectorAll<HTMLElement>('[data-start]')) {
+                      if (el.dataset.start !== undefined)
+                        el.dataset.start = String(Number(el.dataset.start) + shift)
+                      if (el.dataset.end !== undefined)
+                        el.dataset.end = String(Number(el.dataset.end) + shift)
+                      if (el.dataset.limit !== undefined)
+                        el.dataset.limit = String(Number(el.dataset.limit) + shift)
+                    }
+                }
+                sec.dataset.from = fromStr
+              }
               if (!sameLen) {
                 const idxStr = String(idx)
-                if (sec.getAttribute('data-block') !== idxStr) sec.setAttribute('data-block', idxStr)
+                if (sec.dataset.block !== idxStr) sec.dataset.block = idxStr
               }
             }
             if (changed) {
               const before = old[idx]
-              if ((before && b.html !== before.html) || (b.plain && !before?.plain)) {
+              if ((before && !sameBlockVisual(before, b)) || (b.plain && !before?.plain)) {
                 changed.add(groupEl)
                 if (changed.size > 16) {
                   changed = null
@@ -899,35 +933,66 @@ export const RenderedBlocks = memo(function RenderedBlocks({
 
 const MirrorGroup = memo(
   function MirrorGroup({
+    baseOffset,
     items,
   }: {
-    items: { index: number; at: number; value: string }[]
+    baseOffset: number
+    items: { index: number; rel: number; value: string }[]
   }) {
+    const spansRef = useRef<(HTMLSpanElement | null)[]>([])
+    const lastBase = useRef(baseOffset)
+    useLayoutEffect(() => {
+      if (lastBase.current === baseOffset) return
+      lastBase.current = baseOffset
+      const spans = spansRef.current
+      for (let i = 0; i < items.length; i++) {
+        const el = spans[i]
+        if (!el) continue
+        const next = String(baseOffset + items[i].rel)
+        if (el.dataset.from !== next) el.dataset.from = next
+      }
+    }, [baseOffset, items])
     let prepared = false
     function prepare(el: Element) {
       if (prepared) return
       void getComputedStyle(el).display
       prepared = true
     }
-    function render(el: HTMLSpanElement | null, value: string) {
+    function render(el: HTMLSpanElement | null, value: string, pos: number) {
+      spansRef.current[pos] = el
       if (!el || patchRun(el, value, prepare)) return
       const parts = layoutParts(value)
       if (typeof parts === 'string') el.textContent = parts
       else el.replaceChildren(...parts)
     }
-    return items.map(({ index, at, value }) =>
-      value.length >= longRun ? (
-        <span key={'long' + index} data-from={at} ref={(el) => render(el, value)} />
-      ) : (
-        <span key={index} data-from={at}>
-          {value}
-        </span>
-      ),
+    return (
+      <>
+        {items.map(({ index, rel, value }, pos) =>
+          value.length >= longRun ? (
+            <span
+              key={'long' + index}
+              data-from={baseOffset + rel}
+              ref={(el) => render(el, value, pos)}
+            />
+          ) : (
+            <span
+              key={index}
+              data-from={baseOffset + rel}
+              ref={(el) => {
+                spansRef.current[pos] = el
+              }}
+            >
+              {value}
+            </span>
+          ),
+        )}
+      </>
     )
   },
   (a, b) =>
+    a.baseOffset === b.baseOffset &&
     a.items.length === b.items.length &&
-    a.items.every((x, i) => x.index === b.items[i].index && x.at === b.items[i].at && x.value === b.items[i].value),
+    a.items.every((x, i) => x.index === b.items[i].index && x.rel === b.items[i].rel && x.value === b.items[i].value),
 )
 
 export const SourceMirror = memo(function SourceMirror({
@@ -951,21 +1016,22 @@ export const SourceMirror = memo(function SourceMirror({
     return at <= from ? at : Math.max(at, to) + delta
   }
   const separate = blocks.every((_, i) => !start(i) || shown[start(i) - 1] === '\n')
-  const groups: { index: number; at: number; value: string }[][] = []
+  const groups: { baseOffset: number; items: { index: number; rel: number; value: string }[] }[] = []
   for (let i = 0; i < blocks.length; i += groupSize) {
-    const items: { index: number; at: number; value: string }[] = []
+    const baseOffset = start(i)
+    const items: { index: number; rel: number; value: string }[] = []
     const end = Math.min(i + groupSize, blocks.length)
     for (let j = i; j < end; j++) {
       const at = start(j)
       const value = shown.slice(at, start(j + 1)) + (j === blocks.length - 1 ? '\u200b' : '')
-      items.push({ index: j, at, value })
+      items.push({ index: j, rel: at - baseOffset, value })
     }
-    groups.push(items)
+    groups.push({ baseOffset, items })
   }
   return (
     <div className="mirror" data-lines={separate || undefined} aria-hidden="true">
-      {groups.map((items, gi) => (
-        <MirrorGroup key={gi} items={items} />
+      {groups.map((g, gi) => (
+        <MirrorGroup key={gi} baseOffset={g.baseOffset} items={g.items} />
       ))}
     </div>
   )

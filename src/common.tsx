@@ -15,7 +15,7 @@ import { createPortal } from 'react-dom'
 import { Pane, panes } from './model'
 import { messages, practicing } from './bridge'
 import { cloud, showCloud } from './cloud'
-import { active, browse, capture, change, create, emit, openBrowser, s, ui, warn } from './store'
+import { actions, active, browse, capture, change, create, emit, logicalPath, open, openBrowser, s, ui, warn } from './store'
 export function Btn({
   label,
   children,
@@ -47,6 +47,10 @@ export function Btn({
   )
 }
 export function Welcome({ p }: { p: Pane }) {
+  const recentDocs = (s.recent ?? [])
+    .map((id) => s.records[id])
+    .filter((m) => m && !m.removedFromLibrary)
+    .slice(0, 5)
   return (
     <div className="welcome">
       <div>
@@ -67,6 +71,19 @@ export function Welcome({ p }: { p: Pane }) {
         </button>
       </div>
       <span>或将 Markdown、PDF、HTML 文件拖到这里</span>
+      {recentDocs.length > 0 && (
+        <div className="welcomeRecent" aria-label="最近打开">
+          <small>最近打开</small>
+          <div>
+            {recentDocs.map((m) => (
+              <button key={m.id} onClick={() => void open(m.id, p).catch(warn)}>
+                <b>{m.name}</b>
+                <span>{logicalPath(m.id)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {!practicing && !s.started && (
         <div className="welcomeSecondary">
           <button className="welcomeCloud" onClick={() => openBrowser('', p, false)}>
@@ -106,6 +123,7 @@ export function Modal({
   close,
   onEscape = close,
   wide = false,
+  className = '',
 }: {
   title: string
   heading?: React.ReactNode
@@ -113,19 +131,39 @@ export function Modal({
   close?: () => void
   onEscape?: () => void
   wide?: boolean
+  className?: string
 }) {
   const el = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const n = el.current!
     n.showModal()
-    n.querySelector('input')?.focus()
-    return () => n.close()
+    const target =
+      n.querySelector<HTMLElement>(
+        '[autofocus],input:not([type="checkbox"],[type="radio"],[type="hidden"]),textarea',
+      ) ??
+      n.querySelector<HTMLElement>('button.primary') ??
+      Array.from(n.querySelectorAll<HTMLElement>('button')).find(
+        (b) => !b.matches(':disabled') && b.getAttribute('aria-label') !== '关闭',
+      )
+    target?.focus({ preventScroll: true })
+    return () => {
+      n.close()
+      requestAnimationFrame(() => {
+        if (document.querySelector('dialog[open]')) return
+        if (opener && opener.isConnected && opener !== document.body) opener.focus({ preventScroll: true })
+        else {
+          const p = active()
+          if (p && p.mode !== 'read') actions[p.id]?.resumeEditor()
+        }
+      })
+    }
   }, [])
   return (
     <dialog
       aria-label={title}
       closedby={close ? undefined : 'none'}
-      className={wide ? 'large' : ''}
+      className={[wide ? 'large' : '', className].filter(Boolean).join(' ')}
       ref={el}
       onKeyDown={(e) => {
         // A second native close request can be non-cancelable. Keep a
@@ -163,27 +201,35 @@ export function Modal({
 }
 export function Question() {
   const q = ui.question!,
-    input = useRef<HTMLInputElement>(null)
+    input = useRef<HTMLInputElement>(null),
+    cancelBtn = useRef<HTMLButtonElement>(null)
+  const opts = q.options || ['确定', '取消']
   useLayoutEffect(() => {
-    input.current?.select()
+    if (input.current) input.current.select()
+    else if (q.danger && cancelBtn.current) cancelBtn.current.focus({ preventScroll: true })
   }, [q])
   return (
     <Modal title={q.title} close={() => q.answer(null)}>
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          q.answer(input.current?.value ?? q.options?.[0] ?? '确定')
+          q.answer(input.current?.value ?? (q.danger ? null : (opts[0] ?? '确定')))
         }}
       >
         {q.message && <p className="explain">{q.message}</p>}
         {q.initial !== undefined && <input ref={input} defaultValue={q.initial} aria-label={q.title} />}
         <footer>
-          {(q.options || ['确定', '取消']).map((label, i) => (
+          {opts.map((label, i) => (
             <button
               key={label}
-              type="button"
+              ref={label === '取消' || (q.danger && i === opts.length - 1 && i > 0) ? cancelBtn : undefined}
+              type={!q.danger && i === 0 ? 'submit' : 'button'}
               className={i ? '' : q.danger ? 'danger' : 'primary'}
-              onClick={() => q.answer(label === '取消' ? null : (input.current?.value ?? label))}
+              onClick={
+                !q.danger && i === 0
+                  ? undefined
+                  : () => q.answer(label === '取消' ? null : (input.current?.value ?? label))
+              }
             >
               {label}
             </button>

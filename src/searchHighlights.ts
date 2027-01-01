@@ -164,7 +164,14 @@ export function projectMatches(paper: HTMLElement, blocks: Block[], source: stri
         const at = bottom ? hits[i] : end(i) - 1
         const b = blockAt(at)
         if (b >= blocks.length) return false
-        const box = sections[b].getBoundingClientRect()
+        const sec = sections[b]
+        const group = sec.parentElement
+        if (group?.classList.contains('paperGroup')) {
+          const gr = group.getBoundingClientRect()
+          if (gr.bottom < y) return true
+          if (gr.top > y) return false
+        }
+        const box = sec.getBoundingClientRect()
         if (box.bottom < y) return true
         if (box.top > y) return false
         // Bound a single long paragraph too. Tables and positioned content

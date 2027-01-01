@@ -171,8 +171,9 @@ static class ClipboardTest
         Console.WriteLine("release to supplement (ms) " + elapsed.ElapsedMilliseconds);
         await Wait(() => Clipboard.Data == data);
         Check(PasteHost.Checks == 3 && PasteHost.Count == 1 && PasteHost.Watching == PasteHost.Sequence &&
-            Json.Codec.Serialize(Clip.ForPaste("d")).Contains("原引用"),
-            "concurrent requests coalesced on owner STA, contention recovered and original markup restored");
+            Json.Codec.Serialize(Clip.ForPaste("d")).Contains("原引用") &&
+            !Json.Codec.Serialize(Clip.ForPaste("other")).Contains("原引用"),
+            "concurrent requests coalesced on owner STA, contention recovered, original markup restored for same doc only when images exist");
 
         PasteHost.Probe = () => { PasteHost.Interrupted = true; return true; };
         Clipboard.GetFileDropList();
@@ -229,6 +230,9 @@ static class ClipboardTest
         await Clip.Copy(sample);
         Check(PasteHost.Watching == 0 && !Clipboard.Data.GetDataPresent(DataFormats.FileDrop),
               "rich-only copies never watch for shortcuts");
+        await Clip.Copy(new Map {{"doc","d"}, {"markup","### 标题\n\n正文"}, {"text","标题\n正文"}});
+        Check(PasteHost.Watching == 0 && Json.Codec.Serialize(Clip.ForPaste("other")).Contains("### 标题"),
+            "image-free Markdown copy keeps lossless markup across documents");
         await Clip.Copy(new Map {{"text","纯文字"}});
         Check(PasteHost.Watching == 0, "plain copies never watch for shortcuts");
     }

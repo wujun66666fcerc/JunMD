@@ -564,8 +564,6 @@ dialog.tourWindow[open] {
 .tourChat p {
   color: var(--soft);
   font-weight: 400;
-}
-.tourChat p {
   margin: 0;
   font-size: 13px;
   line-height: 1.8;

@@ -1,5 +1,5 @@
 import { Search, Tags, X } from 'lucide-react'
-import { memo, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { host } from './bridge'
 import { Snippet } from './searchSnippet'
 import {
@@ -23,9 +23,11 @@ import {
   docs,
   emit,
   externalBlocked,
+  load,
   menu,
   meta,
   open,
+  openInSplit,
   relink,
   s,
   toast,
@@ -44,7 +46,7 @@ type ItemProps = Result & {
   selected: boolean
   tag: string
   word: string
-  go: (r: Result) => void
+  go: (r: Result, splitPane?: boolean) => void
   reload: () => void
 }
 const SearchItem = memo(function SearchItem({
@@ -85,7 +87,13 @@ const SearchItem = memo(function SearchItem({
           [r.note ? '编辑笔记标签' : '编辑文档标签', () => editTags(r.id, r.note)],
         ])
       }}
-      onClick={() => go(r)}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault()
+          go(r, true)
+        }
+      }}
+      onClick={(e) => go(r, e.altKey)}
     >
       <div>
         <b>
@@ -136,13 +144,17 @@ export function GlobalSearch() {
   return ui.search ? <SearchDialog {...filters} update={update} /> : null
 }
 function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (patch: Partial<Filters>) => void }) {
+  const scrollRaf = useRef(0)
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), [])
   const [revision, refresh] = useState(0)
   const [managing, setManaging] = useState(false)
   const [found, setFound] = useState<Results>(emptyResults),
     [selected, select] = useState(0),
     [limit, setLimit] = useState(pageSize)
   const [busy, setBusy] = useState(false),
-    [unread, setUnread] = useState<string[]>([])
+    [unread, setUnread] = useState<string[]>([]),
+    [unindexedPdfs, setUnindexedPdfs] = useState<string[]>([]),
+    [indexingPdfs, setIndexingPdfs] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const results = useRef<HTMLDivElement>(null)
   const request = useRef(0)
@@ -228,6 +240,7 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
     setBusy(files.length > 0)
     if (!files.length) return
     const skipped: string[] = []
+    const pdfSkipped: string[] = []
     const visible = new Set(panes(s.layout).map((p) => p.doc))
     async function read({ id }: Source) {
       const d = docs[id],
@@ -236,7 +249,9 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
       const fileKind = docKind(m.path || m.name)
       if (fileKind === 'pdf') {
         const cached = d?.hash ? cachedPdfText(id, d.hash) : undefined
-        return cached ? cached.join('\n') : undefined
+        if (cached) return cached.join('\n')
+        pdfSkipped.push(id)
+        return undefined
       }
       if (fileKind === 'md' && d && !d.missing && (visible.has(id) || externalBlocked(m) || !m.path))
         return d.text
@@ -256,6 +271,7 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
           setFound({ word, quick: hits, bodies, count: hits.length + count })
           if (done) {
             setUnread(skipped)
+            setUnindexedPdfs(pdfSkipped)
             setBusy(false)
           }
         },
@@ -273,7 +289,12 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
   }, [catalog, word, folder, tag])
   const reload = useCallback(() => refresh((n) => n + 1), [])
   const go = useCallback(
-    (r: Result) => {
+    async (r: Result, splitPane = false) => {
+      if (splitPane) {
+        ui.search = false
+        emit()
+        return openInSplit(r.id, 'row')
+      }
       const id = ++request.current
       const jump = r.note ? { note: r.note } : r.offset !== undefined ? { offset: r.offset, word } : undefined
       function wanted() {
@@ -294,6 +315,33 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
     },
     [word, reload],
   )
+  async function indexPdfsNow() {
+    if (indexingPdfs || !unindexedPdfs.length) return
+    setIndexingPdfs(true)
+    try {
+      const { openPdfDocument, extractPageText, rememberPdfPageText } = await import('./pdfEngine')
+      for (const id of unindexedPdfs) {
+        await load(id)
+        const d = docs[id]
+        if (!d?.url || d.missing) continue
+        const pdfDoc = await openPdfDocument(d.url)
+        try {
+          for (let i = 1; i <= pdfDoc.numPages; i++) {
+            const text = await extractPageText(pdfDoc, i)
+            rememberPdfPageText(id, d.hash, pdfDoc.numPages, i, text)
+          }
+        } finally {
+          await pdfDoc.destroy()
+        }
+      }
+      toast('已建立 PDF 全文索引')
+      reload()
+    } catch (e) {
+      warn(e)
+    } finally {
+      setIndexingPdfs(false)
+    }
+  }
   const { rows, labels } = catalog
   return (
     <div
@@ -328,15 +376,14 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
                 e.nativeEvent.keyCode === 229 ||
                 e.ctrlKey ||
                 e.metaKey ||
-                e.altKey ||
                 e.shiftKey
               )
                 return
               if (!result[selected]) return
               if (e.key === 'Enter') {
                 e.preventDefault()
-                if (!e.repeat) go(result[selected])
-              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                if (!e.repeat) void go(result[selected], e.altKey)
+              } else if (!e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
                 e.preventDefault()
                 const i = Math.max(0, Math.min(found.count - 1, selected + (e.key === 'ArrowUp' ? -1 : 1)))
                 if (i >= limit) setLimit(limit + pageSize)
@@ -395,6 +442,16 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
               ? '查找中…'
               : found.count + ' 条结果' + (unread.length ? ' · ' + unread.length + ' 篇未读取' : '')}
           </small>
+          {!busy && unindexedPdfs.length > 0 && (
+            <button
+              type="button"
+              className="pdfIndexPill"
+              disabled={indexingPdfs}
+              onClick={() => void indexPdfsNow()}
+            >
+              {indexingPdfs ? '正在索引…' : `另有 ${unindexedPdfs.length} 份 PDF 未建索引 · 立即索引`}
+            </button>
+          )}
         </div>
         <div
           className="scroller results"
@@ -405,10 +462,14 @@ function SearchDialog({ q, folder, tag, kind, update }: Filters & { update: (pat
           aria-busy={busy}
           onScroll={(e) => {
             const box = e.currentTarget
-            const next = visibleRow(box, selected)
-            if (next !== selected) select(next)
-            if (limit < found.count && box.scrollHeight - box.scrollTop - box.clientHeight < box.clientHeight)
-              setLimit((value) => value + pageSize)
+            if (scrollRaf.current) return
+            scrollRaf.current = requestAnimationFrame(() => {
+              scrollRaf.current = 0
+              const next = visibleRow(box, selected)
+              if (next !== selected) select(next)
+              if (limit < found.count && box.scrollHeight - box.scrollTop - box.clientHeight < box.clientHeight)
+                setLimit((value) => value + pageSize)
+            })
           }}
         >
           {!busy && !result.length && <div className="empty">没有找到匹配的已管理文档</div>}

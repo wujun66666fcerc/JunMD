@@ -1,5 +1,6 @@
 export const bindings = {
   settings: ['设置中心', 'Ctrl+,', '常用'],
+  commandPalette: ['命令面板 / 快速打开', 'Ctrl+Shift+P', '常用'],
   new: ['新建文档', 'Ctrl+N', '常用'],
   open: ['打开文件', 'Ctrl+O', '常用'],
   save: ['保存', 'Ctrl+S', '常用'],
@@ -36,6 +37,10 @@ export const bindings = {
   math: ['公式块', 'Ctrl+Shift+M', '插入'],
   library: ['文档库', 'Ctrl+Shift+L', '视图'],
   outline: ['章节大纲', 'Ctrl+Shift+1', '视图'],
+  notes: ['批注面板', 'Ctrl+Shift+N', '视图'],
+  splitRight: ['向右分屏', 'Ctrl+\\', '视图'],
+  maximizePane: ['最大化当前分区', 'Ctrl+Shift+\\', '视图'],
+  nextPane: ['切换分区', 'Alt+`', '视图'],
   back: ['后退', 'Alt+Left', '视图'],
   forward: ['前进', 'Alt+Right', '视图'],
   focus: ['专注阅读', 'F11', '视图'],

@@ -1,40 +1,30 @@
 import {
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Contrast,
-  Link2,
-  MessageSquarePlus,
   Minus,
   Plus,
   RotateCw,
-  Trash2,
-  X,
 } from 'lucide-react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { host } from './bridge'
-import { Btn, usePopupPosition } from './common'
+import { Btn } from './common'
 import { MarginNotes } from './marginNotes'
 import { type Mark, type Pane, uid, webpage } from './model'
 import { anchor, positionNotes } from './noteAnchors'
 import {
   colors,
-  colorsBar,
   locateNote,
-  MemoField,
-  MemoPopup,
-  NoteList,
-  NotePopup,
-  Pens,
   point,
   target,
   type Point,
   type Target,
 } from './notes'
+import { ReaderNoteOverlays, SimpleFindBar } from './readerShared'
 import type { OutlineHeading } from './outline'
 import {
+  cachedPdfText,
   extractPageText,
   extractPdfOutline,
   loadPdfjs,
@@ -45,20 +35,16 @@ import { rememberReading } from './cloudSession'
 import { matchOffsets } from './search'
 import {
   actions,
-  ask,
   change,
   docs,
-  emit,
-  managed,
   menu,
   openBrowser,
   meta,
   relink,
   s,
   toast,
-  ui,
 } from './store'
-import { TagEditor, type TagEntry } from './tags'
+import { type TagEntry } from './tags'
 import './pdfReader.css'
 
 type PageDim = { width: number; height: number }
@@ -157,91 +143,34 @@ function annotatePageLayer(layer: HTMLElement, pageNum: number, notes: Mark[]) {
   }
 }
 
-function rangeFromTextOffsets(layer: HTMLElement, start: number, len: number) {
-  const { nodes, offsets } = pageIndex(layer)
+function rangeFromTextOffsets(
+  layer: HTMLElement,
+  start: number,
+  len: number,
+  cached?: ReturnType<typeof pageIndex>,
+) {
+  const { nodes, offsets } = cached ?? pageIndex(layer)
   const end = start + len
   const ranges: Range[] = []
-  for (let i = 0; i < nodes.length; i++) {
+  let lo = 0,
+    hi = nodes.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (offsets[mid] + nodes[mid].length <= start) lo = mid + 1
+    else hi = mid
+  }
+  for (let i = lo; i < nodes.length; i++) {
     const node = nodes[i]
     const nStart = offsets[i]
     const nEnd = nStart + node.length
-    if (nEnd <= start || nStart >= end) continue
+    if (nStart >= end) break
+    if (nEnd <= start) continue
     const r = document.createRange()
     r.setStart(node, Math.max(0, start - nStart))
     r.setEnd(node, Math.min(node.length, end - nStart))
     ranges.push(r)
   }
   return ranges
-}
-
-function FindBar({
-  query,
-  setQuery,
-  count,
-  index,
-  onPrev,
-  onNext,
-  onClose,
-}: {
-  query: string
-  setQuery: (q: string) => void
-  count: number
-  index: number
-  onPrev: () => void
-  onNext: () => void
-  onClose: () => void
-}) {
-  const panel = useRef<HTMLDivElement>(null)
-  const input = useRef<HTMLInputElement>(null)
-  usePopupPosition(panel, (el) => {
-    const area = el.parentElement!.getBoundingClientRect()
-    return { x: area.right - 12 - el.offsetWidth, y: area.top + 10 }
-  })
-  useLayoutEffect(() => {
-    input.current?.select()
-  }, [])
-  return (
-    <div
-      className="find pop"
-      role="search"
-      ref={panel}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-          e.preventDefault()
-          e.stopPropagation()
-          onClose()
-        }
-      }}
-    >
-      <div className="findFields">
-        <input
-          ref={input}
-          autoFocus
-          aria-label="查找当前 PDF"
-          placeholder="查找当前 PDF"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              if (e.shiftKey) onPrev()
-              else onNext()
-            }
-          }}
-        />
-        <small role="status">{query ? (count ? index + 1 + ' / ' + count : '0 / 0') : ''}</small>
-        <Btn label="上一个" disabled={!count} onClick={onPrev}>
-          <ChevronUp />
-        </Btn>
-        <Btn label="下一个" disabled={!count} onClick={onNext}>
-          <ChevronDown />
-        </Btn>
-        <Btn label="关闭查找" onClick={onClose}>
-          <X />
-        </Btn>
-      </div>
-    </div>
-  )
 }
 
 export function PdfReader({
@@ -264,11 +193,17 @@ export function PdfReader({
   const renderedRef = useRef<
     Map<number, { scale: number; rotation: number; dpr: number; layer: HTMLElement }>
   >(new Map())
+  const renderGenRef = useRef<Map<number, number>>(new Map())
+  const currentPageRef = useRef(Math.max(1, Math.round(p.spot.offset || 1)))
+  const visibleNotesRef = useRef<Mark[]>(m.notes)
+  const zoomAnchorRef = useRef<{ page: number; ratio: number } | null>(null)
   const slotRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const entryRef = useRef<TagEntry>(null)
   const attachRef = useRef<Mark | null>(null)
   const pendingLocateRef = useRef<{ noteId: string; page: number } | null>(null)
   const pendingJumpRef = useRef<number | null>(null)
+  const readingTimerRef = useRef(0)
+  useEffect(() => () => clearTimeout(readingTimerRef.current), [])
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -276,10 +211,30 @@ export function PdfReader({
   const [dims, setDims] = useState<PageDim[]>([])
   const [currentPage, setCurrentPage] = useState(Math.max(1, Math.round(p.spot.offset || 1)))
   const [pageInput, setPageInput] = useState(String(Math.max(1, Math.round(p.spot.offset || 1))))
-  const [zoomMode, setZoomMode] = useState<ZoomMode>('auto')
+  const [zoomMode, setZoomMode] = useState<ZoomMode>(() => m.pdfZoom ?? 'auto')
   const [containerWidth, setContainerWidth] = useState(800)
   const [containerHeight, setContainerHeight] = useState(600)
-  const [rotation, setRotation] = useState(0)
+  const [rotation, setRotation] = useState(() => m.pdfRotation ?? 0)
+  const [findProgress, setFindProgress] = useState('')
+  const updateZoom = useCallback(
+    (next: ZoomMode) => {
+      setZoomMode(next)
+      m.pdfZoom = next
+      change(m)
+    },
+    [m],
+  )
+  const updateRotation = useCallback(
+    (fn: (r: number) => number) => {
+      setRotation((prev) => {
+        const next = fn(prev)
+        m.pdfRotation = next
+        change(m)
+        return next
+      })
+    },
+    [m],
+  )
   const [color, setColor] = useState(colors[0])
   const [sel, setSel] = useState<Selection | null>(null)
   const [bubble, setBubble] = useState<(Point & { note: Mark; draft?: boolean }) | null>(null)
@@ -291,6 +246,8 @@ export function PdfReader({
 
   const pdfThemeMode = s.prefs.pdfThemeMode ?? 'original'
   const visibleNotes = bubble?.draft ? [...m.notes, bubble.note] : m.notes
+  visibleNotesRef.current = visibleNotes
+  currentPageRef.current = currentPage
 
   const hasMemos = m.notes.some((n) => n.memo.trim())
   const computeScale = useCallback(
@@ -430,9 +387,13 @@ export function PdfReader({
       pageHost.style.width = width + 'px'
       pageHost.style.height = height + 'px'
 
+      const gen = (renderGenRef.current.get(pageNum) ?? 0) + 1
+      renderGenRef.current.set(pageNum, gen)
+      const stale = () => pdfDocRef.current !== pdfDoc || !pageHost.isConnected || renderGenRef.current.get(pageNum) !== gen
+
       try {
         const [pdfjs, page] = await Promise.all([loadPdfjs(), pdfDoc.getPage(pageNum)])
-        if (pdfDocRef.current !== pdfDoc || !pageHost.isConnected) return
+        if (stale()) return
         const naturalVp = page.getViewport({ scale: 1 })
         if (Math.abs(naturalVp.width - dim.width) > 1 || Math.abs(naturalVp.height - dim.height) > 1) {
           setDims((prev) => {
@@ -456,7 +417,11 @@ export function PdfReader({
         renderTasksRef.current.set(pageNum, task)
         await task.promise
         if (renderTasksRef.current.get(pageNum) === task) renderTasksRef.current.delete(pageNum)
-        if (pdfDocRef.current !== pdfDoc || !pageHost.isConnected) return
+        if (stale()) {
+          canvas.width = 0
+          canvas.height = 0
+          return
+        }
 
         const textLayer = document.createElement('div')
         textLayer.className = 'textLayer'
@@ -465,14 +430,22 @@ export function PdfReader({
           page.getTextContent(),
           page.getAnnotations({ intent: 'display' }).catch(() => []),
         ])
-        if (pdfDocRef.current !== pdfDoc || !pageHost.isConnected) return
+        if (stale()) {
+          canvas.width = 0
+          canvas.height = 0
+          return
+        }
         const layer = new pdfjs.TextLayer({
           textContentSource: textContent,
           container: textLayer,
           viewport,
         })
         await layer.render()
-        if (pdfDocRef.current !== pdfDoc || !pageHost.isConnected) return
+        if (stale()) {
+          canvas.width = 0
+          canvas.height = 0
+          return
+        }
 
         const eoc = document.createElement('div')
         eoc.className = 'endOfContent'
@@ -514,20 +487,31 @@ export function PdfReader({
             }
           links.push(link)
         }
+        const oldCanvas = pageHost.querySelector('canvas')
+        if (oldCanvas) {
+          oldCanvas.width = 0
+          oldCanvas.height = 0
+        }
         pageHost.replaceChildren(canvas, textLayer, ...links)
         renderedRef.current.set(pageNum, { scale, rotation, dpr, layer: textLayer })
         rememberPdfPageText(p.doc, d.hash, pdfDoc.numPages, pageNum, pageIndex(textLayer).plain)
-        annotatePageLayer(textLayer, pageNum, visibleNotes)
+        annotatePageLayer(textLayer, pageNum, visibleNotesRef.current)
 
-        // Evict distant page canvases to keep memory bounded on long PDFs.
+        // Evict distant page canvases relative to the current viewport page.
+        const focusPage = currentPageRef.current
         if (renderedRef.current.size > 14) {
           const sorted = [...renderedRef.current.keys()].sort(
-            (a, b) => Math.abs(b - pageNum) - Math.abs(a - pageNum),
+            (a, b) => Math.abs(b - focusPage) - Math.abs(a - focusPage),
           )
           while (renderedRef.current.size > 12 && sorted.length) {
             const victim = sorted.shift()!
-            if (Math.abs(victim - pageNum) <= 2) break
+            if (Math.abs(victim - focusPage) <= 2) break
             const vSlot = slotRefs.current.get(victim)?.querySelector<HTMLElement>('.pdfPage')
+            const vCanvas = vSlot?.querySelector('canvas')
+            if (vCanvas) {
+              vCanvas.width = 0
+              vCanvas.height = 0
+            }
             vSlot?.replaceChildren()
             renderedRef.current.delete(victim)
           }
@@ -549,7 +533,7 @@ export function PdfReader({
         }
       }
     },
-    [dims, pageSize, rotation, p.doc, d.hash, visibleNotes],
+    [dims, pageSize, rotation, p.doc, d.hash],
   )
 
   // Observe visible page slots for virtualized rendering.
@@ -623,8 +607,24 @@ export function PdfReader({
     }
     const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight)
     p.spot = { y: scroller.scrollTop, offset: found, dy: 0, ratio: scroller.scrollTop / maxScroll }
-    rememberReading(p)
+    clearTimeout(readingTimerRef.current)
+    readingTimerRef.current = window.setTimeout(() => {
+      readingTimerRef.current = 0
+      rememberReading(p)
+    }, 150)
   }, [dims.length, currentPage, p, setOffset])
+
+  // Preserve scroll anchor (page + intra-page ratio) across zoom changes.
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current
+    const scroller = scrollRef.current
+    if (!anchor || !scroller) return
+    zoomAnchorRef.current = null
+    const slot = slotRefs.current.get(anchor.page)
+    if (!slot) return
+    const targetTop = slot.offsetTop + slot.offsetHeight * anchor.ratio - scroller.clientHeight / 2
+    scroller.scrollTop = Math.max(0, targetTop)
+  }, [zoomMode, rotation, dims])
 
   // Ctrl + wheel smooth zoom.
   useEffect(() => {
@@ -633,9 +633,17 @@ export function PdfReader({
     const wheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return
       e.preventDefault()
+      const focusSlot = slotRefs.current.get(currentPageRef.current)
+      if (focusSlot && focusSlot.offsetHeight > 0) {
+        const mid = el.scrollTop + el.clientHeight / 2
+        zoomAnchorRef.current = {
+          page: currentPageRef.current,
+          ratio: Math.max(0, Math.min(1, (mid - focusSlot.offsetTop) / focusSlot.offsetHeight)),
+        }
+      }
       const current = dims[currentPage - 1] ? computeScale(dims[currentPage - 1]) : 1
       const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
-      setZoomMode(Math.max(0.4, Math.min(3.2, Number((current * factor).toFixed(2)))))
+      updateZoom(Math.max(0.4, Math.min(3.2, Number((current * factor).toFixed(2)))))
     }
     el.addEventListener('wheel', wheel, { passive: false })
     return () => el.removeEventListener('wheel', wheel)
@@ -646,6 +654,7 @@ export function PdfReader({
     if (!findOpen || !findQuery.trim() || !pdfDocRef.current) {
       setFindHits([])
       setFindIndex(0)
+      setFindProgress('')
       CSS.highlights.delete('find-matches')
       CSS.highlights.delete('find-current')
       return
@@ -655,21 +664,44 @@ export function PdfReader({
     const timer = window.setTimeout(async () => {
       const pdfDoc = pdfDocRef.current
       if (!pdfDoc) return
+      const existing = cachedPdfText(p.doc, d.hash)
+      const texts: string[] = new Array(pdfDoc.numPages).fill('')
+      const missing: number[] = []
+      for (let i = 1; i <= pdfDoc.numPages; i++) {
+        const rendered = renderedRef.current.get(i)
+        if (rendered?.layer.isConnected) {
+          texts[i - 1] = pageIndex(rendered.layer).plain
+          rememberPdfPageText(p.doc, d.hash, pdfDoc.numPages, i, texts[i - 1])
+        } else if (existing?.[i - 1]) {
+          texts[i - 1] = existing[i - 1]
+        } else {
+          missing.push(i)
+        }
+      }
+      for (let b = 0; b < missing.length; b += 4) {
+        if (cancelled) return
+        setFindProgress(`搜索中 ${Math.min(b + 4, missing.length)} / ${missing.length} 页`)
+        const chunk = missing.slice(b, b + 4)
+        await Promise.all(
+          chunk.map(async (pageNum) => {
+            const text = await extractPageText(pdfDoc, pageNum)
+            texts[pageNum - 1] = text
+            rememberPdfPageText(p.doc, d.hash, pdfDoc.numPages, pageNum, text)
+          }),
+        )
+      }
+      if (cancelled) return
+      setFindProgress('')
       const hits: Hit[] = []
       for (let i = 1; i <= pdfDoc.numPages; i++) {
-        if (cancelled) return
-        let text = ''
-        const rendered = renderedRef.current.get(i)
-        if (rendered?.layer.isConnected) text = pageIndex(rendered.layer).plain
-        else text = await extractPageText(pdfDoc, i)
-        rememberPdfPageText(p.doc, d.hash, pdfDoc.numPages, i, text)
-        for (const pos of matchOffsets(text, needle)) {
+        for (const pos of matchOffsets(texts[i - 1], needle)) {
           hits.push({ page: i, start: pos, len: needle.length })
         }
       }
       if (!cancelled) {
         setFindHits(hits)
         setFindIndex(0)
+        if (hits.length) goToPage(hits[0].page)
       }
     }, 100)
     return () => {
@@ -687,10 +719,16 @@ export function PdfReader({
     const all = new Highlight()
     const current = new Highlight()
     current.priority = 1
+    const indexCache = new Map<number, ReturnType<typeof pageIndex>>()
     for (const [i, hit] of findHits.entries()) {
       const rendered = renderedRef.current.get(hit.page)
       if (!rendered?.layer.isConnected) continue
-      const ranges = rangeFromTextOffsets(rendered.layer, hit.start, hit.len)
+      let cached = indexCache.get(hit.page)
+      if (!cached) {
+        cached = pageIndex(rendered.layer)
+        indexCache.set(hit.page, cached)
+      }
+      const ranges = rangeFromTextOffsets(rendered.layer, hit.start, hit.len, cached)
       for (const r of ranges) {
         all.add(r)
         if (i === findIndex) current.add(r)
@@ -928,7 +966,7 @@ export function PdfReader({
         <Btn
           label="缩小"
           disabled={loading}
-          onClick={() => setZoomMode(Math.max(0.4, Number((currentScale / 1.15).toFixed(2))))}
+          onClick={() => updateZoom(Math.max(0.4, Number((currentScale / 1.15).toFixed(2))))}
         >
           <Minus />
         </Btn>
@@ -941,8 +979,8 @@ export function PdfReader({
           }
           onChange={(e) => {
             const v = e.target.value
-            if (v === 'auto' || v === 'width' || v === 'page') setZoomMode(v)
-            else if (v !== 'custom') setZoomMode(Number(v) / 100)
+            if (v === 'auto' || v === 'width' || v === 'page') updateZoom(v)
+            else if (v !== 'custom') updateZoom(Number(v) / 100)
           }}
         >
           <option value="auto">适合阅读</option>
@@ -960,12 +998,17 @@ export function PdfReader({
         <Btn
           label="放大"
           disabled={loading}
-          onClick={() => setZoomMode(Math.min(3.5, Number((currentScale * 1.15).toFixed(2))))}
+          onClick={() => updateZoom(Math.min(3.5, Number((currentScale * 1.15).toFixed(2))))}
         >
           <Plus />
         </Btn>
+        {findProgress && (
+          <span className="pdfFindProgress" role="status">
+            {findProgress}
+          </span>
+        )}
         <i className="pdfBarSep" />
-        <Btn label="顺时针旋转 90°" disabled={loading} onClick={() => setRotation((r) => (r + 90) % 360)}>
+        <Btn label="顺时针旋转 90°" disabled={loading} onClick={() => updateRotation((r) => (r + 90) % 360)}>
           <RotateCw />
         </Btn>
         <Btn
@@ -1034,7 +1077,8 @@ export function PdfReader({
         </div>
 
         {findOpen && (
-          <FindBar
+          <SimpleFindBar
+            label="查找当前 PDF"
             query={findQuery}
             setQuery={setFindQuery}
             count={findHits.length}
@@ -1045,110 +1089,28 @@ export function PdfReader({
           />
         )}
 
-        {sel && (
-          <NotePopup className="pop annotator" origin={sel} onMouseDown={(e) => e.preventDefault()}>
-            {attachRef.current ? (
-              <>
-                <button
-                  className="primary"
-                  onClick={() => attachRef.current && createOrAttachMark(attachRef.current.kind)}
-                >
-                  关联到此处
-                </button>
-                <button
-                  onClick={() => {
-                    cancelAttach()
-                    dismiss()
-                  }}
-                >
-                  取消关联
-                </button>
-              </>
-            ) : (
-              <>
-                <span>
-                  <Pens choose={createOrAttachMark} />
-                  <button className="writeMemo" onClick={() => createOrAttachMark('highlight', true)}>
-                    <MessageSquarePlus aria-hidden />
-                    写心得
-                  </button>
-                </span>
-                <i />
-                <span>{colorsBar(color, setColor)}</span>
-              </>
-            )}
-          </NotePopup>
-        )}
-
-        {bubble && activeNote && (
-          <MemoPopup origin={bubble} key={activeNote.id} dismiss={dismiss} updateNote={updateNote}>
-            <MemoField note={activeNote} onChange={updateNote} />
-            <TagEditor
-              ref={entryRef}
-              label="笔记标签"
-              value={activeNote.tags}
-              search={(name) => {
-                if (!managed(p.doc)) return toast('请先将文档加入文档库')
-                dismiss()
-                ui.requestedTag = name
-                ui.search = true
-                emit()
-              }}
-              onChange={(next) => {
-                activeNote.tags = next
-                updateNote()
-              }}
-            />
-            {!bubble.draft && (
-              <footer>
-                <button
-                  onClick={() => {
-                    dismiss()
-                    attachRef.current = activeNote
-                    toast('请重新选择 PDF 中的文字，点击「关联到此处」。按 Esc 取消')
-                  }}
-                >
-                  <Link2 aria-hidden />
-                  重新关联
-                </button>
-                <button
-                  data-danger
-                  onClick={async () => {
-                    if (
-                      await ask(
-                        '删除心得？',
-                        '将一并删除这处标记、心得和标签。PDF 原文件不受影响。',
-                        undefined,
-                        ['删除', '取消'],
-                        true,
-                      )
-                    ) {
-                      m.notes = m.notes.filter((x) => x !== activeNote)
-                      setBubble(null)
-                      change(m)
-                    }
-                  }}
-                >
-                  <Trash2 aria-hidden />
-                  删除心得
-                </button>
-              </footer>
-            )}
-          </MemoPopup>
-        )}
-
-        {ui.notes && s.active === p.id && (
-          <NoteList
-            notes={m.notes}
-            open={(item) => {
-              const found = m.notes.find((n) => n.id === item.id)
-              if (!found) return
-              ui.notes = false
-              emit()
-              actions[p.id]?.jump({ note: found.id })
-            }}
-          />
-        )}
+        <ReaderNoteOverlays
+          kindLabel="PDF"
+          reattachHint="请重新选择 PDF 中的文字，点击「关联到此处」。按 Esc 取消"
+          paneId={p.id}
+          docId={p.doc}
+          m={m}
+          selOrigin={sel}
+          isAttaching={!!attachRef.current}
+          createOrAttachMark={createOrAttachMark}
+          cancelAttach={cancelAttach}
+          dismiss={dismiss}
+          color={color}
+          setColor={setColor}
+          bubble={bubble}
+          setBubble={setBubble}
+          activeNote={activeNote}
+          updateNote={updateNote}
+          entryRef={entryRef}
+          onStartReattach={(note) => {
+            attachRef.current = note
+          }}
+        />
       </div>
     </div>
   )

@@ -12,6 +12,7 @@ if (channel && window.parent && window.parent !== window) {
 
 function initBridge(token: string) {
   let currentNotes: Mark[] = []
+  let mountedNoteIds = new Set<string>()
   let applying = false
   let findRanges: Range[] = []
   let findIndex = 0
@@ -61,6 +62,15 @@ html[data-junmd-dark='1'] {
 html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
   filter: invert(1) hue-rotate(180deg);
 }
+html[data-junmd-tint='warm'] {
+  filter: sepia(0.18) brightness(0.98);
+}
+html[data-junmd-tint='paper'] {
+  filter: sepia(0.28) brightness(0.95);
+}
+html[data-junmd-tint='mint'] {
+  filter: hue-rotate(25deg) saturate(0.85) brightness(0.97);
+}
 `
   ;(document.head || document.documentElement).appendChild(style)
 
@@ -78,11 +88,14 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
   function visibleTextNodes(root: Node = document.body || document.documentElement) {
     const nodes: Text[] = []
     if (!root) return nodes
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
-        const el = node.parentElement
-        if (!el || skipTags.has(el.tagName)) return NodeFilter.FILTER_REJECT
-        if (el.closest('script,style,noscript,template,[data-junmd-ui]')) return NodeFilter.FILTER_REJECT
+        if (node instanceof Element) {
+          if (skipTags.has(node.tagName) || node.hasAttribute('data-junmd-ui')) {
+            return NodeFilter.FILTER_REJECT
+          }
+          return NodeFilter.FILTER_SKIP
+        }
         return node.textContent ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
       },
     })
@@ -137,6 +150,7 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
 
   function applyNotes(notes: Mark[]) {
     currentNotes = notes
+    mountedNoteIds = new Set()
     applying = true
     try {
       clearMarks()
@@ -185,6 +199,7 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
         pos = end
       }
       const located = working.map((n) => ({ id: n.id, at: n.at }))
+      for (const n of working) if (n.at >= 0) mountedNoteIds.add(n.id)
       send({ type: 'notesLocated', located })
       reportPositions()
     } finally {
@@ -215,16 +230,23 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
         const { nodes, offsets, plain } = buildIndex()
         for (const pos of matchOffsets(plain, needle)) {
           const end = pos + needle.length
-          for (let i = 0; i < nodes.length; i++) {
+          let lo = 0,
+            hi = nodes.length - 1
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1
+            if (offsets[mid] + nodes[mid].length <= pos) lo = mid + 1
+            else hi = mid
+          }
+          for (let i = lo; i < nodes.length; i++) {
             const n = nodes[i]
             const ns = offsets[i]
             const ne = ns + n.length
-            if (ne <= pos || ns >= end) continue
+            if (ns >= end) break
+            if (ne <= pos) continue
             const r = document.createRange()
             r.setStart(n, Math.max(0, pos - ns))
             r.setEnd(n, Math.min(n.length, end - ns))
             findRanges.push(r)
-            break
           }
         }
       }
@@ -394,16 +416,36 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
     if (mark?.dataset.note) send({ type: 'hoverNote', id: '' })
   })
 
+  document.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey) return
+      e.preventDefault()
+      send({ type: 'wheelZoom', delta: e.deltaY })
+    },
+    { passive: false },
+  )
+
   document.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase()
     const isInput = (e.target as Element | null)?.matches('input,textarea,select,[contenteditable=true]')
     if (
-      (e.ctrlKey && !e.altKey && (k === 'f' || k === 'w' || k === 'l' || k === ',' || k === '1')) ||
+      (e.ctrlKey &&
+        !e.altKey &&
+        (k === 'f' || k === 'w' || k === 'l' || k === ',' || k === '1' || k === 'p' || k === 'n')) ||
       k === 'f11' ||
       (k === 'escape' && !isInput) ||
       (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))
     ) {
-      if (k === 'f' || k === 'w' || k === 'l' || k === ',' || k === 'f11' || (e.shiftKey && k === '1')) {
+      if (
+        k === 'f' ||
+        k === 'w' ||
+        k === 'l' ||
+        k === ',' ||
+        k === 'p' ||
+        k === 'f11' ||
+        (e.shiftKey && (k === '1' || k === 'n'))
+      ) {
         e.preventDefault()
       }
       send({
@@ -443,13 +485,10 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
     if (!relevant) return
     clearTimeout(mutationTimer)
     mutationTimer = window.setTimeout(() => {
-      const missingNote = currentNotes.some(
-        (n) =>
-          !n.imagesOnly &&
-          n.quote.trim() &&
-          !document.querySelector(`mark.junmd-mark[data-note="${CSS.escape(n.id)}"]`),
+      const mountedLost = [...mountedNoteIds].some(
+        (id) => !document.querySelector(`mark.junmd-mark[data-note="${CSS.escape(id)}"]`),
       )
-      if (missingNote) applyNotes(currentNotes)
+      if (mountedLost) applyNotes(currentNotes)
       scanOutline()
     }, 180)
   })
@@ -513,6 +552,13 @@ html[data-junmd-dark='1'] :is(img, video, picture, canvas, iframe) {
         if (darkFilter) document.documentElement.dataset.junmdDark = '1'
         else delete document.documentElement.dataset.junmdDark
         break
+      case 'themeTint': {
+        const tint = typeof data.value === 'string' ? data.value : ''
+        if (tint === 'warm' || tint === 'paper' || tint === 'mint')
+          document.documentElement.dataset.junmdTint = tint
+        else delete document.documentElement.dataset.junmdTint
+        break
+      }
     }
   })
 

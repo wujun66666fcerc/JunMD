@@ -103,14 +103,7 @@ static class AppIcon
     }
     static void Write(string path, byte[] bytes)
     {
-        string tmp = path + ".tmp";
-        try
-        {
-            File.WriteAllBytes(tmp, bytes);
-            if (File.Exists(path)) File.Replace(tmp, path, null, true);
-            else File.Move(tmp, path);
-        }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        Disk.WriteAtomicBytes(path, bytes);
     }
     public static void Apply(Form window, string png, bool reset)
     {

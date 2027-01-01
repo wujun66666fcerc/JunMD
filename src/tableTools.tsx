@@ -27,7 +27,9 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
     const el = bar.current!
     el.style.maxWidth = 'calc(100vw - 16px)'
     let bottom = false
+    let raf = 0
     const place = () => {
+      raf = 0
       const frame = view.getBoundingClientRect(),
         row = cell.getBoundingClientRect(),
         box = table.getBoundingClientRect()
@@ -42,6 +44,7 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
       width = current
       const min = frame.top + 6
       const height = el.offsetHeight
+      const elWidth = el.offsetWidth
       const max = Math.min(frame.bottom - height - 6, innerHeight - height - 8)
       const above = Math.max(min, box.top - height - 6)
       let top = above
@@ -63,24 +66,26 @@ export function TableTools({ cell, act }: { cell: HTMLTableCellElement; act: (ac
       }
       el.style.top = Math.min(top, innerHeight - height - 8) + 'px'
       el.style.left =
-        Math.max(
-          8,
-          Math.min(frame.right - el.offsetWidth - 12, Math.max(frame.left + 5, box.right - el.offsetWidth)),
-        ) + 'px'
+        Math.max(8, Math.min(frame.right - elWidth - 12, Math.max(frame.left + 5, box.right - elWidth))) +
+        'px'
       el.style.visibility =
         row.bottom < min || row.top > frame.bottom || !cell.isConnected ? 'hidden' : 'visible'
     }
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(place)
+    }
     cell.classList.add('editingCell')
-    const observer = new ResizeObserver(place)
+    const observer = new ResizeObserver(schedule)
     ;[cell, table, view, el].forEach((n) => observer.observe(n))
-    window.addEventListener('scroll', place, true)
-    document.addEventListener('selectionchange', place)
+    window.addEventListener('scroll', schedule, { capture: true, passive: true })
+    document.addEventListener('selectionchange', schedule)
     place()
     return () => {
+      cancelAnimationFrame(raf)
       cell.classList.remove('editingCell')
       observer.disconnect()
-      window.removeEventListener('scroll', place, true)
-      document.removeEventListener('selectionchange', place)
+      window.removeEventListener('scroll', schedule, true)
+      document.removeEventListener('selectionchange', schedule)
     }
   }, [cell])
   return (

@@ -1,8 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Plus,
   Link2,
+  Heading1,
   Heading2,
+  Heading3,
   List,
   ListOrdered,
   ListTodo,
@@ -21,7 +23,9 @@ import { s } from './store'
 import { emptyTable } from './table'
 
 export const blockTemplates = {
+  h1: ['一级标题', Heading1, '# ', '标题', ''],
   heading: ['二级标题', Heading2, '## ', '标题', ''],
+  h3: ['三级标题', Heading3, '### ', '标题', ''],
   quote: ['引用', Quote, '> ', '引用内容', ''],
   task: ['待办清单', ListTodo, '- [ ] ', '待办事项', ''],
   bullet: ['无序列表', List, '- ', '列表项', ''],
@@ -35,7 +39,9 @@ export const blockTemplates = {
 } as const
 export type BlockKind = keyof typeof blockTemplates
 const items: BlockKind[] = [
+  'h1',
   'heading',
+  'h3',
   'quote',
   'task',
   'bullet',
@@ -44,25 +50,76 @@ const items: BlockKind[] = [
   'fence',
   'math',
   'rule',
+  'mermaid',
   'image',
 ]
 export function Insert({
   paper,
   insert,
   link,
+  slash,
+  onCloseSlash,
 }: {
   paper: React.RefObject<HTMLDivElement | null>
-  insert: (kind: BlockKind, at: number) => void
+  insert: (kind: BlockKind, at: number, replaceSlash?: number) => void
   link: () => void
+  slash?: { at: number; query: string } | null
+  onCloseSlash?: () => void
 }) {
   const pin = useRef<HTMLDivElement>(null)
   const pos = useRef(0)
   const [open, toggle] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const visible = !!slash || open
+  const effectiveQuery = (slash ? slash.query : filter).trim().toLowerCase()
+  const filtered = useMemo(
+    () =>
+      items.filter((kind) => {
+        if (!effectiveQuery) return true
+        const [name] = blockTemplates[kind]
+        return name.toLowerCase().includes(effectiveQuery) || kind.toLowerCase().includes(effectiveQuery)
+      }),
+    [effectiveQuery],
+  )
+  const showLink = !effectiveQuery || '插入内链'.includes(effectiveQuery) || 'link'.includes(effectiveQuery)
+  const totalCount = filtered.length + (showLink ? 1 : 0)
+  const activeIdx = Math.min(selectedIndex, Math.max(0, totalCount - 1))
+
+  useEffect(() => {
+    setSelectedIndex(0)
+  }, [effectiveQuery, visible])
+
+  useEffect(() => {
+    if (!visible) setFilter('')
+  }, [visible])
+
+  const closeMenu = () => {
+    toggle(false)
+    setFilter('')
+    onCloseSlash?.()
+  }
+
+  const pickIndex = (idx: number) => {
+    if (idx < filtered.length) {
+      const kind = filtered[idx]
+      const at = slash ? slash.at : pos.current
+      const slashLen = slash ? 1 + slash.query.length : 0
+      closeMenu()
+      insert(kind, at, slashLen)
+    } else if (showLink) {
+      closeMenu()
+      link()
+    }
+  }
+
   useLayoutEffect(() => {
     const root = paper.current!,
       view = root.parentElement!,
       el = pin.current!
+    let raf = 0
     const update = () => {
+      raf = 0
       const r = selected(root)
       const node = r?.collapsed ? elementOf(r.startContainer) : null
       const line = node?.closest<HTMLElement>('.mdLine,p,h1,h2,h3,h4,h5,h6,li')
@@ -77,33 +134,78 @@ export function Insert({
         toggle(false)
         return
       }
+      // Read phase: measure all geometry before mutating styles.
       const frame = view.getBoundingClientRect(),
         box = (line.closest('.rendered > :is(blockquote,ul,ol)') ?? line).getBoundingClientRect()
       const caret = r.getBoundingClientRect()
-      const top = (caret.height ? caret.top + caret.height * 0.5 : box.top + box.height * 0.5) - 12
-      const x = Math.max(frame.left + 2, box.left - (line.matches('h1,h2,h3,h4,h5,h6') ? 55 : 31))
-      el.hidden = top < frame.top || top + 24 > frame.bottom
-      el.style.left = x + 'px'
-      el.style.top = top + 'px'
-      // A whole quote or list shares one section. Keep the selected row,
-      // not the section start, when the popup covers the original caret.
-      pos.current =
+      const isHeading = line.matches('h1,h2,h3,h4,h5,h6')
+      const popup = el.lastElementChild as HTMLElement
+      const hasPopup = popup !== el.firstElementChild
+      const popupH = hasPopup ? popup.offsetHeight : 0
+      const popupW = hasPopup ? popup.offsetWidth : 0
+      const nextPos =
         blankOffset(line) ??
         runOffset(r.startContainer, r.startOffset) ??
         Number(line.closest('section')!.dataset.from)
-      const popup = el.lastElementChild as HTMLElement
-      if (popup !== el.firstElementChild) {
+      // Write phase: apply all style changes together.
+      const top = (caret.height ? caret.top + caret.height * 0.5 : box.top + box.height * 0.5) - 12
+      const x = Math.max(frame.left + 2, box.left - (isHeading ? 55 : 31))
+      el.hidden = top < frame.top || top + 24 > frame.bottom
+      el.style.left = x + 'px'
+      el.style.top = top + 'px'
+      pos.current = nextPos
+      if (hasPopup) {
+        const anchorX = slash && caret.width >= 0 ? caret.left : x + 30
         popup.style.top =
-          Math.max(6, top + 36 + popup.offsetHeight < innerHeight ? top + 30 : top - popup.offsetHeight - 6) +
-          'px'
-        popup.style.left = Math.min(x + 30, innerWidth - popup.offsetWidth - 8) + 'px'
+          Math.max(6, top + 36 + popupH < innerHeight ? top + 30 : top - popupH - 6) + 'px'
+        popup.style.left = Math.max(8, Math.min(anchorX, innerWidth - popupW - 8)) + 'px'
       }
     }
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(update)
+    }
     const close = (e: Event) => {
-      if (!el.contains(e.target as Node)) toggle(false)
+      if (!el.contains(e.target as Node)) closeMenu()
     }
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') toggle(false)
+      if (visible && !e.isComposing) {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          closeMenu()
+          return
+        }
+        if (e.key === 'ArrowDown' && totalCount > 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          setSelectedIndex((i) => (i + 1) % totalCount)
+          return
+        }
+        if (e.key === 'ArrowUp' && totalCount > 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          setSelectedIndex((i) => (i - 1 + totalCount) % totalCount)
+          return
+        }
+        if (e.key === 'Enter' && totalCount > 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          pickIndex(activeIdx)
+          return
+        }
+        if (!slash && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault()
+          e.stopPropagation()
+          setFilter((f) => f + e.key)
+          return
+        }
+        if (!slash && e.key === 'Backspace' && filter) {
+          e.preventDefault()
+          e.stopPropagation()
+          setFilter((f) => f.slice(0, -1))
+          return
+        }
+      }
       if (
         !el.hidden &&
         !e.defaultPrevented &&
@@ -114,59 +216,71 @@ export function Insert({
         toggle((v) => !v)
       }
     }
-    const resize = new ResizeObserver(update)
+    const resize = new ResizeObserver(schedule)
     resize.observe(root)
     document.addEventListener('mousedown', close)
-    document.addEventListener('selectionchange', update)
-    document.addEventListener('keydown', key)
-    view.addEventListener('scroll', update)
+    document.addEventListener('selectionchange', schedule)
+    document.addEventListener('keydown', key, true)
+    view.addEventListener('scroll', schedule, { passive: true })
     update()
     return () => {
+      cancelAnimationFrame(raf)
       resize.disconnect()
       document.removeEventListener('mousedown', close)
-      document.removeEventListener('selectionchange', update)
-      document.removeEventListener('keydown', key)
-      view.removeEventListener('scroll', update)
+      document.removeEventListener('selectionchange', schedule)
+      document.removeEventListener('keydown', key, true)
+      view.removeEventListener('scroll', schedule)
     }
-  }, [paper, open])
+  }, [paper, visible, slash, filter, activeIdx, totalCount])
   return (
     <div className="insertPin" ref={pin} onMouseDown={(e) => e.preventDefault()}>
       <button
         data-tip={('插入内容  ' + binding('palette', s.shortcuts)).trim()}
         aria-label="插入内容"
-        aria-expanded={open}
-        onClick={() => toggle((v) => !v)}
+        aria-expanded={visible}
+        onClick={() => {
+          if (visible) closeMenu()
+          else toggle(true)
+        }}
       >
         <Plus />
       </button>
-      {open && (
+      {visible && (
         <div className="pop blocks" role="group" aria-label="选择内容类型">
-          {items.map((kind) => {
+          {effectiveQuery && (
+            <div className="insertFilter" aria-live="polite">
+              /{effectiveQuery}
+            </div>
+          )}
+          {filtered.map((kind, i) => {
             const [name, Icon] = blockTemplates[kind]
             return (
               <button
                 key={name}
-                className={kind === 'image' ? 'insertImage' : undefined}
-                onClick={() => {
-                  toggle(false)
-                  insert(kind, pos.current)
-                }}
+                className={[kind === 'image' ? 'insertImage' : '', i === activeIdx ? 'active' : '']
+                  .filter(Boolean)
+                  .join(' ')}
+                onMouseEnter={() => setSelectedIndex(i)}
+                onClick={() => pickIndex(i)}
               >
                 <Icon />
                 {name}
               </button>
             )
           })}
-          <button
-            className="insertLink"
-            onClick={() => {
-              toggle(false)
-              link()
-            }}
-          >
-            <Link2 />
-            插入内链<kbd>{hint('link', s.shortcuts)}</kbd>
-          </button>
+          {showLink && (
+            <button
+              className={['insertLink', activeIdx === filtered.length ? 'active' : '']
+                .filter(Boolean)
+                .join(' ')}
+              onMouseEnter={() => setSelectedIndex(filtered.length)}
+              onClick={() => pickIndex(filtered.length)}
+            >
+              <Link2 />
+              插入内链<kbd>{hint('link', s.shortcuts)}</kbd>
+            </button>
+          )}
+          {!totalCount && <div className="paletteEmpty">无匹配项</div>}
         </div>
       )}
     </div>

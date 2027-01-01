@@ -257,6 +257,8 @@ export async function picture(img: HTMLImageElement, maxWidth: number, color?: s
   canvas.height = height * 3
   canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
   const png = canvas.toDataURL()
+  canvas.width = 0
+  canvas.height = 0
   if (!png.startsWith('data:image/png;')) throw Error('Word 图片转换失败，文件未导出。')
   if (img.src.startsWith('data:image/svg+xml;base64,'))
     return new ImageRun({ ...options, type: 'svg', data: img.src, fallback: { type: 'png', data: png } })

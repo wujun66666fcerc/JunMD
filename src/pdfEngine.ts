@@ -15,10 +15,10 @@ export async function loadPdfjs() {
   return pdfjsPromise
 }
 
-export async function openPdfDocument(url: string) {
+export async function openPdfDocument(source: string | { data: Uint8Array }) {
   const pdfjs = await loadPdfjs()
   const task = pdfjs.getDocument({
-    url,
+    ...(typeof source === 'string' ? { url: source } : source),
     cMapUrl: './pdfjs/cmaps/',
     cMapPacked: true,
     standardFontDataUrl: './pdfjs/standard_fonts/',
@@ -92,7 +92,6 @@ export async function extractPageText(pdfDoc: PDFDocumentProxy, pageNum: number)
   for (const item of content.items) {
     if ('str' in item) {
       parts.push(item.str)
-      if (item.hasEOL) parts.push('\n')
     }
   }
   return parts.join('')
@@ -153,7 +152,7 @@ export async function exportAnnotatedPdf(url: string, notes: Mark[], includeNote
 
   const [{ PDFDocument, PDFHexString, PDFName, PDFString }, pdfDoc] = await Promise.all([
     import('pdf-lib'),
-    openPdfDocument(url),
+    openPdfDocument({ data: rawBytes.slice() }),
   ])
   try {
     const out = await PDFDocument.load(rawBytes, { updateMetadata: false })
@@ -171,7 +170,6 @@ export async function exportAnnotatedPdf(url: string, notes: Mark[], includeNote
 
     for (const [pageNum, pageNotes] of byPage) {
       const pdfPage = await pdfDoc.getPage(pageNum)
-      const viewport = pdfPage.getViewport({ scale: 1 })
       const textContent = await pdfPage.getTextContent()
       const items: { str: string; start: number; end: number; x: number; y: number; w: number; h: number }[] = []
       let plain = ''
@@ -183,35 +181,49 @@ export async function exportAnnotatedPdf(url: string, notes: Mark[], includeNote
         const h = Math.max(4, Math.abs(item.height || sy || 10))
         const w = Math.max(0, item.width || 0)
         items.push({ str: item.str, start, end: plain.length, x: tx, y: ty, w, h })
-        if (item.hasEOL) plain += '\n'
       }
       const target = pdfPages[pageNum - 1]
-      const media = target.getMediaBox()
-      const scaleX = media.width / viewport.width
-      const scaleY = media.height / viewport.height
 
       for (const n of pageNotes) {
         const needle = n.quote.replace(/\s+/g, '')
         if (!needle) continue
         let at = -1
-        if (n.at >= 0 && plain.startsWith(n.quote, n.at)) at = n.at
+        let end = -1
+        if (n.at >= 0 && plain.startsWith(n.quote, n.at)) {
+          at = n.at
+          end = n.at + n.quote.length
+        }
         if (at < 0) {
           const hit = [...quoteOffsets(plain, n.quote)]
           if (hit.length === 1) at = hit[0]
-          else if (hit.length > 1) at = hit.reduce((best, pos) => (Math.abs(pos - n.at) < Math.abs(best - n.at) ? pos : best), hit[0])
+          else if (hit.length > 1)
+            at = hit.reduce((best, pos) => (Math.abs(pos - n.at) < Math.abs(best - n.at) ? pos : best), hit[0])
+          if (at >= 0) {
+            // Walk forward through plain matching non-whitespace characters of quote.
+            let matched = 0,
+              k = at
+            while (k < plain.length && matched < needle.length) {
+              if (!/\s/.test(plain[k])) matched++
+              k++
+            }
+            end = k
+          }
         }
-        if (at < 0) at = firstMatch(plain, n.quote)
-        if (at < 0) continue
-        const end = at + n.quote.length
+        if (at < 0) {
+          at = firstMatch(plain, n.quote)
+          if (at >= 0) end = at + n.quote.length
+        }
+        if (at < 0 || end <= at) continue
         const rects: [number, number, number, number][] = []
         for (const it of items) {
           if (it.end <= at || it.start >= end || !it.str.length || it.w <= 0) continue
           const ratio0 = Math.max(0, (at - it.start) / it.str.length)
           const ratio1 = Math.min(1, (end - it.start) / it.str.length)
-          const x0 = media.x + (it.x + it.w * ratio0) * scaleX
-          const x1 = media.x + (it.x + it.w * ratio1) * scaleX
-          const y0 = media.y + it.y * scaleY - 1
-          const y1 = y0 + it.h * scaleY + 2
+          // item.transform is already in PDF user space (same space as target MediaBox).
+          const x0 = it.x + it.w * ratio0
+          const x1 = it.x + it.w * ratio1
+          const y0 = it.y - 1
+          const y1 = y0 + it.h + 2
           if (x1 > x0 && y1 > y0) rects.push([x0, y0, x1, y1])
         }
         if (!rects.length) continue

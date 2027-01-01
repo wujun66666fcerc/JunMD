@@ -10,7 +10,9 @@ import { useVirtualRows } from './virtualRows'
 import { fragmentLink, headingIndex } from './headingIndex'
 
 type Target =
-  { title: string; detail: string; section: string } | { title: string; detail: string; file: string }
+  | { title: string; detail: string; section: string }
+  | { title: string; detail: string; file: string }
+  | { title: string; detail: string; url: string }
 const rowHeight = 54
 
 // Prefer an exact title or file name to a longer prefix, then match other
@@ -82,12 +84,21 @@ export function InternalLink({
     }
     return targets
   }, [doc, blocks])
-  const results = useMemo(() => matching(choices, query), [choices, query])
+  const results = useMemo(() => {
+    const trimmed = query.trim()
+    const base = matching(choices, query)
+    if (/^(?:https?:\/\/|mailto:|www\.)/i.test(trimmed)) {
+      const normalized = /^www\./i.test(trimmed) ? 'https://' + trimmed : trimmed
+      return [{ title: trimmed, detail: '插入外部链接', url: normalized }, ...base]
+    }
+    return base
+  }, [choices, query])
   const active = Math.min(index, results.length - 1)
   useLayoutEffect(() => {
     if (active >= 0) reveal(active)
   }, [results, active, reveal])
   function choose(target: Target) {
+    if ('url' in target) return close(target.title, target.url)
     if ('section' in target) return close(target.title, fragmentLink(target.section))
     if (meta(target.file)?.path !== target.detail) {
       close()

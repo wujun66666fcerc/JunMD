@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  changedRange,
+  safePatchRange,
   combine,
   displacement,
   mappedOffset,
@@ -142,4 +144,21 @@ test('emptying a line between CR and LF preserves both breaks without changing o
       }
     }
   }
+})
+
+test('safePatchRange keeps UTF-16 surrogate pairs whole across sibling emoji and CJK Ext-B edits', () => {
+  for (const [before, after] of [
+    ['prefix 😀 suffix', 'prefix 😁 suffix'],
+    ['𠀀', '𠀁'],
+    ['a𠀀b', 'a𠐀b'],
+    ['😀', '🙏'],
+  ]) {
+    const [from, to] = safePatchRange(before, after)
+    const inserted = after.slice(from, to + after.length - before.length)
+    assert(inserted.isWellFormed(), `lone surrogate in inserted for ${before} -> ${after}`)
+    assert.equal(before.slice(0, from) + inserted + before.slice(to), after)
+  }
+  const [f, t] = changedRange('😀', '😁')
+  assert.equal(f, 1)
+  assert.equal(t, 2)
 })

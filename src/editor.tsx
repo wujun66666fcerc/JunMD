@@ -1,6 +1,6 @@
 import { useDocumentFind } from './documentFind'
 import { rememberReading } from './cloudSession'
-import { LanguagePicker } from './languagePicker'
+const LanguagePicker = lazy(() => import('./languagePicker').then((m) => ({ default: m.LanguagePicker })))
 import { InternalLink } from './internalLinks'
 import { headingIndex } from './headingIndex'
 import { formulaRange, liveScope, sourceScope } from './selectionScope'
@@ -29,7 +29,7 @@ import {
 import React, { Suspense, lazy, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { copyText, dropped, host, pasteInto } from './bridge'
-import { Btn, drag, Welcome } from './common'
+import { Btn, drag, Modal, Welcome } from './common'
 import { OutlineButton, useOutline, type OutlineHeading } from './outline'
 import { BrowserPane } from './browserPane'
 const PdfReader = lazy(() => import('./pdfReader').then((m) => ({ default: m.PdfReader })))
@@ -126,6 +126,7 @@ import { Insert, blockTemplates, type BlockKind } from './insert'
 import { TableTools } from './tableTools'
 import { holdColumns, continuingCell } from './tableProjection'
 import {
+  runLength,
   runOffset,
   paperBlocks,
   pointAt,
@@ -147,6 +148,7 @@ import {
   nestedCodeInput,
 } from './live'
 import {
+  expandBlockPrefix,
   format,
   linkEdit,
   insertFence,
@@ -177,12 +179,18 @@ export function PaneView({ p }: { p: Pane }) {
   useEffect(() => {
     setCustomOutline(undefined)
   }, [p.doc, d?.kind])
+  const [hljsTick, setHljsTick] = useState(0)
+  useEffect(() => {
+    const onLoaded = () => setHljsTick((n) => n + 1)
+    window.addEventListener('junmd-hljs-loaded', onLoaded)
+    return () => window.removeEventListener('junmd-hljs-loaded', onLoaded)
+  }, [])
   const live = !!d && d.kind === 'md' && p.mode === 'edit' && !s.prefs.compareSource && !d.missing
   // A read-only view can update on every keystroke in another pane.
-  const parseDocument = useMemo(() => liveParser(p.doc, live), [live, p.doc, m?.path, d?.heldImages])
+  const parseDocument = useMemo(() => liveParser(p.doc, live), [live, p.doc, m?.path, d?.heldImages, hljsTick])
   const blocks = useMemo(
     () => (d?.kind === 'md' ? parseDocument(d.text || '') : []),
-    [parseDocument, d?.kind, d?.text],
+    [parseDocument, d?.kind, d?.text, hljsTick],
   )
   const { paneRef, notify, showOutline, toggleOutline, outline } = useOutline(
     p,
@@ -289,12 +297,112 @@ export function PaneView({ p }: { p: Pane }) {
     </div>
   )
 }
-function WordCount({ blocks }: { blocks: Block[] }) {
-  const count = useMemo(() => blocks.reduce((sum, b) => sum + b.words, 0).toLocaleString('zh-CN'), [blocks])
+function WordCount({ blocks, text, mode: viewMode }: { blocks: Block[]; text: string; mode: string }) {
+  const [open, setOpen] = useState(false)
+  const [selectedWords, setSelectedWords] = useState(0)
+  const total = useMemo(() => blocks.reduce((sum, b) => sum + b.words, 0), [blocks])
+  const count = total.toLocaleString('zh-CN')
+  const popRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    let raf = 0
+    const update = () => {
+      raf = 0
+      const raw = getSelection()?.toString() ?? ''
+      if (!raw.trim()) {
+        setSelectedWords(0)
+        return
+      }
+      const cjk = (raw.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) ?? []).length
+      const latin = (raw.match(/[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*/g) ?? []).length
+      setSelectedWords(cjk + latin || raw.trim().length)
+    }
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(update)
+    }
+    document.addEventListener('selectionchange', schedule)
+    return () => {
+      cancelAnimationFrame(raf)
+      document.removeEventListener('selectionchange', schedule)
+    }
+  }, [])
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      if (!popRef.current?.contains(e.target as Node) && !(e.target as Element).closest('.wordCount'))
+        setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+  const stats = useMemo(() => {
+    if (!open) return null
+    const charsAll = text.length
+    const charsNoSpace = text.replace(/\s+/g, '').length
+    const paragraphs = blocks.filter((b) => b.type !== 'empty' && b.type !== 'hr').length
+    const readMin = Math.max(1, Math.ceil(total / 350))
+    let line = 1
+    let col = 1
+    const el = document.activeElement
+    if (el instanceof HTMLTextAreaElement && el.classList.contains('writer')) {
+      const before = el.value.slice(0, el.selectionStart)
+      const lines = before.split('\n')
+      line = lines.length
+      col = (lines.at(-1)?.length ?? 0) + 1
+    }
+    return { charsAll, charsNoSpace, paragraphs, readMin, line, col, showPos: viewMode !== 'read' }
+  }, [open, text, blocks, total, viewMode])
+  const label = selectedWords ? `已选 ${selectedWords.toLocaleString('zh-CN')} / ${count} 字` : `${count} 字`
   return (
-    <span className="wordCount" aria-label={'总字数 ' + count + ' 字'}>
-      {count} 字
-    </span>
+    <div className="wordCountWrap">
+      <button
+        type="button"
+        className="wordCount"
+        aria-expanded={open}
+        aria-label={selectedWords ? label : '总字数 ' + count + ' 字'}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {label}
+      </button>
+      {open && stats && (
+        <div className="pop wordCountPop" ref={popRef} role="dialog" aria-label="文档统计">
+          <div>
+            <span>总字数</span>
+            <b>{count}</b>
+          </div>
+          <div>
+            <span>字符（含空格）</span>
+            <b>{stats.charsAll.toLocaleString('zh-CN')}</b>
+          </div>
+          <div>
+            <span>字符（不含空格）</span>
+            <b>{stats.charsNoSpace.toLocaleString('zh-CN')}</b>
+          </div>
+          <div>
+            <span>段落 / 区块</span>
+            <b>{stats.paragraphs.toLocaleString('zh-CN')}</b>
+          </div>
+          <div>
+            <span>预计阅读</span>
+            <b>约 {stats.readMin} 分钟</b>
+          </div>
+          {stats.showPos && (
+            <div>
+              <span>源码位置</span>
+              <b>
+                第 {stats.line} 行，第 {stats.col} 列
+              </b>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 function Reader({
@@ -366,6 +474,59 @@ function Reader({
     text: string
     inCell: boolean
   } | null>(null)
+  const [editLink, setEditLink] = useState<{
+    from: number
+    to: number
+    text: string
+    label: string
+    href: string
+    isWiki: boolean
+    titleAttr: string
+  } | null>(null)
+  const [slash, setSlash] = useState<{ at: number; query: string } | null>(null)
+  useEffect(() => {
+    if (!live || s.active !== p.id) {
+      setSlash(null)
+      return
+    }
+    const sync = () => {
+      if (composing.current || !paper.current || document.activeElement !== paper.current) {
+        setSlash(null)
+        return
+      }
+      const r = selected(paper.current)
+      if (!r || !r.collapsed) {
+        setSlash(null)
+        return
+      }
+      const node = elementOf(r.startContainer)
+      if (node?.closest('.codebox,.mdBlock,.expression,.mdLiteral,td,th')) {
+        setSlash(null)
+        return
+      }
+      const [at] = range()
+      const lineStart = d.text.lastIndexOf('\n', at - 1) + 1
+      const before = d.text.slice(lineStart, at)
+      const mSlash = /^\/([^\s/]{0,20})$/.exec(before)
+      if (!mSlash) {
+        setSlash(null)
+        return
+      }
+      const lineEnd = d.text.indexOf('\n', at)
+      const after = d.text.slice(at, lineEnd < 0 ? d.text.length : lineEnd)
+      if (after.trim()) {
+        setSlash(null)
+        return
+      }
+      setSlash((prev) =>
+        prev && prev.at === lineStart && prev.query === mSlash[1]
+          ? prev
+          : { at: lineStart, query: mSlash[1] },
+      )
+    }
+    document.addEventListener('selectionchange', sync)
+    return () => document.removeEventListener('selectionchange', sync)
+  }, [live, s.active, p.id, d.text])
   const [picker, showPicker] = useState<{
     anchor: HTMLElement
     start: number
@@ -427,7 +588,14 @@ function Reader({
       ? !r.collapsed && sel?.anchorNode === r.endContainer && sel.anchorOffset === r.endOffset
       : !!lastSelection.current?.backward
   }
-  const notes = useNotes(p, paper, blocks, () => setPhoto(null), live ? toggleStyle : undefined)
+  const notes = useNotes(
+    p,
+    paper,
+    blocks,
+    () => setPhoto(null),
+    live ? toggleStyle : undefined,
+    live ? insertLink : undefined,
+  )
   const [pairs] = useState(() => new AutoPairs())
   function tryPair(at: number, key: string | null, composed = false) {
     const block = !live && blocks.findLast((b) => b.from <= at)
@@ -600,6 +768,7 @@ function Reader({
     sync.current.set(other, other.scrollTop)
   }
   const scrollIdleTimer = useRef(0)
+  const scrollDirty = useRef(false)
   const outlineRaf = useRef(0)
   const pendingOutline = useRef<number | null>(null)
   useEffect(() => {
@@ -621,12 +790,14 @@ function Reader({
     }
   }
   function capture(exact = true) {
+    const pendingSave = exact && scrollDirty.current
+    if (exact) scrollDirty.current = false
     if (exact && scrollIdleTimer.current) {
       clearTimeout(scrollIdleTimer.current)
       scrollIdleTimer.current = 0
     }
     const sc = scroll.current
-    if (!sc || restoring.current || p.doc !== d.id || restoredHere(sc) || rewrapping()) return
+    if (!sc || restoring.current || p.doc !== d.id || (!pendingSave && restoredHere(sc)) || rewrapping()) return
     applied.current = null
     const y = sc.scrollTop,
       ratio = y / Math.max(1, sc.scrollHeight - sc.clientHeight)
@@ -651,6 +822,7 @@ function Reader({
       setOffset(p.spot.offset)
       schedule('scroll')
     } else {
+      scrollDirty.current = true
       flushOutlineOffset(p.spot.offset)
       clearTimeout(scrollIdleTimer.current)
       scrollIdleTimer.current = window.setTimeout(() => {
@@ -1031,9 +1203,26 @@ function Reader({
     notes.dismiss()
     setLinkTarget({ from, to, text: d.text, inCell })
   }
-  async function addBlock(kind: BlockKind, at: number | 'start', edge = false) {
+  async function addBlock(kind: BlockKind, at: number | 'start', edge = false, replaceSlash = 0) {
     const [, , template, label, after] = blockTemplates[kind]
     let before: string = template
+    if (replaceSlash > 0 && typeof at === 'number') {
+      const body = before + label + after
+      if (kind === 'image') {
+        // Delete slash before async picker.
+        commit({ from: at, to: at + replaceSlash, text: '' })
+      } else {
+        const start = at
+        commit({
+          from: at,
+          to: at + replaceSlash,
+          text: body,
+          caret: start + before.length,
+          end: start + before.length + label.length,
+        })
+        return
+      }
+    }
     if (kind === 'image') {
       const { id, text } = d
       const original = p.mode
@@ -1258,14 +1447,51 @@ function Reader({
       r.endOffset === root.childNodes.length
     )
   }
-  function range() {
+  function range(expand = false) {
     const r = live && paper.current ? selected(paper.current) : selection()
     if (r && wholePaper(r)) return [0, d.text.length]
-    if (r)
-      return [
-        offsetFor(r.startContainer, r.startOffset, 'start'),
-        offsetFor(r.endContainer, r.endOffset, 'end'),
-      ]
+    if (r) {
+      let a = offsetFor(r.startContainer, r.startOffset, 'start')
+      let b = offsetFor(r.endContainer, r.endOffset, 'end')
+      if (
+        expand &&
+        live &&
+        !r.collapsed &&
+        !elementOf(r.startContainer)?.closest('.codebox,pre,td,th,.mdLiteral,.expression')
+      ) {
+        const startSec = elementOf(r.startContainer)?.closest<HTMLElement>('section[data-from]')
+        const endSec = elementOf(r.endContainer)?.closest<HTMLElement>('section[data-from]')
+        if (startSec) {
+          const base = Number(startSec.dataset.from)
+          let el = elementOf(r.startContainer)
+          while (el && el !== startSec && !el.contains(r.endContainer)) {
+            if (el.matches('strong,em,s,:not(pre)>code,a')) {
+              const first = el.firstElementChild as HTMLElement | null
+              if (
+                first?.matches('span.notation[data-run]') &&
+                a === base + Number(first.dataset.run) + runLength(first)
+              )
+                a = base + Number(first.dataset.run)
+            }
+            el = el.parentElement
+          }
+        }
+        if (endSec) {
+          const base = Number(endSec.dataset.from)
+          let el = elementOf(r.endContainer)
+          while (el && el !== endSec && !el.contains(r.startContainer)) {
+            if (el.matches('strong,em,s,:not(pre)>code,a')) {
+              const last = el.lastElementChild as HTMLElement | null
+              if (last?.matches('span.notation[data-run]') && b === base + Number(last.dataset.run))
+                b = base + Number(last.dataset.run) + runLength(last)
+            }
+            el = el.parentElement
+          }
+        }
+        a = expandBlockPrefix(d.text, a, b, startSec !== endSec)
+      }
+      return [a, b]
+    }
     const el = input.current
     if (el) return [el.selectionStart, el.selectionEnd]
     const pic = photo && pictureMatch(photo)
@@ -1331,7 +1557,7 @@ function Reader({
     const inWriter = writer && writer === document.activeElement
     if (!r && (!writer || writer.selectionStart === writer.selectionEnd)) return
     if (kind === 'raw' || (inWriter && !r)) {
-      const [a, b] = range()
+      const [a, b] = range(true)
       if (a !== b) await copyText(d.text.slice(a, b))
       return
     }
@@ -1362,8 +1588,8 @@ function Reader({
     let markup = ''
     if (kind === 'both' || kind === 'rich') {
       if (all) markup = d.text
-      else if (live && r && el.querySelector('img')) {
-        const [from, to] = range()
+      else if (live && r && !elementOf(r.commonAncestorContainer)?.closest('.nestedCode')) {
+        const [from, to] = range(true)
         markup = d.text.slice(from, to)
       }
     }
@@ -1508,6 +1734,22 @@ function Reader({
       jump,
       finish,
       insert,
+      dropInsert(str: string, target: Insertion) {
+        if (target.invalid || composing.current || document.querySelector('dialog[open]'))
+          return toast('目标已变化，请重新拖入')
+        if (!isEdit) mode(p, 'edit')
+        const pos = target.from
+        const pictures = listPictures(d.text, blocks, pos, pos, str)
+        commit(
+          {
+            from: pos,
+            to: pos,
+            text: pictures ?? (pos && d.text[pos - 1] !== '\n' ? '\n\n' : '') + str + '\n\n',
+          },
+          false,
+          target,
+        )
+      },
       find: (replace = false, origin) => {
         if (ui.notes || ui.prefs) hide()
         // Keyboard menu navigation moves focus to the toolbar. A textarea
@@ -1813,6 +2055,7 @@ function Reader({
         alignColumns(source, el)
         sync.current.set(el, el.scrollTop)
       } else if (
+        !scrollIdleTimer.current &&
         (scrollLeader.current === el || !input.current || document.activeElement !== input.current) &&
         (restoredHere(el) || Math.abs(el.scrollTop - p.spot.y) < 2)
       )
@@ -1935,16 +2178,10 @@ function Reader({
       cutPicture(photo).catch(warn)
       return
     }
-    if (e.ctrlKey && k === 'x' && live && selection() && paper.current) {
-      const r = selection()!
-      if (
-        wholePaper(r) ||
-        Array.from(paper.current.querySelectorAll('.photo')).some((el) => r.intersectsNode(el))
-      ) {
-        e.preventDefault()
-        cutSelection(r).catch(warn)
-        return
-      }
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && k === 'x' && live && selection() && paper.current) {
+      e.preventDefault()
+      cutSelection(selection()!).catch(warn)
+      return
     }
     if (e.ctrlKey && k === 'c') {
       e.preventDefault()
@@ -2066,12 +2303,21 @@ function Reader({
         ))
     )
   }
+  const onEditorCut = useEffectEvent((e: ClipboardEvent) => {
+    if (d.missing || !live || !paper.current || outsideEditor(e)) return
+    const r = selection()
+    if (!r) return
+    e.preventDefault()
+    cutSelection(r).catch(warn)
+  })
   useEffect(() => {
     window.addEventListener('keydown', onEditorKeyDown)
     window.addEventListener('paste', onEditorPaste)
+    window.addEventListener('cut', onEditorCut)
     return () => {
       window.removeEventListener('keydown', onEditorKeyDown)
       window.removeEventListener('paste', onEditorPaste)
+      window.removeEventListener('cut', onEditorCut)
     }
   }, [p.id, p.doc])
   function pictureMatch(el: HTMLElement) {
@@ -2188,14 +2434,17 @@ function Reader({
   }
   async function cutSelection(r: Range) {
     if (cutting.current) return
-    const [a, b] = range()
+    const [a, b] = range(true)
     if (a === b) return
     if (cellAt(r.startContainer) !== cellAt(r.endContainer)) return toast('跨单元格修改请使用表格工具')
     const text = d.text
+    const announce =
+      wholePaper(r) ||
+      Array.from(paper.current?.querySelectorAll('.photo') ?? []).some((el) => r.intersectsNode(el))
     cutting.current = true
     try {
       if (!(await copy('both', true))) return
-      const [start, end] = range()
+      const [start, end] = range(true)
       if (
         d.text !== text ||
         p.mode !== 'edit' ||
@@ -2207,7 +2456,7 @@ function Reader({
       )
         return toast('选区已变更，已复制，未剪切')
       write(a, b, '')
-      toast('已剪切选区')
+      if (announce) toast('已剪切选区')
     } finally {
       cutting.current = false
     }
@@ -2444,6 +2693,11 @@ function Reader({
     if (href && webpage(href)) items.push(['在系统浏览器打开', () => host('launch', { path: href })])
     if (r) {
       items.push(['复制', () => copy(), 'Ctrl C'])
+      const [from, to] = range(true)
+      if (from !== to) {
+        items.push(['复制为 Markdown', () => copyText(d.text.slice(from, to))])
+        items.push(['复制为纯文本', () => copy('text')])
+      }
       if (paper.current && mixedSelection(paper.current, wholePaper(r) ? null : r))
         items.push([
           '选择性复制…',
@@ -2454,7 +2708,6 @@ function Reader({
               ['复制为富文本', () => copy('rich')],
             ]),
         ])
-      const [from, to] = range()
       return show(items, from, to)
     }
     if (img) {
@@ -2474,20 +2727,45 @@ function Reader({
       items.push(
         [
           '编辑链接',
-          async () => {
+          () => {
             const old = a.dataset.href || a.getAttribute('href') || ''
-            const next = await ask('编辑链接', '输入链接或本机路径', old)
-            if (next) {
-              const src = d.text.slice(b.from, b.to)
-              const at = src.indexOf('](' + old + ')')
-              if (at >= 0) write(b.from + at + 2, b.from + at + 2 + old.length, next)
-              else
-                write(
-                  b.from,
-                  b.to,
-                  src.replace(old, () => next),
-                )
+            const isWiki = !!a.dataset.wiki
+            const runs = a.querySelectorAll<HTMLElement>('[data-run]')
+            const sec = a.closest<HTMLElement>('section[data-from]')
+            const secBase = sec ? Number(sec.dataset.from) : b.from
+            let linkFrom = -1
+            let linkTo = -1
+            if (runs.length && sec) {
+              const firstRun = runs[0]
+              const lastRun = runs[runs.length - 1]
+              linkFrom = secBase + Number(firstRun.dataset.run)
+              linkTo = secBase + Number(lastRun.dataset.run) + (lastRun.textContent?.length ?? 0)
             }
+            const sliceFrom = linkFrom >= 0 && linkFrom >= b.from && linkTo <= b.to ? linkFrom : b.from
+            const sliceTo = linkFrom >= 0 && linkFrom >= b.from && linkTo <= b.to ? linkTo : b.to
+            const src = d.text.slice(sliceFrom, sliceTo)
+            let label = a.textContent ?? ''
+            let titleAttr = ''
+            if (isWiki && src.startsWith('[[')) {
+              const inner = src.slice(2, -2)
+              const pipe = inner.indexOf('|')
+              label = pipe >= 0 ? inner.slice(pipe + 1) : inner
+            } else {
+              const mLink = /^\[([^\]]*)\]\((<[^>]*>|[^\s)]+)(\s+(?:"[^"]*"|'[^']*'))?\)$/.exec(src)
+              if (mLink) {
+                label = mLink[1]
+                titleAttr = mLink[3] ?? ''
+              }
+            }
+            setEditLink({
+              from: sliceFrom,
+              to: sliceTo,
+              text: d.text,
+              label,
+              href: old,
+              isWiki,
+              titleAttr,
+            })
           },
         ],
         null,
@@ -2699,6 +2977,15 @@ function Reader({
     if (tool) {
       if (act === 'code') return copyFeedback(tool, tool.closest<HTMLElement>('.codebox')!, copyObject)
       if (act === 'formatCode') return prettyCode(tool)
+      if (act === 'wrapCode') {
+        const box = tool.closest<HTMLElement>('.codebox')
+        if (box) {
+          const wrapped = box.toggleAttribute('data-wrap')
+          tool.textContent = wrapped ? '不换行' : '换行'
+          tool.setAttribute('aria-pressed', String(wrapped))
+        }
+        return
+      }
       return
     }
     // A checkbox can receive a click without collapsing a text selection.
@@ -2730,6 +3017,7 @@ function Reader({
       !el.closest('a,button,.photo,.diagram,[data-ui]:not(.expression:has(.formula) > .notation),input')
     ) {
       if (isEdit) {
+        if (s.prefs.doubleClickExit === false) return
         const hit = document.caretRangeFromPoint(e.clientX, e.clientY)
         targetSpot.current =
           live && section && sc
@@ -3121,10 +3409,8 @@ function Reader({
     if (!paths.length || d.missing) return
     if (d.id !== p.doc || docs[d.id] !== d || target.invalid || !actions[p.id])
       return toast('目标已变化，请重新拖入')
-    if (!isEdit) mode(p, 'edit')
-    const pos = target.from
-    const pictures = listPictures(d.text, blocks, pos, pos, str)
-    write(pos, pos, pictures ?? (pos && d.text[pos - 1] !== '\n' ? '\n\n' : '') + str + '\n\n')
+    if (actions[p.id].composing()) return toast('请先完成输入法输入后再拖入文件')
+    actions[p.id].dropInsert?.(str, target)
   }
   const error = d.copyError
     ? (dirty(d) && m.path ? '另存未完成，自动保存已暂停。' : '另存未完成。') + d.copyError
@@ -3354,7 +3640,57 @@ function Reader({
         <TableTools cell={cell} act={(action) => operate(cell, action).catch(warn)} />
       )}
       {live && s.active === p.id && !photo && !cell && (
-        <Insert paper={paper} insert={addBlock} link={insertLink} />
+        <Insert
+          paper={paper}
+          insert={(kind, at, replaceSlash) => void addBlock(kind, at, false, replaceSlash)}
+          link={insertLink}
+          slash={slash}
+          onCloseSlash={() => setSlash(null)}
+        />
+      )}
+      {editLink && (
+        <Modal title="编辑链接" close={() => setEditLink(null)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const form = new FormData(e.currentTarget)
+              const nextLabel = String(form.get('label') ?? '').trim()
+              const nextHref = String(form.get('href') ?? '').trim()
+              const snapshot = editLink
+              setEditLink(null)
+              if (!nextHref || d.text !== snapshot.text) {
+                if (d.text !== snapshot.text) toast('文档已变化，请重新编辑链接')
+                return
+              }
+              const formatDest = (dest: string) =>
+                /[ ()<>]/.test(dest) ? '<' + dest.replace(/[<>]/g, '') + '>' : dest
+              const updated = snapshot.isWiki
+                ? nextLabel && nextLabel !== nextHref
+                  ? '[[' + nextHref + '|' + nextLabel + ']]'
+                  : '[[' + nextHref + ']]'
+                : '[' + (nextLabel || nextHref) + '](' + formatDest(nextHref) + snapshot.titleAttr + ')'
+              const orig = d.text.slice(snapshot.from, snapshot.to)
+              if (updated !== orig) commit({ from: snapshot.from, to: snapshot.to, text: updated })
+            }}
+          >
+            <label className="fieldRow">
+              <span>显示文字</span>
+              <input name="label" autoFocus defaultValue={editLink.label} />
+            </label>
+            <label className="fieldRow">
+              <span>链接地址</span>
+              <input name="href" defaultValue={editLink.href} />
+            </label>
+            <footer>
+              <button type="button" onClick={() => setEditLink(null)}>
+                取消
+              </button>
+              <button type="submit" className="primary">
+                确定
+              </button>
+            </footer>
+          </form>
+        </Modal>
       )}
       {linkTarget && (
         <InternalLink
@@ -3378,22 +3714,24 @@ function Reader({
         />
       )}
       {picker && (
-        <LanguagePicker
-          anchor={picker.anchor}
-          initial={picker.lang}
-          choose={chooseLanguage}
-          close={(restore) => {
-            showPicker(null)
-            if (restore) {
-              if (isEdit && lastSelection.current) begin(lastSelection.current.at, lastSelection.current.end)
-              else picker.anchor.focus({ preventScroll: true })
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <LanguagePicker
+            anchor={picker.anchor}
+            initial={picker.lang}
+            choose={chooseLanguage}
+            close={(restore) => {
+              showPicker(null)
+              if (restore) {
+                if (isEdit && lastSelection.current) begin(lastSelection.current.at, lastSelection.current.end)
+                else picker.anchor.focus({ preventScroll: true })
+              }
+            }}
+          />
+        </Suspense>
       )}
       {notes.overlay}
       {s.active === p.id && notes.drawer}
-      {!ui.focus && !d.missing && <WordCount blocks={blocks} />}
+      {!ui.focus && !d.missing && <WordCount blocks={blocks} text={d.text} mode={p.mode} />}
     </>
   )
 }

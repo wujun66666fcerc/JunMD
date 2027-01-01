@@ -94,8 +94,8 @@ static class Disk
     }
     public static string Mime(string path)
     {
-        string ext = Path.GetExtension(path).ToLower().TrimStart('.');
-        return "image/" + (ext == "svg" ? "svg+xml" : ext == "jpg" || ext == "jfif" ? "jpeg" : ext);
+        var mime = DocMime(path);
+        return mime.StartsWith("image/", StringComparison.Ordinal) ? mime : "image/" + Path.GetExtension(path).ToLowerInvariant().TrimStart('.');
     }
     public static string Hash(byte[] data)
     {
@@ -184,15 +184,15 @@ static class Disk
     }
     public static Workspace StateAndPreload(string[] args)
     {
-        var session = State();
+        Map ws;
+        var session = State(out ws);
         try
         {
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!String.IsNullOrEmpty(session.Json))
+            if (ws != null)
             {
-                var ws = Json.Deserialize<Map>(session.Json);
                 var docIds = new HashSet<string>(StringComparer.Ordinal);
-                if (ws != null && ws.ContainsKey("layout")) CollectLayoutDocs(ws["layout"], docIds);
+                if (ws.ContainsKey("layout")) CollectLayoutDocs(ws["layout"], docIds);
                 if (docIds.Count > 0 && ws.ContainsKey("records") && ws["records"] is Map)
                 {
                     var recs = (Map)ws["records"];
@@ -239,6 +239,12 @@ static class Disk
     }
     public static Workspace State()
     {
+        Map ignored;
+        return State(out ignored);
+    }
+    static Workspace State(out Map parsed)
+    {
+        parsed = null;
         var session = new Workspace();
         foreach (var f in new[] { Session, Session + ".bak" })
         {
@@ -258,6 +264,7 @@ static class Disk
                 if (!ValidWorkspace(workspace))
                     throw new InvalidDataException("工作区内容不完整");
                 session.Json = json;
+                parsed = workspace;
                 return session;
             }
             catch (Exception error)
@@ -325,16 +332,21 @@ static class Disk
         catch (IOException) { return ""; }
         catch (UnauthorizedAccessException) { return ""; }
     }
+    internal static void WriteAtomicBytes(string path, byte[] bytes)
+    {
+        SafeFileWrite.WriteAtomicBytes(path, bytes);
+    }
+    internal static void WriteAtomicText(string path, string text)
+    {
+        SafeFileWrite.WriteAtomicText(path, text);
+    }
     public static void RememberTour(string current)
     {
         Version prior;
         var seen = TourVersion();
         if (Regex.IsMatch(seen, @"^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$") &&
             Version.TryParse(seen, out prior) && prior >= new Version(current)) return;
-        var temp = Tour + ".tmp";
-        File.WriteAllText(temp, current);
-        if (File.Exists(Tour)) File.Replace(temp, Tour, null, true);
-        else File.Move(temp, Tour);
+        WriteAtomicText(Tour, current);
     }
     public static string[] UsedVersions()
     {
@@ -346,10 +358,7 @@ static class Disk
     {
         var used = UsedVersions();
         if (used.FirstOrDefault() == current) return;
-        string tmp = Versions + ".tmp";
-        File.WriteAllLines(tmp, new[] { current }.Concat(used.Where(v => v != current)));
-        if (File.Exists(Versions)) File.Replace(tmp, Versions, null, true);
-        else File.Move(tmp, Versions);
+        WriteAtomicText(Versions, String.Join(Environment.NewLine, new[] { current }.Concat(used.Where(v => v != current))) + Environment.NewLine);
     }
     // Longest signatures first. UTF-32LE starts with the UTF-16LE preamble.
     static readonly Encoding[] UnicodeFormats = {
@@ -407,13 +416,28 @@ static class Disk
         if (enc == Chinese) return "gb18030";
         return enc.CodePage == 65001 ? "bom" : enc.WebName;
     }
-    internal static Encoding DetectHtmlEncoding(byte[] bytes)
+    static readonly Encoding Utf8Replace = new UTF8Encoding(false, false);
+    static readonly Encoding ChineseReplace = Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback,
+                                                                   DecoderFallback.ReplacementFallback);
+    internal static string DecodeHtmlText(byte[] bytes)
+    {
+        Encoding used;
+        return DecodeHtmlText(bytes, out used);
+    }
+    internal static string DecodeHtmlText(byte[] bytes, out Encoding used)
     {
         foreach (var format in UnicodeFormats)
         {
             var signature = format.GetPreamble();
             if (bytes.Take(signature.Length).SequenceEqual(signature))
-                return format;
+            {
+                try
+                {
+                    used = format;
+                    return format.GetString(bytes, signature.Length, bytes.Length - signature.Length);
+                }
+                catch (DecoderFallbackException) { break; }
+            }
         }
         int probeLen = Math.Min(bytes.Length, 4096);
         string head = Encoding.ASCII.GetString(bytes, 0, probeLen);
@@ -422,21 +446,28 @@ static class Disk
         if (!match.Success)
             match = Regex.Match(head, @"content\s*=\s*['""][^'""]*charset\s*=\s*([a-zA-Z0-9_-]+)",
                                 RegexOptions.IgnoreCase);
+        bool preferChinese = false;
         if (match.Success)
         {
             string label = match.Groups[1].Value.ToLowerInvariant();
             if (label == "gbk" || label == "gb2312" || label == "gb18030" || label == "x-gbk")
-                return Chinese;
-            if (label == "utf-8" || label == "utf8")
-                return Plain;
+            {
+                preferChinese = true;
+                try { used = Chinese; return Chinese.GetString(bytes); } catch (DecoderFallbackException) { }
+            }
+            else if (label == "utf-8" || label == "utf8")
+            {
+                try { used = Plain; return Plain.GetString(bytes); } catch (DecoderFallbackException) { }
+            }
         }
-        return Decode(bytes);
+        try { used = Plain; return Plain.GetString(bytes); } catch (DecoderFallbackException) { }
+        try { used = Chinese; return Chinese.GetString(bytes); } catch (DecoderFallbackException) { }
+        used = preferChinese ? Chinese : Plain;
+        return (preferChinese ? ChineseReplace : Utf8Replace).GetString(bytes);
     }
     static string ExtractHtmlSearchText(byte[] bytes)
     {
-        Encoding enc = DetectHtmlEncoding(bytes);
-        int skip = enc.GetPreamble().Length;
-        string html = enc.GetString(bytes, skip, bytes.Length - skip);
+        string html = DecodeHtmlText(bytes);
         html = Regex.Replace(html, @"<!--[\s\S]*?-->", " ");
         html = Regex.Replace(html, @"<(script|style|noscript)\b[^>]*>[\s\S]*?</\1\s*>", " ",
                              RegexOptions.IgnoreCase);
@@ -461,15 +492,26 @@ static class Disk
             throw new IOException("请选择 Markdown、PDF 或 HTML 文档");
         if (Pdf(path))
         {
-            var pdfBytes = ReadBytesShared(path);
-            var pdfHash = Hash(pdfBytes);
+            string pdfHash;
+            long pdfLen;
+            string pdfStamp;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                                           FileShare.ReadWrite | FileShare.Delete))
+            {
+                pdfLen = fs.Length;
+                var header = new byte[Math.Min(1028, (int)Math.Min(pdfLen, 1028))];
+                int read = fs.Read(header, 0, header.Length);
+                if (read < 5 || !HasPdfHeader(header))
+                    throw new InvalidDataException("不是有效的 PDF 文件，请检查原件");
+                fs.Position = 0;
+                pdfHash = StreamHash(fs);
+            }
             if (pdfHash == knownHash)
                 return null;
-            if (!HasPdfHeader(pdfBytes))
-                throw new InvalidDataException("不是有效的 PDF 文件，请检查原件");
+            pdfStamp = Stamp(new FileInfo(path));
             var entry = DocumentServer.Register(path, "pdf");
             return new { text = "", hash = pdfHash, encoding = "binary", kind = "pdf",
-                         size = pdfBytes.Length, url = entry.Url, token = entry.Token };
+                         size = pdfLen, stamp = pdfStamp, url = entry.Url, token = entry.Token };
         }
         if (Html(path))
         {
@@ -477,10 +519,12 @@ static class Disk
             var htmlHash = Hash(htmlBytes);
             if (htmlHash == knownHash)
                 return null;
-            var htmlEnc = DetectHtmlEncoding(htmlBytes);
+            Encoding htmlEnc;
+            DecodeHtmlText(htmlBytes, out htmlEnc);
+            var htmlStamp = Stamp(new FileInfo(path));
             var entry = DocumentServer.Register(path, "html");
             return new { text = "", hash = htmlHash, encoding = Name(htmlEnc), kind = "html",
-                         size = htmlBytes.Length, url = entry.Url, token = entry.Token,
+                         size = htmlBytes.Length, stamp = htmlStamp, url = entry.Url, token = entry.Token,
                          channel = entry.Channel };
         }
         var bytes = File.ReadAllBytes(path);
@@ -491,7 +535,8 @@ static class Disk
         {
             Encoding enc;
             string text = DecodeText(bytes, out enc);
-            return new { text = text, hash = hash, encoding = Name(enc), kind = "md" };
+            var mdStamp = Stamp(new FileInfo(path));
+            return new { text = text, hash = hash, encoding = Name(enc), kind = "md", stamp = mdStamp };
         }
         catch (DecoderFallbackException)
         {
@@ -914,12 +959,24 @@ static class Disk
             if (!File.Exists(doc))
                 return false;
             var bytes = File.ReadAllBytes(doc);
-            string text = Decode(bytes).GetString(bytes);
+            string text;
+            try
+            {
+                text = Decode(bytes).GetString(bytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                continue;
+            }
             if (Uri.UnescapeDataString(text).IndexOf(Path.GetFileName(path),
                                                      StringComparison.OrdinalIgnoreCase) >= 0)
                 return false;
         }
         return true;
+    }
+    internal static bool MoveToRecycleBin(string path)
+    {
+        return SafeFileWrite.MoveToRecycleBin(path);
     }
     public static object Execute(string op, Map m)
     {
@@ -1030,6 +1087,13 @@ static class Disk
             {
                 return false;
             }
+        case "trash":
+            lock (Gate)
+            {
+                if (!Document(path)) throw new IOException("仅支持将文档移至回收站");
+                MoveToRecycleBin(path);
+            }
+            return true;
         case "delete":
             lock (Gate)
             {

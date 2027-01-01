@@ -169,8 +169,12 @@ export function useDocumentFind({
       clear()
     }
   }, [hits, searching, layout, needle.length, flash])
+  const revealRef = useRef<() => void>(() => {})
   useLayoutEffect(() => {
-    if (!searching || currentMatch === undefined) return
+    if (!searching || currentMatch === undefined) {
+      revealRef.current = () => {}
+      return
+    }
     const ranges = visible.current?.(hit) ?? []
     const current = new Highlight()
     current.priority = 1
@@ -179,7 +183,7 @@ export function useDocumentFind({
     const view = scroll.current
     const other = !raw && input.current?.closest<HTMLElement>('.sourceScroll')
     const panel = queryInput.current?.closest('.find')
-    const reveal = () => {
+    revealRef.current = () => {
       if (!view) return
       const overlay = panel?.getBoundingClientRect()
       const range = raw ? sourceRange.current : ranges[0]
@@ -190,10 +194,7 @@ export function useDocumentFind({
         if (shown) pairedScroll(view, other)
       } else if (!shown && !raw) jump(currentMatch)
     }
-    const observer = new ResizeObserver(reveal)
-    if (view) observer.observe(view)
-    if (other) observer.observe(other)
-    if (panel) observer.observe(panel)
+    revealRef.current()
     // Reveal may add padding above the first result to avoid the panel.
     // Measure tab boxes in both columns after applying that correction.
     const tabs = text.slice(currentMatch, matchEnd).includes('\t')
@@ -202,12 +203,22 @@ export function useDocumentFind({
     const clearSourceTab =
       tabs && sheet && sourceRange.current ? markTabs(sheet, [sourceRange.current], panel) : undefined
     return () => {
-      observer.disconnect()
       clearTab?.()
       clearSourceTab?.()
       if (CSS.highlights.get('find-current') === current) CSS.highlights.delete('find-current')
     }
   }, [hit, hits, searching, layout])
+  useLayoutEffect(() => {
+    if (!searching) return
+    const view = scroll.current
+    const other = !raw && input.current?.closest<HTMLElement>('.sourceScroll')
+    const panel = queryInput.current?.closest('.find')
+    const observer = new ResizeObserver(() => revealRef.current())
+    if (view) observer.observe(view)
+    if (other) observer.observe(other)
+    if (panel) observer.observe(panel)
+    return () => observer.disconnect()
+  }, [searching, layout, scroll, input])
   function advance(i: number) {
     if (!hits.length) return
     const index = (i + hits.length) % hits.length

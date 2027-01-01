@@ -112,8 +112,11 @@ function collect(
   }
   const entries: Item[] = []
   for (const item of items.values()) {
-    item.el.hidden = !item.lines.length
     if (item.lines.length) entries.push(item)
+  }
+  for (const item of items.values()) {
+    const hide = !item.lines.length
+    if (item.el.hidden !== hide) item.el.hidden = hide
   }
   entries.sort((a, b) => a.lines[a.index].y - b.lines[b.index].y)
   return { entries, items }
@@ -221,13 +224,17 @@ export function measure(layer: HTMLElement, paper: HTMLElement, notes: Mark[]) {
   layer.style.setProperty('--memo-width', width + 'px')
   layer.classList.toggle('compact', compact)
   const { entries, items } = collect(paper, notes, layer, box, page, left, right)
+  if (entries.length > 0) paper.dataset.hasMargins = '1'
+  else delete paper.dataset.hasMargins
+  // Read phase: measure all auto heights before any style mutations.
+  const bdiHeights = entries.map((item) =>
+    compact ? 0 : item.el.querySelector('bdi')?.offsetHeight ?? 0,
+  )
   const yAt = (i: number) => entries[i]?.lines[entries[i].index].y
   entries.forEach((item, i) => {
     const density = Math.min(yAt(i) - (yAt(i - 2) ?? -Infinity), (yAt(i + 2) ?? Infinity) - yAt(i))
     const lines = density < 50 ? 1 : density < 95 ? 3 : 7
-    item.auto = compact
-      ? 26
-      : Math.max(minHeight, 22 + Math.min(lines * 21, item.el.querySelector('bdi')!.offsetHeight))
+    item.auto = compact ? 26 : Math.max(minHeight, 22 + Math.min(lines * 21, bdiHeights[i]))
   })
   const spacing = compact ? 5 : gapY
   const capacity = Math.max(

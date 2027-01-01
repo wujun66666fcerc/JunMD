@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Columns2,
   Maximize,
+  MoreHorizontal,
   Settings as SettingsIcon,
   FolderOpen,
   NotebookPen,
@@ -27,20 +28,22 @@ import { OutlineButton } from './outline'
 import { DocumentTitle } from './documentTitle'
 import { Library, fileMenu } from './library'
 import { docKind, Layout, imgUrl, Pane, panes } from './model'
-import { UpdateNotice } from './panels'
+import { UpdateNotice } from './updateNotice'
 import { BrowserLayoutSync } from './browserPane'
 const ExportDialog = lazy(() => import('./exportDialog').then((m) => ({ default: m.ExportDialog })))
-const DeleteDialog = lazy(() => import('./library').then((m) => ({ default: m.DeleteDialog })))
+const DeleteDialog = lazy(() => import('./deleteDialog').then((m) => ({ default: m.DeleteDialog })))
 const ReadingPreferences = lazy(() => import('./panels').then((m) => ({ default: m.ReadingPreferences })))
 const Viewer = lazy(() => import('./panels').then((m) => ({ default: m.Viewer })))
 const GlobalSearch = lazy(() => import('./globalSearch').then((m) => ({ default: m.GlobalSearch })))
 const Compare = lazy(() => import('./versions').then((m) => ({ default: m.Compare })))
 const Recovery = lazy(() => import('./versions').then((m) => ({ default: m.Recovery })))
-const TagDialog = lazy(() => import('./tags').then((m) => ({ default: m.TagDialog })))
+const TagDialog = lazy(() => import('./tagDialog').then((m) => ({ default: m.TagDialog })))
 const SettingsCenter = lazy(() => import('./settingsCenter').then((m) => ({ default: m.SettingsCenter })))
 const WhatsNew = lazy(() => import('./whatsNew').then((m) => ({ default: m.WhatsNew })))
 const TourWindow = lazy(() => import('./tourWindow').then((m) => ({ default: m.TourWindow })))
+const CommandPalette = lazy(() => import('./commandPalette').then((m) => ({ default: m.CommandPalette })))
 import {
+  openExport,
   actions,
   active,
   boot,
@@ -49,6 +52,7 @@ import {
   change,
   close,
   create,
+  dismissToast,
   docs,
   emit,
   emitOverlay,
@@ -65,10 +69,13 @@ import {
   meta,
   mode,
   openBrowser,
+  pauseToast,
   s,
   save,
+  select,
   split,
   toggleLibrary,
+  toggleMaximizePane,
   travel,
   ui,
   useStoreSelector,
@@ -80,12 +87,6 @@ import './tags.css'
 import { hint, resolveKey, type Action } from './shortcuts'
 import { cloud, cloudLabel, startCloud, quickSync, cloudIssue } from './cloud'
 import { installHints } from './hints'
-
-function openExportDoc(id: string) {
-  if (!docs[id] || docs[id].missing) return
-  ui.exportDoc = id
-  hide()
-}
 
 // Isolate each pane so typing or toggling mode in one pane never rerenders
 // sibling document panes or browser panes.
@@ -291,6 +292,25 @@ const Toolbar = React.memo(function Toolbar() {
         disabled={!p.past.length}
         data-tip={['后退到上一处', hint('back', s.shortcuts)].filter(Boolean).join(' · ')}
         onClick={() => travel(p).catch(warn)}
+        onContextMenu={(e) => {
+          if (!p.past.length) return
+          e.preventDefault()
+          menu(
+            e.clientX,
+            e.clientY,
+            p.past
+              .slice()
+              .reverse()
+              .slice(0, 12)
+              .map((v, idx) => [
+                meta(v.doc)?.name || '未命名文档',
+                async () => {
+                  for (let k = 0; k <= idx; k++) await travel(p)
+                },
+              ]),
+            e.currentTarget,
+          )
+        }}
       >
         <ArrowLeft />
       </Btn>
@@ -300,6 +320,25 @@ const Toolbar = React.memo(function Toolbar() {
         disabled={!p.future.length}
         data-tip={['前进到下一处', hint('forward', s.shortcuts)].filter(Boolean).join(' · ')}
         onClick={() => travel(p, true).catch(warn)}
+        onContextMenu={(e) => {
+          if (!p.future.length) return
+          e.preventDefault()
+          menu(
+            e.clientX,
+            e.clientY,
+            p.future
+              .slice()
+              .reverse()
+              .slice(0, 12)
+              .map((v, idx) => [
+                meta(v.doc)?.name || '未命名文档',
+                async () => {
+                  for (let k = 0; k <= idx; k++) await travel(p, true)
+                },
+              ]),
+            e.currentTarget,
+          )
+        }}
       >
         <ArrowRight />
       </Btn>
@@ -383,6 +422,28 @@ const Toolbar = React.memo(function Toolbar() {
         </Btn>
       )}
       <Btn
+        cls="narrowMore"
+        popup
+        label="更多操作"
+        onClick={(e) => {
+          menu(
+            e.clientX,
+            e.clientY,
+            [
+              ['后退', () => travel(p).catch(warn), hint('back', s.shortcuts), () => !p.past.length],
+              ['前进', () => travel(p, true).catch(warn), hint('forward', s.shortcuts), () => !p.future.length],
+              null,
+              ['左右分栏', () => split(p, 'row'), hint('splitRight', s.shortcuts)],
+              ['上下分栏', () => split(p, 'column')],
+              ['内置浏览器', () => openBrowser('', p, !!(p.doc || p.browser))],
+            ],
+            e.currentTarget,
+          )
+        }}
+      >
+        <MoreHorizontal />
+      </Btn>
+      <Btn
         aria-haspopup="dialog"
         label="设置中心"
         data-tip={[
@@ -439,6 +500,7 @@ function App() {
     s.outer,
     ui.prefs,
     ui.settings,
+    ui.commandPalette,
     ui.exportDoc,
     ui.previousVersion,
     ui.tour,
@@ -450,8 +512,10 @@ function App() {
     ui.menu,
     ui.question,
     ui.toast,
+    ui.toasts.length,
     ui.appIcon,
     s.prefs.theme,
+    s.prefs.font,
     s.prefs.size,
     s.prefs.line,
     s.prefs.width,
@@ -462,19 +526,43 @@ function App() {
   const p = active(),
     m = meta(p.doc),
     t = s.prefs
+  const resolvedTheme =
+    t.theme === 'auto'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light'
+      : t.theme
+  useEffect(() => {
+    if (t.theme !== 'auto') return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const sync = () => {
+      document.documentElement.dataset.theme = mq.matches ? 'dark' : 'light'
+      host('title', { text: m ? m.name + '   ·   ' : '', dark: mq.matches }).catch(() => {})
+    }
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [t.theme, m?.name])
   React.useInsertionEffect(() => {
-    document.documentElement.dataset.theme = t.theme
+    document.documentElement.dataset.theme = resolvedTheme
     const css = document.documentElement.style
+    const fontStack =
+      t.font === 'serif'
+        ? '"Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif'
+        : t.font === 'mono'
+          ? '"JetBrains Mono", "Cascadia Code", Consolas, "Microsoft YaHei Mono", monospace'
+          : ''
+    if (fontStack) css.setProperty('--font-body', fontStack)
+    else css.removeProperty('--font-body')
     css.setProperty('--size', t.size + 'px')
     css.setProperty('--line', String(t.line))
     css.setProperty('--measure', t.width + 'px')
     css.setProperty('--wall', t.picture ? 'url("' + imgUrl(t.picture) + '")' : 'none')
     css.setProperty('--alpha', String(t.opacity / 100))
     css.setProperty('--dim', String(1 - t.light / 100))
-  }, [t.theme, t.size, t.line, t.width, t.picture, t.opacity, t.light])
+  }, [resolvedTheme, t.font, t.size, t.line, t.width, t.picture, t.opacity, t.light])
   useEffect(() => {
-    if (ui.loaded) host('title', { text: m ? m.name + '   ·   ' : '', dark: t.theme === 'dark' })
-  }, [m?.name, t.theme, ui.loaded])
+    if (ui.loaded) host('title', { text: m ? m.name + '   ·   ' : '', dark: resolvedTheme === 'dark' })
+  }, [m?.name, resolvedTheme, ui.loaded])
   useEffect(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!
     icon.type = ui.appIcon ? 'image/x-icon' : 'image/png'
@@ -507,7 +595,7 @@ function App() {
           </main>
         </>
       )}
-      <Suspense fallback={null}>
+      <Suspense fallback={<div className="loadingSlot" aria-busy="true" />}>
         {ui.prefs && <ReadingPreferences />}
         {ui.settings && <SettingsCenter />}
         {ui.exportDoc && <ExportDialog id={ui.exportDoc} />}
@@ -518,6 +606,7 @@ function App() {
           <TourWindow tour={ui.tour} />
         )}
         {ui.search && <GlobalSearch />}
+        {ui.commandPalette && <CommandPalette />}
         {ui.tagEditor && <TagDialog {...ui.tagEditor} />}
         {ui.lightbox && <Viewer />}
         {ui.compare && <Compare key={ui.compare} />}
@@ -527,9 +616,42 @@ function App() {
       <UpdateNotice />
       {ui.menu && <Menu />}
       {ui.question && <Question />}
-      {ui.toast && (
-        <div className="toast" role="status">
-          {ui.toast}
+      {ui.toasts.length > 0 && (
+        <div className="toastStack" role="region" aria-label="通知">
+          {ui.toasts.map((item) => (
+            <div
+              key={item.id}
+              className={'toast' + (item.kind === 'error' ? ' error' : '')}
+              role="status"
+              aria-live={item.kind === 'error' ? 'assertive' : 'polite'}
+              onMouseEnter={() => pauseToast(item.id, true)}
+              onMouseLeave={() => pauseToast(item.id, false)}
+            >
+              <span>{item.text}</span>
+              {item.action && (
+                <button
+                  type="button"
+                  className="toastAction"
+                  onClick={() => {
+                    item.action!.run()
+                    dismissToast(item.id)
+                  }}
+                >
+                  {item.action.label}
+                </button>
+              )}
+              {item.kind === 'error' && (
+                <button
+                  type="button"
+                  className="toastClose"
+                  aria-label="关闭通知"
+                  onClick={() => dismissToast(item.id)}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          ))}
         </div>
       )}
       <div className="dim" />
@@ -619,9 +741,10 @@ window.addEventListener('keydown', (e) => {
     else if (ui.tagEditor) ui.tagEditor = null
     else if (ui.compare) ui.compare = ''
     else if (ui.deleting.length) ui.deleting = []
-    else if (ui.search || ui.notes || ui.prefs || ui.menu) {
+    else if (ui.search || ui.commandPalette || ui.notes || ui.prefs || ui.menu) {
       const resume = (ui.prefs || ui.notes) && !ui.menu && p.mode !== 'read'
       e.preventDefault()
+      ui.commandPalette = false
       hide()
       if (resume) actions[p.id]?.resumeEditor()
       return
@@ -657,6 +780,11 @@ window.addEventListener('keydown', (e) => {
   }
   const map: Partial<Record<Action, () => unknown>> = {
     settings: openSettings,
+    commandPalette: () => {
+      ui.commandPalette = !ui.commandPalette
+      if (ui.commandPalette) hide()
+      else emitOverlay()
+    },
     focus,
     back: () => travel(p).catch(warn),
     forward: () => travel(p, true).catch(warn),
@@ -664,15 +792,39 @@ window.addEventListener('keydown', (e) => {
     new: () => create(),
     save: () => p.doc && docs[p.doc]?.kind === 'md' && save(p.doc, 'save'),
     saveAs: () => p.doc && docs[p.doc]?.kind === 'md' && save(p.doc, 'copy'),
-    export: () => openExportDoc(p.doc),
+    export: () => openExport(p.doc),
     close: () => close(p),
     edit: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'read' ? 'edit' : 'read'),
     source: () => p.doc && docs[p.doc]?.kind === 'md' && mode(p, p.mode === 'raw' ? 'read' : 'raw'),
     find: () => (!p.doc || docs[p.doc]?.missing ? search() : actions[p.id]?.find()),
     replace: () => !docs[p.doc]?.missing && actions[p.id]?.find(docs[p.doc]?.kind === 'md'),
     search,
-    library: toggleLibrary,
+    library: () => {
+      toggleLibrary()
+      if (s.library) {
+        requestAnimationFrame(() => {
+          const item =
+            document.querySelector<HTMLElement>('.library [aria-current="page"]') ??
+            document.querySelector<HTMLElement>('.library [role="treeitem"]')
+          item?.focus({ preventScroll: true })
+        })
+      }
+    },
     outline: () => actions[p.id]?.toggleOutline(true),
+    notes: () => {
+      if (!meta(p.doc)) return
+      ui.prefs = false
+      ui.notes = !ui.notes
+      emitOverlay()
+    },
+    splitRight: () => split(p, 'row'),
+    maximizePane: () => toggleMaximizePane(p.id),
+    nextPane: () => {
+      const list = panes(s.layout)
+      if (list.length < 2) return
+      const idx = list.findIndex((x) => x.id === p.id)
+      select(list[(idx + 1) % list.length])
+    },
     bold:
       p.mode === 'read' && s.shortcuts?.bold === undefined && s.shortcuts?.library === undefined
         ? toggleLibrary

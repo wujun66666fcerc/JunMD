@@ -44,6 +44,24 @@ function lineEnd(text: string, at: number) {
   const end = text.indexOf('\n', at)
   return end < 0 ? text.length : end
 }
+// When a live selection starts right after a hidden/margin block prefix and
+// crosses past the end of that heading (or across blocks/to the end of the
+// last selected line for quotes/lists), pull `from` back to include the marker.
+export function expandBlockPrefix(text: string, from: number, to: number, crossBlock: boolean): number {
+  const start = lineStart(text, from)
+  const end = lineEnd(text, from)
+  if (from >= to || from === start || to <= end) return from
+  const prefix = text.slice(start, from)
+  if (/^[ \t]*(?:>[ \t]*)*#{1,6}[ \t]+$/.test(prefix)) return start
+  if (
+    (crossBlock || to >= lineEnd(text, to)) &&
+    /^[ \t]*(?:(?:>[ \t]*)+(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)$/.test(
+      prefix,
+    )
+  )
+    return start
+  return from
+}
 // A numbered list starting above one cannot interrupt a Markdown
 // paragraph. An image is inline syntax, even on a row of its own.
 export function imageList(

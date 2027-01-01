@@ -85,34 +85,47 @@ export function rememberReading(p: Pane) {
   }
   cloud.resume = null
   cloudChanged(m, true)
-  schedule()
+  schedule('scroll')
 }
 
 // Note, tag manager and margin-editor changes all converge on workspace save.
-// Compare after the local write debounce, never on every editor keystroke.
+// Track dirty records instead of scanning the whole library on every debounce.
+const dirtyStudyDocs = new Set<string>()
+export function markStudyDirty(id: string) {
+  dirtyStudyDocs.add(id)
+}
 export function studyChanged() {
   const o = options()
   if (!o || cloud.busy || s.cloudPaused || cloud.error) return
   if (o.style && o.point?.style && !same(readingStyle(s.prefs), readingStyle(o.point.style)))
     rememberReading(active())
-  if (!o.notes || cloud.pending) return
-  for (const m of Object.values(s.records)) {
+  if (!o.notes || cloud.pending || !dirtyStudyDocs.size) return
+  for (const id of dirtyStudyDocs) {
+    const m = s.records[id]
     if (
+      !m ||
       !isSynced(m) ||
       cloud.approvals.some((a) => a.doc === m.id) ||
       cloud.conflicts.some((c) => c.id === m.cloud!.id)
-    )
+    ) {
+      dirtyStudyDocs.delete(id)
       continue
+    }
     const prior = m.cloud!.study || []
-    if (!m.notes.length && !m.tags.length && !prior.length) continue
+    if (!m.notes.length && !m.tags.length && !prior.length) {
+      dirtyStudyDocs.delete(id)
+      continue
+    }
     const values = annotationValues(m)
     if (
       prior.some((c) => !sameStudyValue(c.value, values.get(c.key) ?? null)) ||
       prior.filter((c) => c.value).length !== values.size
     ) {
+      dirtyStudyDocs.clear()
       cloudChanged(m)
       return
     }
+    dirtyStudyDocs.delete(id)
   }
 }
 

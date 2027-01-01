@@ -3,13 +3,13 @@ import { connectPractice } from './bridge'
 import { transfer } from './content'
 import { adjacentSection } from './cursor'
 import { zoomKey } from './codeZoom'
-import { openExport } from './exportDialog'
 import { mediaItem } from './mediaDrag'
 import { moveMedia } from './mediaMove'
 import { flatten, move, panes } from './model'
 import { demonstrateSwap } from './paneDrag'
 import { binding } from './shortcuts'
 import {
+  openExport,
   actions,
   active,
   change,

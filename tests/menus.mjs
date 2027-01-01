@@ -53,6 +53,7 @@ const saved = [
   '重命名',
   '复制文件',
   '复制完整路径',
+  '查看关联链接',
   '另存为…',
   '导出…',
   '从文档库移除',
@@ -194,10 +195,10 @@ try {
   await page.locator('#file3').click()
   await page.waitForSelector('.problem')
   await title.click()
-  assert.deepEqual(await labels(), ['编辑文档标签', '重新定位', '复制完整路径', '从文档库移除', '关闭文档'])
+  assert.deepEqual(await labels(), ['编辑文档标签', '重新定位', '复制完整路径', '查看关联链接', '从文档库移除', '关闭文档'])
   await escape()
   await page.locator('#file3').click({ button: 'right' })
-  assert.deepEqual(await labels(), ['编辑文档标签', '重新定位', '复制完整路径', '从文档库移除', '关闭文档'])
+  assert.deepEqual(await labels(), ['编辑文档标签', '重新定位', '复制完整路径', '查看关联链接', '从文档库移除', '关闭文档'])
   await escape()
   assert.equal(await page.locator('.sourceToggle').count(), 0)
   await page.keyboard.press('Control+e')

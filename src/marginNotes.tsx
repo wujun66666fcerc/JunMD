@@ -174,6 +174,15 @@ export function MarginNotes({
     pending.current = undefined
   }
   useLayoutEffect(() => {
+    const root = paper.current
+    if (!root) return
+    if (enabled) root.dataset.hasMargins = '1'
+    else delete root.dataset.hasMargins
+    return () => {
+      delete root.dataset.hasMargins
+    }
+  }, [paper, enabled])
+  useLayoutEffect(() => {
     const root = paper.current,
       el = layer.current
     if (!root || !el) return
@@ -191,6 +200,11 @@ export function MarginNotes({
     }
     const schedule = () => {
       frame ||= requestAnimationFrame(update)
+    }
+    const onScroll = (e: Event) => {
+      const target = e.target
+      if (target instanceof Element && target.matches('.wide,.codebox,pre')) return
+      schedule()
     }
     const resize = new ResizeObserver(update)
     resize.observe(root)
@@ -237,7 +251,7 @@ export function MarginNotes({
     document.addEventListener('pointerdown', cancelClick, true)
     document.addEventListener('keydown', cancelClick, true)
     root.addEventListener('load', schedule, true)
-    root.addEventListener('scroll', schedule, true)
+    root.addEventListener('scroll', onScroll, true)
     return () => {
       cancelClick()
       document.removeEventListener('pointerdown', cancelClick, true)
@@ -250,7 +264,7 @@ export function MarginNotes({
       changes.disconnect()
       el.removeEventListener('wheel', wheel)
       root.removeEventListener('load', schedule, true)
-      root.removeEventListener('scroll', schedule, true)
+      root.removeEventListener('scroll', onScroll, true)
     }
   }, [paper, enabled, notes])
 

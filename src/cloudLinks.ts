@@ -31,8 +31,8 @@ export function readLibrary(raw: Record<string, string>) {
     pages: Record<string, Index> = {}
   for (const [writer, json] of Object.entries(raw)) {
     if (writer.startsWith('notes-') || writer.startsWith('read-')) continue
-    pages[writer] = parseIndex(writer, json)
     const record = JSON.parse(json)
+    pages[writer] = parseIndex(writer, json)
     const info = (library[writer] = emptyLinks())
     if (record.folders !== undefined) {
       if (!record.folders || typeof record.folders !== 'object' || Array.isArray(record.folders)) invalid()

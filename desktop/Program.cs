@@ -97,8 +97,13 @@ class Window : Form
                 var watcher = ThreadPool.RegisterWaitForSingleObject(signal,
                                                                      (state, timeout) =>
                                                                      {
-                                                                         if (w.IsHandleCreated && !w.IsDisposed)
-                                                                             w.BeginInvoke((Action)w.Incoming);
+                                                                         try
+                                                                         {
+                                                                             if (w.IsHandleCreated && !w.IsDisposed)
+                                                                                 w.BeginInvoke((Action)w.Incoming);
+                                                                         }
+                                                                         catch (ObjectDisposedException) { }
+                                                                         catch (InvalidOperationException) { }
                                                                      },
                                                                      null, Timeout.Infinite, false);
                 Application.Run(w);
@@ -115,6 +120,9 @@ class Window : Form
                 File.Delete(f);
             }
             catch (IOException)
+            {
+            }
+            catch (ArgumentException)
             {
             }
         if (WindowState == FormWindowState.Minimized)
@@ -161,17 +169,21 @@ class Window : Form
         catch { }
         return Color.FromArgb(0xf7, 0xf5, 0xf0);
     }
+    static readonly object ThemeLock = new object();
     static void SaveThemeHint(bool dark)
     {
         Task.Run(() =>
         {
-            try
+            lock (ThemeLock)
             {
-                string val = dark ? "dark" : "light";
-                if (File.Exists(ThemeFile) && File.ReadAllText(ThemeFile).Trim() == val) return;
-                File.WriteAllText(ThemeFile, val);
+                try
+                {
+                    string val = dark ? "dark" : "light";
+                    if (File.Exists(ThemeFile) && File.ReadAllText(ThemeFile).Trim() == val) return;
+                    Disk.WriteAtomicText(ThemeFile, val);
+                }
+                catch { }
             }
-            catch { }
         });
     }
     public Window(string[] initialArgs)
@@ -222,6 +234,7 @@ class Window : Form
             {
                 e.Cancel = true;
                 closeAfterExport = true;
+                try { exporting.Cancel(); } catch { }
                 return;
             }
             if (ready && !canClose)
@@ -338,6 +351,7 @@ class Window : Form
         // starts its RPC ids at 1 again, so invalidate in-flight replies.
         int failed = ++generation;
         ready = false;
+        DocumentServer.Clear();
         if (exporting != null) exporting.Cancel();
         BeginInvoke((Action)(() =>
         {
@@ -568,7 +582,7 @@ class Window : Form
                 pendingLarge++;
                 var prior = inboundOrder;
                 var decode = Task.Run(async () => {
-                    await prior;
+                    try { await prior; } catch { }
                     return Json.Deserialize<Map>(rawJson);
                 });
                 inboundOrder = decode;
@@ -673,10 +687,6 @@ class Window : Form
             case "browserOpen":
                 result = await browser.Open(m.S("paneId"), m.S("url"));
                 break;
-            case "browserNavigate":
-                browser.Navigate(m.S("paneId"), m.S("url"));
-                result = true;
-                break;
             case "browserAction":
                 browser.Action(m.S("paneId"), m.S("action"));
                 result = true;
@@ -738,9 +748,16 @@ class Window : Form
                                                 Filter = "Markdown 文档|*.md", InitialDirectory = path })
                 {
                     if (d.ShowDialog(this) == DialogResult.OK)
-                        result = new { path = d.FileName, hash = File.Exists(d.FileName)
-                                                                     ? Disk.Hash(File.ReadAllBytes(d.FileName))
-                                                                     : "" };
+                    {
+                        string chosen = d.FileName;
+                        string hash = await Task.Run(() => {
+                            if (!File.Exists(chosen)) return "";
+                            using (var fs = File.Open(chosen, FileMode.Open, FileAccess.Read,
+                                                      FileShare.ReadWrite | FileShare.Delete))
+                                return Disk.StreamHash(fs);
+                        });
+                        result = new { path = chosen, hash };
+                    }
                 }
                 break;
             case "reveal":
@@ -774,7 +791,10 @@ class Window : Form
                     "{\"type\":\"rawKeyDown\",\"commands\":[\"Paste\"]}");
                 break;
             case "pasteFiles":
-                result = Clip.ForPaste(m.S("doc"));
+                {
+                    string targetDoc = m.S("doc");
+                    result = await Task.Run(() => Clip.ForPaste(targetDoc));
+                }
                 break;
             case "setAppIcon":
                 AppIcon.Apply(this, m.S("png"), m.ContainsKey("reset") && Object.Equals(m["reset"], true));

@@ -11,11 +11,12 @@ export function Snippet({
   highlight?: number
   context?: boolean
 }) {
-  const i = highlight ?? firstMatch(text, word)
-  if (!word || i < 0) return <>{text}</>
-  const match = <mark className="match">{text.slice(i, i + word.length)}</mark>
+  const token = word.includes(' ') ? (word.trim().split(/\s+/)[0] ?? word) : word
+  const i = highlight ?? firstMatch(text, token)
+  if (!token || i < 0) return <>{text}</>
+  const match = <mark className="match">{text.slice(i, i + token.length)}</mark>
   const before = text.slice(0, i),
-    after = text.slice(i + word.length)
+    after = text.slice(i + token.length)
   if (!context)
     return (
       <>

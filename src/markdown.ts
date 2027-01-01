@@ -1,7 +1,6 @@
 import { codeBody, codeFrame, diagramFrame, formatRange, zoomHandle } from './codeBlock'
 import { detectLanguage } from './codeLanguage'
-import { contrastColor } from './contrastColor'
-import { diagramError } from './diagramError'
+export { diagrams } from './diagrams'
 import hl from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import c from 'highlight.js/lib/languages/c'
@@ -52,6 +51,54 @@ hl.registerLanguage('rust', rust)
 hl.registerLanguage('go', go)
 
 hl.registerAliases(['shell', 'sh', 'zsh'], { languageName: 'bash' })
+hl.registerAliases(['jsonc', 'json5'], { languageName: 'json' })
+hl.registerAliases(['vue'], { languageName: 'xml' })
+hl.registerAliases(['jsx'], { languageName: 'javascript' })
+hl.registerAliases(['tsx'], { languageName: 'typescript' })
+
+const dynamicLangLoaders: Record<string, () => Promise<{ default: import('highlight.js').LanguageFn }>> = {
+  scss: () => import('highlight.js/lib/languages/scss'),
+  less: () => import('highlight.js/lib/languages/less'),
+  php: () => import('highlight.js/lib/languages/php'),
+  ruby: () => import('highlight.js/lib/languages/ruby'),
+  rb: () => import('highlight.js/lib/languages/ruby'),
+  swift: () => import('highlight.js/lib/languages/swift'),
+  kotlin: () => import('highlight.js/lib/languages/kotlin'),
+  kt: () => import('highlight.js/lib/languages/kotlin'),
+  lua: () => import('highlight.js/lib/languages/lua'),
+  r: () => import('highlight.js/lib/languages/r'),
+  dart: () => import('highlight.js/lib/languages/dart'),
+  scala: () => import('highlight.js/lib/languages/scala'),
+  dockerfile: () => import('highlight.js/lib/languages/dockerfile'),
+  toml: () => import('highlight.js/lib/languages/ini'),
+  ini: () => import('highlight.js/lib/languages/ini'),
+  diff: () => import('highlight.js/lib/languages/diff'),
+  markdown: () => import('highlight.js/lib/languages/markdown'),
+  md: () => import('highlight.js/lib/languages/markdown'),
+  latex: () => import('highlight.js/lib/languages/latex'),
+  tex: () => import('highlight.js/lib/languages/latex'),
+}
+const loadingLangs = new Set<string>()
+let highlightEpoch = 0
+function ensureHighlightLanguage(lang: string) {
+  if (!lang || hl.getLanguage(lang) || loadingLangs.has(lang)) return
+  const loader = dynamicLangLoaders[lang]
+  if (!loader) return
+  loadingLangs.add(lang)
+  void loader()
+    .then((mod) => {
+      const target = lang === 'rb' ? 'ruby' : lang === 'kt' ? 'kotlin' : lang === 'md' ? 'markdown' : lang === 'tex' ? 'latex' : lang === 'toml' ? 'ini' : lang
+      if (!hl.getLanguage(target)) hl.registerLanguage(target, mod.default)
+      if (target !== lang && !hl.getLanguage(lang)) hl.registerAliases([lang], { languageName: target })
+      highlightCache.clear()
+      highlightEpoch++
+      previews.clear()
+      livePreviews.clear()
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('junmd-hljs-loaded', { detail: lang }))
+    })
+    .catch(() => {})
+    .finally(() => loadingLangs.delete(lang))
+}
 const md = new MarkdownIt({ html: false, breaks: true, linkify: true }).use(footnote)
 // A list starts at the space, not the first keystroke. Check the logical
 // line after the current quote/list prefix. Literal blocks never enter here.
@@ -300,7 +347,7 @@ function media(
     ' style="width:' +
     (width === 'full' ? '100%' : width ? Number(width) + 'px' : 'fit-content') +
     '">' +
-    '<img draggable="false" src="' +
+    '<img decoding="async" draggable="false" src="' +
     esc(imgUrl(file)) +
     '" alt="' +
     esc(m ? label.slice(0, m.index) : label) +
@@ -391,7 +438,10 @@ export function retryPhoto(photo: HTMLElement) {
   img.src = imgUrl(photo.dataset.path)
 }
 function highlight(lang: string, code: string) {
-  if (!hl.getLanguage(lang)) return esc(code)
+  if (!hl.getLanguage(lang)) {
+    ensureHighlightLanguage(lang)
+    return esc(code)
+  }
   const cacheable = code.length <= 32768
   const key = cacheable ? lang + '\0' + code : ''
   if (cacheable) {
@@ -944,10 +994,39 @@ export function parse(
       src[to] === '\n' &&
       literal === src.slice(from, to - 1) &&
       (next ? starts[next[0]] === to + 1 : !terminal && to + 1 === src.length)
+    let calloutKind = ''
+    if (
+      t.type === 'blockquote_open' &&
+      group[1]?.type === 'paragraph_open' &&
+      group[2]?.type === 'inline'
+    ) {
+      const cm = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*(?:\n|$))/i.exec(group[2].content)
+      if (cm) {
+        calloutKind = cm[1].toLowerCase()
+        t.attrSet('class', 'callout callout-' + calloutKind)
+        t.attrSet('data-callout', calloutKind)
+      }
+    }
     let html =
       live && !plain
         ? flow(md, group, src, starts, from, to, env, highlight)
         : md.renderer.render(group, md.options, env)
+    if (calloutKind && !live) {
+      const labels: Record<string, string> = {
+        note: '提示 · NOTE',
+        tip: '建议 · TIP',
+        important: '重要 · IMPORTANT',
+        warning: '注意 · WARNING',
+        caution: '警告 · CAUTION',
+      }
+      html = html.replace(
+        new RegExp('^<blockquote([^>]*)>\\s*<p([^>]*)>\\[!' + calloutKind + '\\](?:\\s*<br\\s*/?>|\\s*)', 'i'),
+        '<blockquote$1><div class="calloutTitle" data-ui contenteditable="false">' +
+          labels[calloutKind] +
+          '</div><p$2>',
+      )
+      html = html.replace(/<p><\/p>\n?/, '')
+    }
     const objectLength =
       t.type === 'math' || t.type === 'code_block' || (t.type === 'fence' && t.meta?.closed)
         ? to - from - Number(src[to - 1] === '\n')
@@ -1089,113 +1168,6 @@ export function preview(text: string, id: string) {
   return blocks
 }
 
-let engine: typeof import('mermaid').default
-let serial = Promise.resolve()
-function showDiagramProblem(el: HTMLElement, line: number | undefined, reason: string, empty = false) {
-  el.dataset.problem = empty ? 'empty' : 'error'
-  if (line) {
-    el.dataset.errorLine = String(line)
-    const pre = el.querySelector('pre')!
-    const lines = pre.textContent!.split('\n')
-    const bad = document.createElement('span')
-    bad.className = 'diagramFault'
-    bad.textContent = lines[line - 1]
-    pre.replaceChildren(
-      line > 1 ? lines.slice(0, line - 1).join('\n') + '\n' : '',
-      bad,
-      line < lines.length ? '\n' + lines.slice(line).join('\n') : '',
-    )
-  }
-  const detail = document.createElement('small')
-  detail.dataset.ui = ''
-  detail.className = 'diagramError'
-  detail.setAttribute('role', 'status')
-  detail.textContent = (line ? '图表第 ' + line + ' 行 · ' : '') + reason
-  if (empty) el.replaceChildren(detail)
-  else el.prepend(detail)
-}
-export function diagrams(root: HTMLElement, dark: boolean) {
-  root.querySelectorAll<HTMLElement>('.diagram:not([data-busy])').forEach((el) => {
-    el.dataset.busy = '1'
-    const raw = el.textContent || ''
-    el.dataset.source = raw
-    if (!raw.trim())
-      return showDiagramProblem(el, undefined, '请在源码中输入 Mermaid 语句，例如 flowchart LR。', true)
-    serial = serial.then(async () => {
-      if (!el.isConnected) return
-      // Let the compositor and pending user input run between diagrams.
-      if (engine && root.classList.contains('paper')) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0))
-        if (!el.isConnected) return
-      }
-      try {
-        engine ||= (await import('mermaid')).default
-        engine.initialize({
-          startOnLoad: false,
-          securityLevel: 'strict',
-          theme: dark ? 'dark' : 'neutral',
-          suppressErrorRendering: true,
-          fontFamily: 'Microsoft YaHei UI',
-          flowchart: { htmlLabels: false },
-          // Ask Mermaid to omit JavaScript click handlers. Static
-          // diagrams keep the actor boxes without the floating menu.
-          sequence: { forceMenus: true },
-        })
-        const { svg } = await engine.render('m' + crypto.randomUUID().replaceAll('-', ''), raw)
-        if (el.isConnected) {
-          const template = document.createElement('template')
-          template.innerHTML = svg
-          template.content.querySelectorAll('.actorPopupMenu').forEach((popup) => popup.remove())
-          // Mermaid's interactive menus may emit inline handlers, which
-          // are not supported in a static diagram or by our CSP.
-          for (const node of template.content.querySelectorAll('*'))
-            for (const attr of node.getAttributeNames()) if (/^on/i.test(attr)) node.removeAttribute(attr)
-          el.replaceChildren(template.content)
-          // Mermaid centres the tab and the caption independently. Increasing
-          // labelBoxWidth moves both by the same distance. Use the diagram's
-          // left gutter when the measured text would touch the tab.
-          for (const title of el.querySelectorAll<SVGTextElement>('.labelText + .loopText')) {
-            const label = title.previousElementSibling!
-            const tab = label.previousElementSibling
-            if (!(tab instanceof SVGPolygonElement) || !tab.matches('.labelBox')) continue
-            const box = tab.getBBox()
-            const shift = Math.ceil(box.x + box.width + 8 - title.getBBox().x)
-            if (shift <= 0) continue
-            const view = title.ownerSVGElement!.viewBox.baseVal
-            const extend = box.x - shift - 5 - view.x
-            if (extend < 0) {
-              view.x += extend
-              view.width -= extend
-            }
-            for (const item of [tab, label]) item.setAttribute('transform', 'translate(-' + shift + ',0)')
-          }
-          // Custom sequence backgrounds can be nearly the same colour
-          // as the theme's message labels. Keep the labels and arrows
-          // consistent and only shift the problematic background.
-          for (const [label, selector] of [
-            [el.querySelector('.messageText'), 'rect.rect'],
-            [el.querySelector('.noteText'), 'rect.note'],
-          ] as const) {
-            if (!label) continue
-            const contrast = contrastColor(getComputedStyle(label).fill)
-            for (const rect of el.querySelectorAll<SVGRectElement>(selector)) {
-              const fill = getComputedStyle(rect).fill
-              if (fill.startsWith('rgb(')) rect.style.fill = contrast(fill)
-            }
-          }
-        }
-      } catch (error) {
-        if (!el.isConnected) return
-        const { line, reason } = engine
-          ? diagramError(raw, error)
-          : { line: undefined, reason: '未能加载本地图表组件，请检查安装文件。' }
-        showDiagramProblem(el, line, reason)
-      }
-    })
-  })
-  return serial
-}
-
 function resolveEditRange(id: string, prev: string, src: string): [number, number, number] {
   const trail = docs[id]?.editTrail
   if (trail?.length) {
@@ -1254,20 +1226,31 @@ function findBlockIndex(blocks: Block[], pos: number) {
   return Math.max(0, lo - 1)
 }
 
-const shiftBlock = (b: Block, amount: number): Block => ({
-  ...b,
-  from: b.from + amount,
-  to: b.to + amount,
-  // Offset attributes occur only in tags. Code and prose can contain
-  // identical strings and must survive an edit in an earlier block.
-  html:
-    b.hasOffsets && amount
-      ? b.html.replace(
-          /( data-(?:start|end|limit)=")(\d+)"(?=[^<>]*>)/g,
-          (_, name, n) => name + (Number(n) + amount) + '"',
-        )
-      : b.html,
-})
+const blockOrigin = new WeakMap<Block, Block>()
+export function sameBlockVisual(a: Block, b: Block): boolean {
+  if (a === b) return true
+  if (a.plain !== b.plain) return false
+  if (a.html === b.html) return true
+  return (blockOrigin.get(a) ?? a) === (blockOrigin.get(b) ?? b)
+}
+const shiftBlock = (b: Block, amount: number): Block => {
+  const shifted: Block = {
+    ...b,
+    from: b.from + amount,
+    to: b.to + amount,
+    // Offset attributes occur only in tags. Code and prose can contain
+    // identical strings and must survive an edit in an earlier block.
+    html:
+      b.hasOffsets && amount
+        ? b.html.replace(
+            /( data-(?:start|end|limit)=")(\d+)"(?=[^<>]*>)/g,
+            (_, name, n) => name + (Number(n) + amount) + '"',
+          )
+        : b.html,
+  }
+  blockOrigin.set(shifted, blockOrigin.get(b) ?? b)
+  return shifted
+}
 
 const incrementalTypes = new Set([
   'paragraph_open',
@@ -1294,6 +1277,7 @@ function hasOpenFence(blocks: Block[]) {
 // to the full parser whenever boundaries, references or Markdown context can change.
 export function liveParser(id: string, live = true) {
   const seeded = getCacheEntry(id, live)
+  let epoch = highlightEpoch
   let previous = seeded?.text ?? '',
     cache: Block[] = seeded?.blocks ?? []
   function incremental(src: string) {
@@ -1338,7 +1322,12 @@ export function liveParser(id: string, live = true) {
         old = previous.slice(start, end)
       // Adding indentation can turn a standalone paragraph or heading into
       // another paragraph of the preceding item, across a blank separator.
-      if (lo > 0 && cache[lo - 1].type.endsWith('list_open') && /^[ \t]/.test(next)) return
+      if (
+        lo > 0 &&
+        (cache[lo - 1].type.endsWith('list_open') || cache[lo - 1].type === 'code_block') &&
+        /^[ \t]/.test(next)
+      )
+        return
       if (hi + 1 < cache.length && /[ \t]/.test(src[end + delta])) return
 
       const singleFence =
@@ -1437,6 +1426,11 @@ export function liveParser(id: string, live = true) {
     }
   }
   return (src: string) => {
+    if (epoch !== highlightEpoch) {
+      epoch = highlightEpoch
+      cache = []
+      previous = ''
+    }
     if (cache.length && previous === src) return cache
     const updated = incremental(src)
     if (updated) {

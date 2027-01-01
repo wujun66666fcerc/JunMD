@@ -14,13 +14,16 @@ const pageHeight = (267 * 96) / 25.4
 
 // Source CSS stays in the reader. Use only its static layout rules, never
 // runtime inline styles from the window (which can contain a private path).
+let cachedMathFontCss: Promise<string[]> | undefined
 async function styleSheet(math: boolean) {
-  const rules: string[] = [],
-    fonts: Promise<string>[] = []
+  const rules: string[] = []
+  let fontRules: string[] = []
   for (const sheet of document.styleSheets) {
     if (!sheet.href || new URL(sheet.href).pathname !== '/main.css') continue
-    for (const rule of sheet.cssRules) {
-      if (rule instanceof CSSFontFaceRule && math) {
+    if (math && !cachedMathFontCss) {
+      const fonts: Promise<string>[] = []
+      for (const rule of sheet.cssRules) {
+        if (!(rule instanceof CSSFontFaceRule)) continue
         const file = rule.style.getPropertyValue('src').match(/url\("([^"]+\.woff2)"\)/)?.[1]
         if (!file) continue
         const font = rule.style
@@ -46,6 +49,12 @@ async function styleSheet(math: boolean) {
           })(),
         )
       }
+      cachedMathFontCss = Promise.all(fonts).catch((e) => {
+        cachedMathFontCss = undefined
+        throw e
+      })
+    }
+    for (const rule of sheet.cssRules) {
       if (!(rule instanceof CSSStyleRule)) continue
       const sel = rule.selectorText
       if (
@@ -57,8 +66,9 @@ async function styleSheet(math: boolean) {
         rules.push(rule.cssText)
     }
   }
-  if (!rules.length || (math && !fonts.length)) throw Error('未能读取阅读样式，请检查安装文件')
-  return [...(await Promise.all(fonts)), ...rules].join('\n')
+  if (math && cachedMathFontCss) fontRules = await cachedMathFontCss
+  if (!rules.length || (math && !fontRules.length)) throw Error('未能读取阅读样式，请检查安装文件')
+  return [...fontRules, ...rules].join('\n')
 }
 
 function layout(t: Prefs, width: number) {
@@ -119,6 +129,8 @@ async function images(root: HTMLElement, id: string) {
     const photo = img.parentElement!
     const src = photo.dataset.src!
     try {
+      img.removeAttribute('loading')
+      img.decoding = 'sync'
       const path = photo.dataset.wiki ? await lookup(src, id, true) : photo.dataset.path!
       if (/^data:image\//i.test(path)) img.src = path
       else {

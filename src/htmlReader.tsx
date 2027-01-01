@@ -1,41 +1,28 @@
 import {
-  ChevronDown,
-  ChevronUp,
   Contrast,
   ExternalLink,
-  Link2,
-  MessageSquarePlus,
   MessageSquareText,
   Minus,
   Plus,
   RotateCw,
-  Trash2,
-  X,
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { host } from './bridge'
-import { Btn, usePopupPosition } from './common'
+import { Btn } from './common'
 import { decode, type Mark, type Pane, pdf, supported, uid, webpage } from './model'
 import {
   colors,
-  colorsBar,
-  MemoField,
-  MemoPopup,
-  NoteList,
-  NotePopup,
-  Pens,
   point,
   type Point,
 } from './notes'
+import { ReaderNoteOverlays, SimpleFindBar } from './readerShared'
 import type { OutlineHeading } from './outline'
 import { rememberReading } from './cloudSession'
 import {
   actions,
-  ask,
   change,
   docs,
   emit,
-  managed,
   menu,
   meta,
   open,
@@ -48,7 +35,7 @@ import {
   ui,
 } from './store'
 import { resolveKey } from './shortcuts'
-import { TagEditor, TagList, type TagEntry } from './tags'
+import { TagList, type TagEntry } from './tags'
 import './htmlReader.css'
 
 const docOrigin = 'https://doc.junmd.test'
@@ -59,76 +46,6 @@ type FrameSelection = {
   before: string
   after: string
   rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }
-}
-
-function HtmlFindBar({
-  query,
-  setQuery,
-  count,
-  index,
-  onPrev,
-  onNext,
-  onClose,
-}: {
-  query: string
-  setQuery: (q: string) => void
-  count: number
-  index: number
-  onPrev: () => void
-  onNext: () => void
-  onClose: () => void
-}) {
-  const panel = useRef<HTMLDivElement>(null)
-  const input = useRef<HTMLInputElement>(null)
-  usePopupPosition(panel, (el) => {
-    const area = el.parentElement!.getBoundingClientRect()
-    return { x: area.right - 12 - el.offsetWidth, y: area.top + 10 }
-  })
-  useLayoutEffect(() => {
-    input.current?.select()
-  }, [])
-  return (
-    <div
-      className="find pop"
-      role="search"
-      ref={panel}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-          e.preventDefault()
-          e.stopPropagation()
-          onClose()
-        }
-      }}
-    >
-      <div className="findFields">
-        <input
-          ref={input}
-          autoFocus
-          aria-label="查找当前 HTML"
-          placeholder="查找当前 HTML"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              if (e.shiftKey) onPrev()
-              else onNext()
-            }
-          }}
-        />
-        <small role="status">{query ? (count ? index + 1 + ' / ' + count : '0 / 0') : ''}</small>
-        <Btn label="上一个" disabled={!count} onClick={onPrev}>
-          <ChevronUp />
-        </Btn>
-        <Btn label="下一个" disabled={!count} onClick={onNext}>
-          <ChevronDown />
-        </Btn>
-        <Btn label="关闭查找" onClick={onClose}>
-          <X />
-        </Btn>
-      </div>
-    </div>
-  )
 }
 
 export function HtmlReader({
@@ -152,8 +69,8 @@ export function HtmlReader({
   const readyRef = useRef(false)
 
   const [reloadKey, setReloadKey] = useState(0)
-  const [zoom, setZoom] = useState(1)
-  const [darkFilter, setDarkFilter] = useState(false)
+  const [zoom, setZoom] = useState(() => m.htmlZoom ?? 1)
+  const [darkFilter, setDarkFilter] = useState(() => m.htmlEyeCare ?? false)
   const [color, setColor] = useState(colors[0])
   const [sel, setSel] = useState<FrameSelection | null>(null)
   const [bubble, setBubble] = useState<(Point & { note: Mark; draft?: boolean }) | null>(null)
@@ -205,6 +122,10 @@ export function HtmlReader({
   useEffect(() => {
     if (readyRef.current) post({ type: 'zoom', value: zoom })
   }, [zoom, post])
+
+  useEffect(() => {
+    readyRef.current = false
+  }, [d?.url])
 
   useEffect(() => {
     if (readyRef.current) post({ type: 'darkFilter', value: s.prefs.theme === 'dark' && darkFilter })
@@ -342,6 +263,16 @@ export function HtmlReader({
             }
           }
           break
+        case 'wheelZoom': {
+          const factor = Number(data.delta) < 0 ? 0.1 : -0.1
+          setZoom((z) => {
+            const next = Math.max(0.6, Math.min(2, Number((z + factor).toFixed(1))))
+            m.htmlZoom = next
+            change(m)
+            return next
+          })
+          break
+        }
         case 'shortcut': {
           const id = resolveKey(
             {
@@ -373,6 +304,26 @@ export function HtmlReader({
           } else if (id === 'library') {
             s.library = !s.library
             change()
+          } else if (
+            id === 'close' ||
+            id === 'settings' ||
+            id === 'export' ||
+            id === 'commandPalette' ||
+            id === 'notes' ||
+            id === 'back' ||
+            id === 'forward'
+          ) {
+            window.dispatchEvent(
+              new KeyboardEvent('keydown', {
+                key: String(data.key || ''),
+                code: String(data.code || ''),
+                ctrlKey: !!data.ctrlKey,
+                shiftKey: !!data.shiftKey,
+                altKey: !!data.altKey,
+                bubbles: true,
+                cancelable: true,
+              }),
+            )
           }
           break
         }
@@ -396,6 +347,9 @@ export function HtmlReader({
     bubble,
   ])
 
+  useEffect(() => {
+    post({ type: 'themeTint', value: darkFilter ? s.prefs.theme : '' })
+  }, [post, darkFilter, s.prefs.theme])
   const commitTags = () => entryRef.current?.commit()
   const cancelAttach = () => {
     if (!attachRef.current) return
@@ -536,18 +490,54 @@ export function HtmlReader({
         >
           <RotateCw />
         </Btn>
-        <Btn label="缩小" onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(1))))}>
+        <Btn
+          label="缩小"
+          onClick={() =>
+            setZoom((z) => {
+              const next = Math.max(0.6, Number((z - 0.1).toFixed(1)))
+              m.htmlZoom = next
+              change(m)
+              return next
+            })
+          }
+        >
           <Minus />
         </Btn>
-        <span className="htmlZoomLabel">{Math.round(zoom * 100)}%</span>
-        <Btn label="放大" onClick={() => setZoom((z) => Math.min(2, Number((z + 0.1).toFixed(1))))}>
+        <button
+          type="button"
+          className="htmlZoomLabel"
+          title="点击重置为 100%"
+          onClick={() => {
+            setZoom(1)
+            m.htmlZoom = 1
+            change(m)
+          }}
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <Btn
+          label="放大"
+          onClick={() =>
+            setZoom((z) => {
+              const next = Math.min(2, Number((z + 0.1).toFixed(1)))
+              m.htmlZoom = next
+              change(m)
+              return next
+            })
+          }
+        >
           <Plus />
         </Btn>
         {s.prefs.theme === 'dark' && (
           <Btn
             label={darkFilter ? '恢复网页原色' : '网页暗色反色'}
             on={darkFilter}
-            onClick={() => setDarkFilter(!darkFilter)}
+            onClick={() => {
+              const next = !darkFilter
+              setDarkFilter(next)
+              m.htmlEyeCare = next
+              change(m)
+            }}
           >
             <Contrast />
           </Btn>
@@ -626,7 +616,8 @@ export function HtmlReader({
         )}
 
         {findOpen && (
-          <HtmlFindBar
+          <SimpleFindBar
+            label="查找当前 HTML"
             query={findQuery}
             setQuery={setFindQuery}
             count={findCount}
@@ -637,110 +628,28 @@ export function HtmlReader({
           />
         )}
 
-        {sel && selOrigin && (
-          <NotePopup className="pop annotator" origin={selOrigin} onMouseDown={(e) => e.preventDefault()}>
-            {attachRef.current ? (
-              <>
-                <button
-                  className="primary"
-                  onClick={() => attachRef.current && createOrAttachMark(attachRef.current.kind)}
-                >
-                  关联到此处
-                </button>
-                <button
-                  onClick={() => {
-                    cancelAttach()
-                    dismiss()
-                  }}
-                >
-                  取消关联
-                </button>
-              </>
-            ) : (
-              <>
-                <span>
-                  <Pens choose={createOrAttachMark} />
-                  <button className="writeMemo" onClick={() => createOrAttachMark('highlight', true)}>
-                    <MessageSquarePlus aria-hidden />
-                    写心得
-                  </button>
-                </span>
-                <i />
-                <span>{colorsBar(color, setColor)}</span>
-              </>
-            )}
-          </NotePopup>
-        )}
-
-        {bubble && activeNote && (
-          <MemoPopup origin={bubble} key={activeNote.id} dismiss={dismiss} updateNote={updateNote}>
-            <MemoField note={activeNote} onChange={updateNote} />
-            <TagEditor
-              ref={entryRef}
-              label="笔记标签"
-              value={activeNote.tags}
-              search={(name) => {
-                if (!managed(p.doc)) return toast('请先将文档加入文档库')
-                dismiss()
-                ui.requestedTag = name
-                ui.search = true
-                emit()
-              }}
-              onChange={(next) => {
-                activeNote.tags = next
-                updateNote()
-              }}
-            />
-            {!bubble.draft && (
-              <footer>
-                <button
-                  onClick={() => {
-                    dismiss()
-                    attachRef.current = activeNote
-                    toast('请在 HTML 页面重新选择文字，点击「关联到此处」。按 Esc 取消')
-                  }}
-                >
-                  <Link2 aria-hidden />
-                  重新关联
-                </button>
-                <button
-                  data-danger
-                  onClick={async () => {
-                    if (
-                      await ask(
-                        '删除心得？',
-                        '将一并删除这处标记、心得和标签。HTML 原文件不受影响。',
-                        undefined,
-                        ['删除', '取消'],
-                        true,
-                      )
-                    ) {
-                      m.notes = m.notes.filter((x) => x !== activeNote)
-                      setBubble(null)
-                      change(m)
-                    }
-                  }}
-                >
-                  <Trash2 aria-hidden />
-                  删除心得
-                </button>
-              </footer>
-            )}
-          </MemoPopup>
-        )}
-
-        {ui.notes && s.active === p.id && (
-          <NoteList
-            notes={m.notes}
-            open={(item) => {
-              const found = m.notes.find((n) => n.id === item.id)
-              if (!found) return
-              ui.notes = false
-              emit()
-              actions[p.id]?.jump({ note: found.id })
-            }}
-          />
-        )}
+        <ReaderNoteOverlays
+          kindLabel="HTML"
+          reattachHint="请在 HTML 页面重新选择文字，点击「关联到此处」。按 Esc 取消"
+          paneId={p.id}
+          docId={p.doc}
+          m={m}
+          selOrigin={sel && selOrigin ? selOrigin : null}
+          isAttaching={!!attachRef.current}
+          createOrAttachMark={createOrAttachMark}
+          cancelAttach={cancelAttach}
+          dismiss={dismiss}
+          color={color}
+          setColor={setColor}
+          bubble={bubble}
+          setBubble={setBubble}
+          activeNote={activeNote}
+          updateNote={updateNote}
+          entryRef={entryRef}
+          onStartReattach={(note) => {
+            attachRef.current = note
+          }}
+        />
       </div>
     </div>
   )

@@ -205,6 +205,7 @@ const Heading = memo(function Heading({
       aria-setsize={count}
       className={'heading' + (current ? ' current' : '')}
       data-heading={i}
+      data-level={level}
       style={{ top: i * rowHeight, height: rowHeight - 1, paddingLeft: 4 + 13 * (level - 1) }}
     >
       {sub ? (
@@ -240,7 +241,18 @@ function Outline({
   notify: ChapterListener
   dismiss?: (jump?: boolean) => void
 }) {
-  const items = useMemo(() => chapters(customItems ?? blocks, p.fold), [customItems, blocks, p.fold])
+  const [filterText, setFilterText] = useState('')
+  const allItems = useMemo(() => chapters(customItems ?? blocks, p.fold), [customItems, blocks, p.fold])
+  const items = useMemo(() => {
+    const q = filterText.trim().toLowerCase()
+    if (!q) return allItems
+    return allItems.filter((item) => item.title.toLowerCase().includes(q))
+  }, [allItems, filterText])
+  const allFoldable = useMemo(
+    () => (customItems ?? blocks).filter((b) => b.level > 0).map((b) => b.from),
+    [customItems, blocks],
+  )
+  const hasFolded = p.fold.length > 0
   const [current, setCurrent] = useState(() => chapterAt(items, p.spot.offset))
   const [focused, setFocused] = useState(-1)
   const { list, scrolled, reveal, focusRow, indices, destination } = useVirtualRows(rowHeight, 24)
@@ -300,6 +312,32 @@ function Outline({
   const rows = indices(items.length, entry, current)
   return (
     <Sidebar p={p} dismiss={dismiss}>
+      {allItems.length > 0 && (
+        <div className="outlineTools">
+          <input
+            aria-label="筛选大纲"
+            placeholder="筛选标题…"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && filterText) {
+                e.stopPropagation()
+                setFilterText('')
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="outlineFoldBtn"
+            onClick={() => {
+              p.fold = hasFolded ? [] : allFoldable
+              change()
+            }}
+          >
+            {hasFolded ? '展开' : '折叠'}
+          </button>
+        </div>
+      )}
       <div
         className="headings scroller"
         ref={list}

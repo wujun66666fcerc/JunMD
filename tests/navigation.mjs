@@ -322,11 +322,18 @@ try {
     nextFocus.windowFocused && nextFocus.visible && nextFocus.outline !== 'none',
     JSON.stringify(nextFocus),
   )
+  const wordCount = page.locator('.wordCount').first()
+  assert(await wordCount.evaluate((el) => el === document.activeElement))
+  await key('Tab')
   const firstControl = page.locator('.top [aria-label="文档库"]')
   assert(await firstControl.evaluate((el) => el === document.activeElement))
   await key('Shift+Tab')
+  assert(await wordCount.evaluate((el) => el === document.activeElement && document.hasFocus()))
+  await key('Shift+Tab')
   await assertRailFocus(readingRail)
   assert(await readingRail.evaluate((el) => document.hasFocus() && el.matches(':focus-visible')))
+  await key('Tab')
+  assert(await wordCount.evaluate((el) => el === document.activeElement && document.hasFocus()))
   await key('Tab')
   assert(await firstControl.evaluate((el) => el === document.activeElement && document.hasFocus()))
   console.log(

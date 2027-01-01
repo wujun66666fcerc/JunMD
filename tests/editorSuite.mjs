@@ -171,6 +171,7 @@ const checks = [
   'compareReflow',
   'marginNotes',
   'pasteIntent',
+  'liveCutPaste',
   'sourcePaste',
   'authoring',
   'pairing',

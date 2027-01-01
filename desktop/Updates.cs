@@ -66,7 +66,7 @@ static partial class Updates
         {
             var uri = Secure(feed);
             string json = Client.GetStringAsync(uri).GetAwaiter().GetResult();
-            var data = Json.Codec.Deserialize<Map>(json);
+            var data = Json.Deserialize<Map>(json);
             Version version;
             if (data == null || !Version.TryParse(data.S("version") + ".0", out version) ||
                 !Regex.IsMatch(data.S("version"), @"^\d+\.\d+\.\d+$"))

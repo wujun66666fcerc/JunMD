@@ -15,7 +15,7 @@ import {
   revealCaret,
 } from './cursor'
 import { cellText, tableGap, tableRows, type Command } from './table'
-import { enter, erase, imageList, listErase, quoteErase, type Edit } from './writing'
+import { enter, erase, expandBlockPrefix, imageList, listErase, quoteErase, type Edit } from './writing'
 import { flushPendingProjection, projectionPending, toast } from './store'
 import { flushSync } from 'react-dom'
 import { localOffset, longRun, needsParts, textPoint } from './textRuns'
@@ -26,7 +26,7 @@ export const projectedParagraphs = new WeakSet<Element>()
 // An ordinary insertion changes neither the start of this paragraph nor
 // any Markdown delimiters. A later action can use other sections, so refresh
 // their offsets before the browser moves focus, selection or starts an IME.
-const simple = /^[\p{L}\p{N}\p{M}\u3000-\u303f，。；：！？、 ]+$/u
+const simple = /^[\p{L}\p{N}\p{M}\u3000-\u303f，。；：！？、,.;:!? ]+$/u
 const isInlineRun = (el: Element | null) =>
   !!el && el.matches('p[data-run],p > [data-run]:not([data-ui])') && !el.childElementCount
 
@@ -516,7 +516,19 @@ function before(c: Context, e: InputEvent) {
     return
   }
   if (kind.startsWith('delete')) {
-    if (from !== to) return update(c, { from, to, text: '' })
+    if (from !== to) {
+      const start =
+        !cell && !elementOf(r.startContainer)?.closest(literalSelector)
+          ? expandBlockPrefix(
+              c.doc.text,
+              from,
+              to,
+              elementOf(r.startContainer)?.closest('section') !==
+                elementOf(r.endContainer)?.closest('section'),
+            )
+          : from
+      return update(c, { from: start, to, text: '' })
+    }
     const back = kind.endsWith('Backward')
     const marker = elementOf(r.startContainer)?.closest('.mdFence [data-run]')
     if (
@@ -749,10 +761,21 @@ export function useLive(
       if (changed && !c.pairComposition(from, to, e.data)) update(c, op)
     }
     const onBlur = () => {
-      if (composing || now.current.composing.current) {
-        composing = undefined
+      if (!composing && !now.current.composing.current) return
+      const session = composing
+      if (!session) {
         now.current.composing.current = false
+        return
       }
+      // Chromium/WebView2 can fire blur before a committing compositionend.
+      // Only discard and repair the section if no compositionend consumes it.
+      window.setTimeout(() => {
+        if (composing !== session) return
+        composing = undefined
+        const c = now.current
+        c.composing.current = false
+        c.refresh(session.from, session.to, session.index, session.backward)
+      }, 0)
     }
     window.addEventListener('keydown', prepare, true)
     for (const type of boundaries)

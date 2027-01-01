@@ -29,7 +29,7 @@ static class ImportCopies
     {
         CheckLocal(source);
         Directory.CreateDirectory(Path.GetDirectoryName(dest));
-        using (var input = File.Open(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var input = File.Open(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
             if (expected != "")
             {
@@ -70,11 +70,7 @@ static class ImportCopies
         Encoding enc;
         string text;
         if (Disk.Html(path))
-        {
-            enc = Disk.DetectHtmlEncoding(bytes);
-            int skip = enc.GetPreamble().Length;
-            text = enc.GetString(bytes, skip, bytes.Length - skip);
-        }
+            text = Disk.DecodeHtmlText(bytes);
         else text = Disk.DecodeText(bytes, out enc);
         return new { text, hash = Disk.Hash(bytes) };
     }

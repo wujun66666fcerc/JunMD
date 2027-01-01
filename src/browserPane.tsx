@@ -28,6 +28,9 @@ type RuntimeState = {
 }
 
 const runtimeMap = new Map<string, RuntimeState>()
+export function clearBrowserRuntime(paneId: string) {
+  runtimeMap.delete(paneId)
+}
 
 function normalizeUrl(raw: string) {
   const value = raw.trim()
@@ -38,13 +41,11 @@ function normalizeUrl(raw: string) {
   return 'https://cn.bing.com/search?q=' + encodeURIComponent(value)
 }
 
-function anyOverlayOpen() {
+function modalOverlayOpen() {
   return !!(
-    ui.menu ||
     ui.settings ||
     ui.search ||
-    ui.prefs ||
-    ui.notes ||
+    ui.commandPalette ||
     ui.exportDoc ||
     ui.tagEditor ||
     ui.lightbox ||
@@ -60,6 +61,20 @@ function anyOverlayOpen() {
     document.body.classList.contains('docking')
   )
 }
+function rectsIntersect(a: DOMRect, b: DOMRect) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+function popoverOverlaps(rect: DOMRect) {
+  const nodes = document.querySelectorAll<HTMLElement>('.menu,.preferences,.notelist,.updateNotice')
+  for (const node of nodes) {
+    const r = node.getBoundingClientRect()
+    if (r.width > 0 && r.height > 0 && rectsIntersect(rect, r)) return true
+  }
+  return false
+}
+function anyOverlayOpen() {
+  return modalOverlayOpen() || !!(ui.menu || ui.prefs || ui.notes || document.querySelector('.updateNotice'))
+}
 
 let layoutFrame = 0
 let lastLayout = ''
@@ -71,25 +86,33 @@ export function syncBrowserLayouts() {
     layoutFrame = 0
     const viewports = [...document.querySelectorAll<HTMLElement>('.browserViewport[data-browser-pane]')]
     if (!viewports.length) {
-      lastLayout = ''
+      if (lastLayout) {
+        lastLayout = ''
+        void host('browserLayout', { vw: window.innerWidth, vh: window.innerHeight, views: [] }).catch(
+          () => {},
+        )
+      }
       return
     }
-    const occluded = anyOverlayOpen()
+    const modalOccluded = modalOverlayOpen()
     const views = viewports.map((el) => {
-      if (occluded) return { id: el.dataset.browserPane!, x: 0, y: 0, width: 0, height: 0, visible: false }
+      const id = el.dataset.browserPane!
+      const failed = !!runtimeMap.get(id)?.error
+      if (modalOccluded || failed) return { id, x: 0, y: 0, width: 0, height: 0, visible: false }
       const rect = el.getBoundingClientRect()
+      const occluded = popoverOverlaps(rect)
       const slot = el.closest<HTMLElement>('.paneSlot')
       const hidden =
         !el.checkVisibility({ visibilityProperty: true }) ||
         slot?.hidden ||
         slot?.hasAttribute('data-settling')
       return {
-        id: el.dataset.browserPane!,
+        id,
         x: rect.left,
         y: rect.top,
         width: rect.width,
         height: rect.height,
-        visible: !occluded && !hidden && rect.width >= 8 && rect.height >= 8,
+        visible: !occluded && !failed && !hidden && rect.width >= 8 && rect.height >= 8,
       }
     })
     const bounds = { vw: window.innerWidth, vh: window.innerHeight, views }
@@ -119,6 +142,7 @@ export function installBrowserEvents() {
     if (!data?.id) return
     const state = runtimeMap.get(data.id) ?? { loading: false, canBack: false, canForward: false, error: '' }
     if (data.kind === 'state') {
+      if (data.loading === true && data.error === undefined) state.error = ''
       if (data.loading !== undefined) state.loading = data.loading
       if (data.canBack !== undefined) state.canBack = data.canBack
       if (data.canForward !== undefined) state.canForward = data.canForward
@@ -129,23 +153,38 @@ export function installBrowserEvents() {
         const event = new CustomEvent('junmd-browser-update', { detail: { ...data, ...state } })
         paneEl.dispatchEvent(event)
       }
+      if (data.error !== undefined || data.loading === true) syncBrowserLayouts()
     } else if (data.kind === 'blocked') {
       toast('已阻止非 http/https 地址：' + (data.url || ''))
     } else if (data.kind === 'crashed') {
       state.error = data.error || '网页进程中断'
       state.loading = false
       runtimeMap.set(data.id, state)
+      const paneEl = document.querySelector(`[data-pane="${CSS.escape(data.id)}"]`)
+      if (paneEl) {
+        paneEl.dispatchEvent(new CustomEvent('junmd-browser-update', { detail: { ...data, ...state } }))
+      }
+      syncBrowserLayouts()
       emit()
     }
   })
 
   messages.addEventListener('browserShortcut', (e) => {
     const id = (e as CustomEvent).detail as string
-    if (id === 'library') {
+    if (id === 'url') {
+      const target = document.querySelector<HTMLInputElement>(
+        `[data-pane="${CSS.escape(active().id)}"] .browserUrlForm input`,
+      )
+      target?.focus()
+      target?.select()
+    } else if (id === 'library') {
       s.library = !s.library
       change()
     } else if (id === 'search') {
       ui.search = true
+      emit()
+    } else if (id === 'commandPalette') {
+      ui.commandPalette = !ui.commandPalette
       emit()
     } else if (id === 'settings') {
       ui.settings = true
@@ -153,6 +192,16 @@ export function installBrowserEvents() {
     } else if (id === 'focus') {
       ui.focus = !ui.focus
       emit()
+    } else if (id === 'close') {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, cancelable: true }))
+    } else if (id === 'back') {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true, cancelable: true }),
+      )
+    } else if (id === 'forward') {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', altKey: true, cancelable: true }),
+      )
     }
   })
 

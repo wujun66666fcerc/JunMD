@@ -1,3 +1,4 @@
+import { windowsDeviceName } from './model.ts'
 // One index per writer. Concurrent PUTs by two computers never target the
 // same mutable file. The object names depend only on their exact bytes.
 export type Clock = Record<string, number>
@@ -55,7 +56,7 @@ export function pictureName(path: string) {
         s.trim() !== s ||
         s.endsWith('.') ||
         /[<>:"\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|%[a-f0-9]{2}/i.test(s) ||
-        /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)/i.test(s),
+        windowsDeviceName.test(s),
     )
   )
     return
@@ -121,9 +122,7 @@ export function parseIndex(writer: string, json: string): Index {
       typeof r.name !== 'string' ||
       r.name.length > 155 ||
       r.name.trim() !== r.name ||
-      /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)|[\u202a-\u202e\u2066-\u2069]/i.test(
-        r.name,
-      ) ||
+      (windowsDeviceName.test(r.name) || /[\u202a-\u202e\u2066-\u2069]/.test(r.name)) ||
       !/^[^<>:"/\\|?*\x00-\x1f]+?\.(md|markdown|mdown|mkd|mdx|pdf|html?)$/i.test(r.name) ||
       typeof r.hash !== 'string' ||
       !digest.test(r.hash) ||

@@ -119,6 +119,11 @@ export function flow(
         const tokens = children.slice(idx, until)
         idx = until + 1
         if (off < 0) return run(a, raw)
+        // If inline code spans raw newlines, markdown-it folds them without emitting
+        // softbreak tokens, which would misalign subsequent tokens with line splits.
+        if (parts.length > 1 && tokens.some((ch) => ch.type === 'code_inline' && /[\r\n]/.test(ch.content))) {
+          return run(a, raw)
+        }
         const head = prev?.type === 'heading_open' && j === 0
         const prefix = raw.slice(0, off)
         let html = '',
@@ -151,6 +156,7 @@ export function flow(
           html += '</' + tag.split(' ')[0] + '>'
         }
         let link = false
+        let aligned = true
         for (const child of tokens) {
           const kind = child.type
           if (kind === 'text') {
@@ -179,9 +185,54 @@ export function flow(
             take(child.markup.length || 2, 'notation')
             html += '</' + child.tag + '>'
           } else if (kind === 'code_inline') {
-            const len = child.markup.length,
-              close = raw.indexOf(child.markup, pos + len)
+            const len = child.markup.length
+            // CommonMark closes a backtick span at a run of EXACTLY `len` backticks.
+            let close = -1
+            for (let k = pos + len; k <= raw.length - len; k++) {
+              if (raw[k] !== '`') continue
+              let runEnd = k
+              while (runEnd < raw.length && raw[runEnd] === '`') runEnd++
+              if (runEnd - k === len) {
+                close = k
+                break
+              }
+              k = runEnd - 1
+            }
             if (close >= 0) literal(close + len - pos, 'code', len, len)
+            else {
+              aligned = false
+              break
+            }
+          } else if (kind === 'footnote_ref') {
+            const label = child.meta?.label
+            const ref = label ? '[^' + label + ']' : undefined
+            if (ref && raw.startsWith(ref, pos)) {
+              take(ref.length)
+            } else if (raw.startsWith('[^', pos)) {
+              const close = raw.indexOf(']', pos + 2)
+              if (close >= 0) take(close + 1 - pos)
+              else {
+                aligned = false
+                break
+              }
+            } else if (raw.startsWith('^[', pos)) {
+              let depth = 1,
+                k = pos + 2
+              while (k < raw.length && depth > 0) {
+                if (raw[k] === '\\') k++
+                else if (raw[k] === '[') depth++
+                else if (raw[k] === ']') depth--
+                k++
+              }
+              if (depth === 0) take(k - pos)
+              else {
+                aligned = false
+                break
+              }
+            } else {
+              aligned = false
+              break
+            }
           } else if (kind === 'photo' || kind === 'image' || kind === 'direct' || kind === 'mathInline') {
             const token = cell ? child.meta.token.replaceAll('|', '\\|') : child.meta.token
             const at = raw.indexOf(token, pos)
@@ -220,6 +271,7 @@ export function flow(
             html += '</a>'
           }
         }
+        if (!aligned) return run(a, raw)
         if (pos < raw.length) take(raw.length - pos)
         if (!raw.slice(off) || /\[.\] $/.test(raw)) html += stop(a + raw.length)
         if (cell && cell.limit > finish) html += run(finish - base, src.slice(finish, cell.limit), 'pad')

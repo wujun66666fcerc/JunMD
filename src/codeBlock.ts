@@ -77,6 +77,7 @@ export function codeFrame(t: Token, label: string, body: string, live = false) {
     header +
     '<span class="codeActions" data-ui contenteditable="false">' +
     format +
+    '<button type="button" data-act="wrapCode" class="wrapIcon" data-tip="切换自动换行" aria-label="切换自动换行">换行</button>' +
     (codeBody(t)
       ? '<button data-act="code" class="copyIcon" data-tip="复制代码" aria-label="复制代码"></button>'
       : '') +
@@ -106,23 +107,55 @@ export function formatRange(src: string, start: number, end: number) {
     : body
   return { from: start + header.length, to: start + close, code, indent, delimiter }
 }
+let sharedFormatWorker: Worker | undefined
+let sharedFormatIdle = 0
+let sharedFormatBusy = false
+
 export function formatCode(parser: string, code: string) {
   return new Promise<string>((resolve, reject) => {
-    const worker = new Worker('./formatWorker.js', { type: 'module' })
-    const stop = () => {
+    const reuse = !sharedFormatBusy
+    const worker = reuse && sharedFormatWorker
+      ? sharedFormatWorker
+      : new Worker('./formatWorker.js', { type: 'module' })
+    if (reuse) {
+      sharedFormatWorker = worker
+      sharedFormatBusy = true
+      clearTimeout(sharedFormatIdle)
+    }
+    let settled = false
+    const release = (keep: boolean) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
-      worker.terminate()
+      worker.onmessage = null
+      worker.onerror = null
+      if (reuse) {
+        sharedFormatBusy = false
+        if (keep && sharedFormatWorker === worker) {
+          sharedFormatIdle = window.setTimeout(() => {
+            if (!sharedFormatBusy && sharedFormatWorker === worker) {
+              worker.terminate()
+              sharedFormatWorker = undefined
+            }
+          }, 60000)
+        } else {
+          if (sharedFormatWorker === worker) sharedFormatWorker = undefined
+          worker.terminate()
+        }
+      } else {
+        worker.terminate()
+      }
     }
     const timer = window.setTimeout(() => {
-      stop()
+      release(false)
       reject(new Error('格式化耗时过长，已保留原文'))
     }, 12000)
     worker.onerror = () => {
-      stop()
+      release(false)
       reject(new Error('无法加载本地格式化工具，已保留原文'))
     }
     worker.onmessage = ({ data }) => {
-      stop()
+      release(true)
       if (data.error) reject(new Error(data.error))
       else resolve(data.text)
     }

@@ -26,10 +26,36 @@ class RichSelection : DataObject
         message = hasImages ? text : "";
         prose = body;
     }
+    readonly System.Collections.Generic.List<IDisposable> ownedResources =
+        new System.Collections.Generic.List<IDisposable>();
+    readonly System.Collections.Generic.Dictionary<string, Func<object>> lazyProviders =
+        new System.Collections.Generic.Dictionary<string, Func<object>>(StringComparer.Ordinal);
+    readonly System.Collections.Generic.Dictionary<string, object> lazyValues =
+        new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal);
+    readonly object lazyGate = new object();
+    internal void DisposeOwned()
+    {
+        lock (lazyGate)
+        {
+            foreach (var r in ownedResources)
+                try { r.Dispose(); } catch { }
+            ownedResources.Clear();
+            lazyValues.Clear();
+            lazyProviders.Clear();
+        }
+    }
+    internal void TrackDisposable(IDisposable resource)
+    {
+        if (resource == null) return;
+        lock (lazyGate) ownedResources.Add(resource);
+    }
     public static void Put(DataObject payload)
     {
         var own = (RichSelection)payload;
         own.owner = SynchronizationContext.Current;
+        // Release any previous selection's owned GDI+ resources once replaced.
+        var previous = live;
+        if (previous != null && previous != own) previous.DisposeOwned();
         // Publish all formats through OLE. Eagerly flushing a large bitmap
         // serializes every format even when the paste target only needs a path.
         Clipboard.SetDataObject(own, !own.delayed, 10, 40);
@@ -42,26 +68,28 @@ class RichSelection : DataObject
         PasteHost.Watch(0);
         if (live != null)
         {
-            if (live.temporary != 0 && live.temporary == PasteHost.GetClipboardSequenceNumber())
-                try { Clipboard.SetDataObject(live, false, 0, 0); }
+            var current = live;
+            if (current.temporary != 0 && current.temporary == PasteHost.GetClipboardSequenceNumber())
+                try { Clipboard.SetDataObject(current, false, 0, 0); }
                 catch (ExternalException) { }
             live = null;
             PasteHost.OleFlushClipboard();
+            current.DisposeOwned();
         }
     }
-    // Advertise formats immediately. Materialise the requested one when the
-    // consumer asks OLE for it. The original PNG stream is always available.
+    // Advertise formats immediately. Materialise the requested one only when
+    // the consumer actually asks OLE for it.
     public void Offer(string format, Func<object> render)
     {
-        SetData(format, false, Task.Run(render));
+        lock (lazyGate) lazyProviders[format] = render;
+        SetData(format, false, new object());
     }
-    public void Offer<T>(string format, Task<T> payload, Func<T, object> select) where T : class
+    public void Offer<T>(string format, Lazy<T> payload, Func<T, object> select) where T : class
     {
-        SetData(format, false, payload.ContinueWith(task =>
-        {
-            var value = task.GetAwaiter().GetResult();
+        Offer(format, () => {
+            var value = payload.Value;
             return value == null ? null : select(value);
-        }, TaskScheduler.Default));
+        });
     }
     public override object GetData(string format, bool autoConvert)
     {
@@ -81,9 +109,25 @@ class RichSelection : DataObject
                 catch (InvalidOperationException) { Interlocked.Exchange(ref busy, 0); }
             }
         }
+        Func<object> provider = null;
+        object cached;
+        lock (lazyGate)
+        {
+            if (lazyValues.TryGetValue(format, out cached)) return cached;
+            lazyProviders.TryGetValue(format, out provider);
+        }
+        if (provider != null)
+        {
+            var computed = provider();
+            lock (lazyGate)
+            {
+                if (lazyValues.TryGetValue(format, out cached)) return cached;
+                lazyValues[format] = computed;
+            }
+            return computed;
+        }
         var value = base.GetData(format, autoConvert);
-        var pending = value as Task<object>;
-        return pending == null ? value : pending.GetAwaiter().GetResult();
+        return value;
     }
     static string Visible(string value)
     {

@@ -316,6 +316,131 @@ type PasteIntent = {
   literal: boolean
   label: string
 }
+function cleanPastedHtml(root: DocumentFragment) {
+  root.querySelectorAll('[data-ui],.mdLine:empty').forEach((el) => el.remove())
+  for (const el of [...root.querySelectorAll('p,div')]) {
+    if (el.closest('pre')) continue
+    if (el.querySelector('img,svg,table,hr,input,iframe,pre,code')) continue
+    if (!(el.textContent ?? '').replace(/[\s\u00a0\u200b]/g, '')) el.remove()
+  }
+}
+
+function collapseBlankLines(md: string) {
+  const lines = md.split('\n')
+  const out: string[] = []
+  let fence = ''
+  for (const line of lines) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/)
+    if (marker) {
+      if (!fence) fence = marker[1][0]
+      else if (marker[1][0] === fence) fence = ''
+      out.push(line)
+      continue
+    }
+    if (fence) {
+      out.push(line)
+      continue
+    }
+    out.push(/^[ \t]+$/.test(line) ? '' : line)
+  }
+  const result: string[] = []
+  let blanks = 0
+  fence = ''
+  for (const line of out) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/)
+    if (marker) {
+      if (!fence) fence = marker[1][0]
+      else if (marker[1][0] === fence) fence = ''
+      blanks = 0
+      result.push(line)
+      continue
+    }
+    if (fence) {
+      result.push(line)
+      continue
+    }
+    if (line === '') {
+      blanks++
+      if (blanks > 1) continue
+    } else blanks = 0
+    result.push(line)
+  }
+  return result.join('\n')
+}
+
+function configureTurndown(td: import('turndown'), semantic: boolean, html: string) {
+  td.addRule('compactListItem', {
+    filter: 'li',
+    replacement(content, node, options) {
+      content = content
+        .replace(/^\n+/, '')
+        .replace(/\n+$/, '')
+        .replace(/[ \t]+$/gm, '')
+        .replace(/\n{2,}(?=(?:[-*+]|\d+\.) )/g, '\n')
+      let prefix = (options.bulletListMarker || '-') + ' '
+      const parent = node.parentNode as HTMLElement | null
+      if (parent && parent.nodeName === 'OL') {
+        const start = parent.getAttribute('start')
+        const index = Array.prototype.indexOf.call(parent.children, node)
+        prefix = (start ? Number(start) + index : index + 1) + '. '
+      }
+      const indent = ' '.repeat(prefix.length)
+      content = content.replace(/\n/gm, '\n' + indent).replace(/^[ \t]+$/gm, '')
+      return prefix + content + ((node as Element).nextElementSibling && !/\n$/.test(content) ? '\n' : '')
+    },
+  })
+  td.addRule('cleanBlockquote', {
+    filter: 'blockquote',
+    replacement(content) {
+      content = content
+        .replace(/^(?:[ \t]*\n)+|(?:[ \t]*\n)+$/g, '')
+        .replace(/[ \t]+$/gm, '')
+        .replace(/\n{3,}/g, '\n\n')
+      if (!content) return ''
+      return (
+        '\n\n' +
+        content
+          .split('\n')
+          .map((line) => (line ? '> ' + line : '>'))
+          .join('\n') +
+        '\n\n'
+      )
+    },
+  })
+  // An answer can mix snippets and comparison tables. Keep ordinary
+  // spreadsheet/TSV paste on its original path.
+  if (semantic && /<table\b/i.test(html))
+    td.addRule('webTable', {
+      filter: 'table',
+      replacement: (_, node) => {
+        const rows = Array.from((node as HTMLTableElement).rows, (row) =>
+          Array.from(row.cells, (cell) =>
+            cellText(cell.querySelector('table') ? (cell.textContent ?? '') : td.turndown(cell)),
+          ),
+        )
+        const width = rows.reduce((max, row) => Math.max(row.length, max), 0)
+        if (!width) return ''
+        rows[0].length = width
+        rows.splice(1, 0, Array(width).fill('---'))
+        return '\n\n' + rows.map((row) => '| ' + row.join(' | ') + ' |').join('\n') + '\n\n'
+      },
+    })
+  if (semantic)
+    td.addRule('webFence', {
+      filter: 'pre',
+      replacement: (_, node) => webFence(node as HTMLElement),
+    })
+  td.addRule('image', {
+    filter: 'img',
+    replacement: (_, node) =>
+      '![' +
+      ((node as HTMLElement).getAttribute('alt') || '图片').replace(/[\[\]]/g, '') +
+      '](<' +
+      (node as HTMLElement).getAttribute('src') +
+      '>)',
+  })
+}
+
 export async function paste(
   dt: DataTransfer,
   id: string,
@@ -408,6 +533,7 @@ export async function paste(
       ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|file|blob):|[a-z]:[\\/]|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
     })
     if (hasDiagram || diagrams.length) restoreWebDiagrams(root.content, diagrams, plain)
+    cleanPastedHtml(root.content)
     const pics = [...root.content.querySelectorAll('img')]
     let i = 0
     for (const pic of pics) {
@@ -423,40 +549,14 @@ export async function paste(
       i++
     }
     const Turndown = await getTurndown()
-    const td = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced', emDelimiter: '*' })
-    // An answer can mix snippets and comparison tables. Keep ordinary
-    // spreadsheet/TSV paste on its original path.
-    if (semantic && /<table\b/i.test(html))
-      td.addRule('webTable', {
-        filter: 'table',
-        replacement: (_, node) => {
-          const rows = Array.from((node as HTMLTableElement).rows, (row) =>
-            Array.from(row.cells, (cell) =>
-              cellText(cell.querySelector('table') ? (cell.textContent ?? '') : td.turndown(cell)),
-            ),
-          )
-          const width = rows.reduce((max, row) => Math.max(row.length, max), 0)
-          if (!width) return ''
-          rows[0].length = width
-          rows.splice(1, 0, Array(width).fill('---'))
-          return '\n\n' + rows.map((row) => '| ' + row.join(' | ') + ' |').join('\n') + '\n\n'
-        },
-      })
-    if (semantic)
-      td.addRule('webFence', {
-        filter: 'pre',
-        replacement: (_, node) => webFence(node as HTMLElement),
-      })
-    td.addRule('image', {
-      filter: 'img',
-      replacement: (_, node) =>
-        '![' +
-        ((node as HTMLElement).getAttribute('alt') || '图片').replace(/[\[\]]/g, '') +
-        '](<' +
-        (node as HTMLElement).getAttribute('src') +
-        '>)',
+    const td = new Turndown({
+      headingStyle: 'atx',
+      codeBlockStyle: 'fenced',
+      bulletListMarker: '-',
+      emDelimiter: '*',
     })
-    return td.turndown(root.content) || plain
+    configureTurndown(td, semantic, html)
+    return collapseBlankLines(td.turndown(root.content)) || plain
   }
   if (imageURL) return link(uri, id)
   if (files.length) {
@@ -578,7 +678,9 @@ export function fromRaw(raw: string, id: string) {
   return el
 }
 export async function transfer(root: HTMLElement, kind = 'both', doc = '', markup = '', quiet = false) {
-  root.querySelectorAll('[data-ui],textarea,style,script,button,.footnote-backref').forEach((n) => n.remove())
+  root
+    .querySelectorAll('[data-ui],textarea,style,script,button,.footnote-backref,.mdLine:empty')
+    .forEach((n) => n.remove())
   root.querySelectorAll<HTMLElement>('.diagram').forEach((n) => {
     n.textContent = n.dataset.source || n.textContent
   })
@@ -645,6 +747,7 @@ export async function transfer(root: HTMLElement, kind = 'both', doc = '', marku
     text = parts.some((part) => part.trim())
       ? parts.map((part, i) => (i ? '〔图 ' + i + '〕' : '') + part).join('')
       : ''
+  if (!text && !imgs.length && markup) text = markup
   if (!text && !imgs.length) {
     toast(kind === 'images' ? '选区内没有图片' : '请先选中正文')
     return

@@ -41,13 +41,35 @@ static class EditorFocus
         var values = properties.Split(';');
         return values.Contains("multiline=true") && !values.Contains("readonly=true");
     }
+    static readonly object Gate = new object();
+    static IUIAutomation sharedClient;
     public static bool Matches(int[] id)
     {
         const int AriaProperties = 30102;
-        var client = (IUIAutomation)new CUIAutomation();
-        var current = client.GetFocusedElement();
-        return current != null && id.SequenceEqual(current.GetRuntimeId()) &&
-               Multiline(current.GetCurrentPropertyValue(AriaProperties) as string);
+        object current = null;
+        try
+        {
+            IUIAutomation client;
+            lock (Gate)
+            {
+                if (sharedClient == null) sharedClient = (IUIAutomation)new CUIAutomation();
+                client = sharedClient;
+            }
+            var element = client.GetFocusedElement();
+            current = element;
+            return element != null && id.SequenceEqual(element.GetRuntimeId()) &&
+                   Multiline(element.GetCurrentPropertyValue(AriaProperties) as string);
+        }
+        catch (COMException)
+        {
+            lock (Gate) { sharedClient = null; }
+            return false;
+        }
+        finally
+        {
+            if (current != null)
+                try { Marshal.ReleaseComObject(current); } catch { }
+        }
     }
 }
 }

@@ -145,6 +145,11 @@ export function ShortcutSettings({
             : '点击快捷键后按下新组合。Tab 与 Shift+Tab 随编辑区域切换功能。')}
       </div>
       <div className="keyActions">
+        {JSON.stringify(draft) !== JSON.stringify(s.shortcuts ?? {}) && (
+          <span className="keyDirty" role="status">
+            有未保存更改
+          </span>
+        )}
         <button
           onClick={() => {
             cancel()

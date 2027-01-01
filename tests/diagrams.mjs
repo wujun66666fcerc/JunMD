@@ -54,6 +54,7 @@ try {
   await key('Control+z')
   console.log('PASS empty Backspace, caret, undo, Enter and soft break')
   await code.last().locator('.languageToggle').click()
+  await page.locator('.languagePicker').waitFor()
   const icons = page.locator('.languagePicker img.languageIcon')
   assert.equal(await icons.count(), 40)
   await page.waitForFunction(() =>

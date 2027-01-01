@@ -78,10 +78,7 @@ static class Nutstore
     static void Save(Account account)
     {
         var data = ProtectedData.Protect(Utf8.GetBytes(Json.Codec.Serialize(account)), null, DataProtectionScope.CurrentUser);
-        string tmp = FileName + ".tmp";
-        File.WriteAllBytes(tmp, data);
-        if (File.Exists(FileName)) File.Replace(tmp, FileName, null);
-        else File.Move(tmp, FileName);
+        Disk.WriteAtomicBytes(FileName, data);
     }
     static void CheckName(string name)
     {
@@ -321,6 +318,29 @@ static class Nutstore
         var text = encoding.GetString(bytes, skip, bytes.Length - skip);
         return text.Contains("![") ? text : "";
     }
+    static readonly Dictionary<string, Tuple<long, long, string>> HashCache =
+        new Dictionary<string, Tuple<long, long, string>>(StringComparer.OrdinalIgnoreCase);
+    static string CachedFileHash(string path, out long modified)
+    {
+        var fi = new FileInfo(path);
+        if (!fi.Exists) throw new FileNotFoundException("找不到文件 " + path);
+        modified = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+        long ticks = fi.LastWriteTimeUtc.Ticks, length = fi.Length;
+        lock (HashCache)
+        {
+            Tuple<long, long, string> hit;
+            if (HashCache.TryGetValue(path, out hit) && hit.Item1 == ticks && hit.Item2 == length)
+                return hit.Item3;
+        }
+        var bytes = Bytes(path);
+        var hash = Disk.Hash(bytes);
+        lock (HashCache)
+        {
+            if (HashCache.Count > 512) HashCache.Clear();
+            HashCache[path] = Tuple.Create(ticks, length, hash);
+        }
+        return hash;
+    }
     static object Photos(Map m)
     {
         var path = m.S("path");
@@ -328,7 +348,11 @@ static class Nutstore
         var images = new List<object>();
         foreach (var name in m.List("names").Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            try { images.Add(new { name, hash = Disk.Hash(Bytes(Picture(path, name))) }); }
+            try
+            {
+                long ignored;
+                images.Add(new { name, hash = CachedFileHash(Picture(path, name), out ignored) });
+            }
             // A broken link can be repaired by another device. Access errors,
             // reparse points and oversized files must still halt this document.
             catch (FileNotFoundException) { }
@@ -342,20 +366,19 @@ static class Nutstore
         if (!Disk.Document(path)) throw new IOException("只能同步 Markdown、PDF 或 HTML 文档");
         CheckName(Path.GetFileName(path));
         if (String.IsNullOrEmpty(Path.GetFileNameWithoutExtension(path))) throw new IOException("请为文档设置文件名");
-        byte[] bytes;
+        string hash;
         long modified;
         try
         {
             Folder(Path.GetDirectoryName(path));
-            modified = Disk.Modified(path);
-            bytes = Bytes(path);
+            hash = CachedFileHash(path, out modified);
             if (modified < 0) throw new IOException("文件时间早于 1970 年，请核对原件时间后再同步");
             if (modified != Disk.Modified(path)) throw new IOException("本机文件已变化，将重新同步");
         }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
-        var hash = Disk.Hash(bytes);
-        return new { hash, modified, text = hash == m.S("known") || !Disk.Markdown(path) ? null : DocumentText(bytes) };
+        string text = hash == m.S("known") || !Disk.Markdown(path) ? null : DocumentText(Bytes(path));
+        return new { hash, modified, text };
     }
     static void Upload(Account a, Map m)
     {

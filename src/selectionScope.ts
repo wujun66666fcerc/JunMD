@@ -58,10 +58,14 @@ export function liveScope(range: Range, source: string): Scope | undefined {
   }
   const raw = source.slice(from, from + runLength(run))
   if (scope.matches('code')) {
-    const value = scope.querySelector<HTMLElement>('[data-run]:not(.notation)')
-    if (!value) return {}
-    const at = base + Number(value.dataset.run)
-    return { from: at, to: at + value.textContent!.length }
+    const values = scope.querySelectorAll<HTMLElement>('[data-run]:not(.notation)')
+    if (!values.length) return {}
+    const first = values[0]
+    const last = values[values.length - 1]
+    return {
+      from: base + Number(first.dataset.run),
+      to: base + Number(last.dataset.run) + runLength(last),
+    }
   }
   if (scope.matches('.expression')) {
     if (scope.querySelector('.formula,.inlineFormula')) return formulaBounds(raw, from)

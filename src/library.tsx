@@ -7,6 +7,7 @@ import {
   Link2,
   MoreHorizontal,
   Plus,
+  Search,
   Undo2,
 } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
@@ -14,7 +15,7 @@ import { choose, copyText, host } from './bridge'
 import { Branch, TreeProjection, useTreeDrag } from './treeDrag'
 import { layoutTree, rowHeight, rowGap, rootGap, rowAt, type TreeLayout } from './treeLayout'
 import { useVirtualRows } from './virtualRows'
-import { Btn, Modal, Sidebar } from './common'
+import { Btn, Sidebar } from './common'
 import { hint } from './shortcuts'
 import {
   cloud,
@@ -24,15 +25,10 @@ import {
   trashCloud,
   showCloud,
   selectDocuments,
-  removedLocally,
-  sync,
 } from './cloud'
-import { openExport } from './exportDialog'
 import {
-  Asset,
   type Pane,
   panes,
-  base,
   docKind,
   Entry,
   flatten,
@@ -65,15 +61,14 @@ import {
   change,
   create,
   dirty,
-  inserting,
   docs,
-  emit,
-  forget,
-  persist,
+  emitLibrary,
+  emitTreeChange,
   get,
   managed,
   menu,
   meta,
+  openExport,
   openInSplit,
   openTreeDocument,
   renameFile,
@@ -171,27 +166,27 @@ function Rename({ entry }: { entry: Entry }) {
           return
         }
         ui.rename = ''
-        return emit()
+        return emitLibrary()
       }
     }
     if (issue && ui.toast === issue) ui.toast = ''
     ui.rename = ''
     if (cancel) ui.selected = []
-    if (cancel || !name) return emit()
+    if (cancel || !name) return emitLibrary()
     if (entry.doc) {
-      emit()
+      emitLibrary()
       renameFile(entry.doc, name).catch(warn)
     } else if (entry.name !== name) {
       const next = structuredClone(s.tree)
       const row = flatten(next).find(({ node }) => node.id === entry.id)
-      if (!row) return emit()
+      if (!row) return emitLibrary()
       const siblings = row.parents.length ? get(row.parents.at(-1)!)!.children : s.tree
       if (siblings.some((n) => !n.doc && n.id !== entry.id && n.name.toLowerCase() === name.toLowerCase()))
         return toast('同级已有同名分类，请换一个名称')
       row.node.name = name
-      emit()
+      emitLibrary()
       void applyTree(next, ui.selected)
-    } else emit()
+    } else emitLibrary()
   }
   return (
     <input
@@ -224,7 +219,7 @@ function beginRename(n: Entry) {
   cancelOpen(active())
   ui.rename = n.id
   ui.selected = [n.id]
-  emit()
+  emitLibrary()
 }
 type TreeActions = {
   start: React.PointerEventHandler<HTMLDivElement>
@@ -246,6 +241,7 @@ const LibraryItem = React.memo(function LibraryItem({
   label,
   synced,
   title,
+  noteCount,
   fold,
   active,
   editing,
@@ -263,6 +259,7 @@ const LibraryItem = React.memo(function LibraryItem({
   label: string
   synced: boolean
   title: string
+  noteCount?: number
   fold?: boolean
   active: boolean
   editing: boolean
@@ -319,6 +316,11 @@ const LibraryItem = React.memo(function LibraryItem({
         </button>
       )}
       {editing ? <Rename entry={node} /> : <span>{label}</span>}
+      {!editing && !!noteCount && (
+        <span className="noteBadge" aria-label={noteCount + ' 条笔记'}>
+          {noteCount}
+        </span>
+      )}
       {synced && !editing && (
         <i className="cloudMark" aria-label="已加入坚果云同步" title="已加入坚果云同步">
           <Cloud />
@@ -420,6 +422,37 @@ function documentItems(id: string, pane?: Pane) {
         ['复制文件', () => copy([id])],
       )
     items.push(['复制完整路径', () => copy([id], true)], null)
+    items.push([
+      '查看关联链接',
+      () => {
+        const name = stem(m.name).toLowerCase()
+        const outlinks: string[] = []
+        const backlinks: string[] = []
+        const srcText = docs[id]?.text ?? ''
+        const wikiRe = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g
+        for (const match of srcText.matchAll(wikiRe)) {
+          const target = match[1].trim()
+          if (target && !outlinks.includes(target)) outlinks.push(target)
+        }
+        for (const other of Object.values(s.records)) {
+          if (other.id === id || other.removedFromLibrary) continue
+          const od = docs[other.id]
+          if (!od?.text) continue
+          if (
+            od.text.toLowerCase().includes('[[' + name) ||
+            od.text.toLowerCase().includes(encodeURIComponent(m.name).toLowerCase()) ||
+            od.text.toLowerCase().includes(m.name.toLowerCase())
+          ) {
+            backlinks.push(other.name)
+          }
+        }
+        const summary = [
+          '出链：' + (outlinks.length ? outlinks.slice(0, 12).join('、') : '暂无（仅扫描已加载文档）'),
+          '反向链接：' + (backlinks.length ? backlinks.slice(0, 12).join('、') : '暂无（仅扫描已加载文档）'),
+        ].join('\n\n')
+        void ask('关联链接 · ' + m.name, summary, undefined, ['知道了'])
+      },
+    ])
   }
   const isMd = !m.path || docKind(m.path) === 'md'
   if (!d?.missing && !d?.busy && isMd) {
@@ -502,18 +535,51 @@ export const Library = React.memo(function Library() {
     s.width,
     s.outer,
   ])
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [filterText, setFilterText] = useState('')
   const tree = ui.pendingTree ?? s.tree
-  const layout = React.useMemo(() => layoutTree(tree), [tree, treeRevision])
-  return <LibraryTree layout={layout} selection={librarySelection()} />
+  const layout = React.useMemo(() => {
+    const q = filterText.trim().toLowerCase()
+    if (!q) return layoutTree(tree)
+    const pruneFilter = (nodes: Entry[]): Entry[] =>
+      nodes.flatMap((n) => {
+        if (n.doc) {
+          const m = meta(n.doc)
+          const hit = m && (m.name.toLowerCase().includes(q) || m.tags.some((t) => t.toLowerCase().includes(q)))
+          return hit ? [n] : []
+        }
+        const children = pruneFilter(n.children)
+        return children.length ? [{ ...n, fold: false, children }] : []
+      })
+    return layoutTree(pruneFilter(tree))
+  }, [tree, treeRevision, filterText])
+  return (
+    <LibraryTree
+      layout={layout}
+      selection={librarySelection()}
+      filterOpen={filterOpen}
+      setFilterOpen={setFilterOpen}
+      filterText={filterText}
+      setFilterText={setFilterText}
+    />
+  )
 })
 // Keep scrolling local. The full logical layout is also the source of truth
 // for range selection, keyboard navigation and drag hit tests.
 function LibraryTree({
   layout,
   selection,
+  filterOpen,
+  setFilterOpen,
+  filterText,
+  setFilterText,
 }: {
   layout: TreeLayout
   selection: ReturnType<typeof librarySelection>
+  filterOpen: boolean
+  setFilterOpen: (v: boolean) => void
+  filterText: string
+  setFilterText: (v: string) => void
 }) {
   const { rows } = layout
   const {
@@ -558,7 +624,7 @@ function LibraryTree({
     ui.selecting = false
     ui.selected = []
     last.current = ''
-    emit()
+    emitLibrary()
   }
   useEffect(() => {
     if (!ui.selecting) return
@@ -576,14 +642,14 @@ function LibraryTree({
       cancelOpen(p)
       ui.selected = [n.id]
       n.fold = !n.fold
-      change()
+      emitTreeChange()
       return
     }
     if (p.doc === n.doc && !docs[n.doc]?.missing) {
       cancelOpen(p)
       if (ui.selected.length) {
         ui.selected = []
-        emit()
+        emitLibrary()
       }
       return
     }
@@ -592,11 +658,11 @@ function LibraryTree({
     // intended row, and restore the previous document on a cancelled save.
     const { task: opening, undoClick } = openTreeDocument(n.doc, p)
     click.current = { node: n, undo: undoClick }
-    if (ui.selected === choice) emit()
+    if (ui.selected === choice) emitLibrary()
     opening.catch(warn).finally(() => {
       if (ui.selected === choice) {
         ui.selected = []
-        emit()
+        emitLibrary()
       }
     })
   }
@@ -605,7 +671,7 @@ function LibraryTree({
     click.current = null
     if (ui.selecting && !n.doc) {
       n.fold = !n.fold
-      change()
+      emitTreeChange()
       return
     }
     const anchor = e.shiftKey
@@ -630,7 +696,7 @@ function LibraryTree({
       ui.selected = base.includes(n.id) ? base.filter((id) => id !== n.id) : [...base, n.id]
     }
     cancelOpen(active())
-    emit()
+    emitLibrary()
   }
   function context(e: React.MouseEvent, n: Entry) {
     e.preventDefault()
@@ -664,7 +730,7 @@ function LibraryTree({
             '重命名',
             () => {
               ui.rename = n.id
-              emit()
+              emitLibrary()
             },
             'F2',
           ],
@@ -744,12 +810,40 @@ function LibraryTree({
               <Undo2 />
             </Btn>
           )}
+          <Btn
+            label="筛选文档"
+            on={filterOpen}
+            onClick={() => {
+              if (filterOpen) setFilterText('')
+              setFilterOpen(!filterOpen)
+            }}
+          >
+            <Search />
+          </Btn>
           <Btn label="新建数据库" onClick={() => addGroup()}>
             <Plus />
           </Btn>
         </>
       }
     >
+      {filterOpen && (
+        <div className="libraryFilter">
+          <input
+            autoFocus
+            aria-label="筛选文档库"
+            placeholder="按文件名或标签筛选…"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                setFilterText('')
+                setFilterOpen(false)
+              }
+            }}
+          />
+        </div>
+      )}
       <div
         className="tree scroller"
         ref={viewport}
@@ -803,6 +897,7 @@ function LibraryTree({
                   label={m?.name ?? n.name}
                   synced={isSynced(m)}
                   title={m?.path ?? n.name}
+                  noteCount={m?.notes.length || 0}
                   fold={n.fold}
                   active={n.doc === current}
                   editing={ui.rename === n.id}
@@ -829,7 +924,7 @@ function LibraryTree({
                 ui.selected = visible.every((id) => chosen.has(id))
                   ? []
                   : [...new Set([...ui.selected, ...visible])]
-                emit()
+                emitLibrary()
               }}
             >
               {rows.some((x) => x.node.doc && !chosen.has(x.node.id)) ? '全选' : '清空'}
@@ -866,162 +961,5 @@ function LibraryTree({
         </div>
       )}
     </Sidebar>
-  )
-}
-type Candidate = Asset & { id: string; checked: boolean }
-export function DeleteDialog() {
-  const ids = ui.deleting
-  const [pics, setPics] = useState<Candidate[]>([]),
-    [hashes, setHashes] = useState<Record<string, string>>({}),
-    [withPics, setWith] = useState(false),
-    [busy, setBusy] = useState(true)
-  const [failed, setFailed] = useState<{ id: string; reason: string; path: string; pic?: Candidate }[]>([])
-  const all = () =>
-    Object.values(s.records)
-      .map((m) => m.path)
-      .filter(Boolean)
-  const close = () => {
-    ui.deleting = []
-    emit()
-  }
-  useEffect(() => {
-    ;(async () => {
-      const candidates: Candidate[] = [],
-        hash: Record<string, string> = {}
-      for (const id of ids) {
-        const m = meta(id)
-        try {
-          const disk = await host('read', { path: m.path })
-          hash[id] = disk.hash
-          if (docKind(m.path) === 'md')
-            for (const a of m.assets)
-              if (
-                disk.text.includes(base(a.path)) &&
-                !Object.values(docs).some(
-                  (d) => !ids.includes(d.id) && dirty(d) && d.text.includes(base(a.path)),
-                ) &&
-                (await host('exclusive', { ...a, all: all(), remove: ids.map((i) => meta(i).path) }))
-              )
-                candidates.push({ ...a, id, checked: true })
-        } catch {}
-      }
-      setHashes(hash)
-      setPics(candidates)
-      setBusy(false)
-    })()
-  }, [])
-  async function execute() {
-    if (treeBusy()) return
-    setBusy(true)
-    const errors: typeof failed = [],
-      gone: string[] = []
-    const todo = failed.length
-      ? failed
-      : ids.map((id) => ({ id, path: meta(id).path, reason: '', pic: undefined as Candidate | undefined }))
-    for (const { id, path, pic } of todo) {
-      try {
-        if (pic) {
-          await host('delete', { ...pic, all: all() })
-          continue
-        }
-        if (inserting(docs[id])) throw Error('正在插入内容或保存图片，请稍后再删除')
-        if (dirty(docs[id]) || docs[id]?.busy) throw Error('请先保存尚未写入的内容')
-        await host('delete', { path, hash: hashes[id] })
-        removedLocally(meta(id))
-        gone.push(id)
-      } catch (e) {
-        errors.push({ id, path, pic, reason: String(e) })
-      }
-    }
-    ui.previous = null
-    const released = gone.some((id) => meta(id)?.cloud)
-    forget(gone)
-    if (released) {
-      await persist().catch(warn)
-      if (cloud.user && !s.cloudPaused && !cloud.busy) void sync(undefined, { automatic: true })
-    }
-    if (withPics)
-      for (const pic of pics.filter((x) => x.checked && gone.includes(x.id))) {
-        try {
-          await host('delete', { ...pic, all: all() })
-        } catch (e) {
-          errors.push({ id: pic.id, path: pic.path, pic, reason: String(e) })
-        }
-      }
-    if (!errors.length) {
-      ui.selecting = false
-      close()
-      toast('本机文件已删除')
-    } else {
-      setFailed(errors)
-      setBusy(false)
-    }
-  }
-  const valid = ids.filter((id) => meta(id))
-  return (
-    <Modal
-      title={failed.length ? '以下项目未处理' : '永久删除 ' + ids.length + ' 份本机文件？'}
-      close={() => {
-        if (!busy) close()
-      }}
-    >
-      {failed.length ? (
-        failed.map((x) => (
-          <p key={x.path}>
-            {x.path}
-            <br />
-            {x.reason}
-          </p>
-        ))
-      ) : (
-        <>
-          <p className="error">以下文件和本机笔记将永久删除，不进入回收站。</p>
-          {valid.some((id) => meta(id).imported) && <p>使用应用内副本的文档只删除副本，原文件不受影响。</p>}
-          {valid.some((id) => meta(id).cloud) && (
-            <p>其他设备的文件不受影响。最后一台设备删除后，云端保留 7 天。</p>
-          )}
-          <div className="explain">
-            {valid.map((id) => (
-              <p key={id}>
-                {meta(id).path}　·　{meta(id).notes.length} 条笔记
-              </p>
-            ))}
-          </div>
-          <label>
-            <input
-              type="checkbox"
-              checked={withPics}
-              disabled={busy || !pics.length}
-              onChange={(e) => setWith(e.target.checked)}
-            />{' '}
-            同时删除关联图片（{pics.length} 张）
-          </label>
-          <div className="explain">
-            {pics.map((a) => (
-              <label key={a.path}>
-                <input
-                  type="checkbox"
-                  checked={a.checked}
-                  disabled={!withPics}
-                  onChange={(e) => {
-                    a.checked = e.target.checked
-                    setPics([...pics])
-                  }}
-                />
-                {a.path}
-              </label>
-            ))}
-          </div>
-        </>
-      )}
-      <footer>
-        <button onClick={close} disabled={busy}>
-          取消
-        </button>
-        <button className="danger" disabled={busy} onClick={execute}>
-          {busy ? '正在核对…' : failed.length ? '重试' : '永久删除'}
-        </button>
-      </footer>
-    </Modal>
   )
 }

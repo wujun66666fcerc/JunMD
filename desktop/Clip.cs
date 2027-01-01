@@ -25,7 +25,10 @@ static class Clip
         uint sequence = PasteHost.GetClipboardSequenceNumber();
         var data = await Task.Run(() => Prepare(m));
         if (request != generation || sequence != PasteHost.GetClipboardSequenceNumber())
+        {
+            ((RichSelection)data).DisposeOwned();
             throw new InvalidOperationException("剪贴板已有更新的操作，已保留原内容");
+        }
         RichSelection.Put(data);
         lastDoc = m.S("doc");
         lastMarkup = m.S("markup");
@@ -34,7 +37,7 @@ static class Clip
     public static object ForPaste(string doc)
     {
         bool own = RichSelection.Published != 0 && RichSelection.Published == PasteHost.GetClipboardSequenceNumber();
-        if (own && lastDoc == doc && !String.IsNullOrEmpty(lastMarkup))
+        if (own && (lastDoc == doc || recent.Length == 0) && !String.IsNullOrEmpty(lastMarkup))
             return new { markup = lastMarkup, paths = new string[0] };
         return new { markup = "", paths = PastePaths(own) };
     }
@@ -109,7 +112,7 @@ static class Clip
             data.SetData("PNG", false, new MemoryStream(bytes, false));
         else if (mime != "image/jpeg" && mime != "image/gif" && mime != "image/bmp" && mime != "image/ico")
             return; // Other formats still supply their original file and HTML.
-        var formats = Task.Run(() =>
+        var formats = new Lazy<Tuple<Bitmap, MemoryStream>>(() =>
         {
             try
             {
@@ -122,8 +125,11 @@ static class Clip
                         encoded = new MemoryStream();
                         img.Save(encoded, ImageFormat.Png);
                         encoded.Position = 0;
+                        data.TrackDisposable(encoded);
                     }
-                    return Tuple.Create(new Bitmap(img), encoded);
+                    var bmp = new Bitmap(img);
+                    data.TrackDisposable(bmp);
+                    return Tuple.Create(bmp, encoded);
                 }
             }
             catch (ArgumentException) { return null; }
@@ -145,6 +151,8 @@ static class Clip
         foreach (var file in files)
             if (!File.Exists(file))
                 throw new FileNotFoundException("找不到 " + file);
+        var clipDir = Path.Combine(Disk.Home, "Clipboard");
+        bool prunedClip = false;
         for (int i = 0; i < images.Length; i++)
         {
             string src = images[i], ext = "";
@@ -155,19 +163,28 @@ static class Clip
             {
                 if (!Disk.Image("a." + ext) || ext.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                     throw new IOException("不支持的图片类型");
-                var dir = Path.Combine(Disk.Home, "Clipboard");
-                Directory.CreateDirectory(dir);
-                foreach (var old in Directory.GetFiles(dir))
-                    try
-                    {
-                        if (File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1))
-                            File.Delete(old);
-                    }
-                    catch
-                    {
-                    }
-                path = Path.Combine(dir, Disk.Hash(bytes) + "." + ext);
-                File.WriteAllBytes(path, bytes);
+                if (!prunedClip)
+                {
+                    prunedClip = true;
+                    Directory.CreateDirectory(clipDir);
+                    foreach (var old in Directory.GetFiles(clipDir))
+                        try
+                        {
+                            if (File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1))
+                                File.Delete(old);
+                        }
+                        catch { }
+                }
+                path = Path.Combine(clipDir, Disk.Hash(bytes) + "." + ext);
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        fs.Write(bytes, 0, bytes.Length);
+                }
+                catch (IOException)
+                {
+                    if (!File.Exists(path)) throw;
+                }
             }
             files.Add(path);
             var mime = Disk.Mime(path);

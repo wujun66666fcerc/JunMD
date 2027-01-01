@@ -24,6 +24,21 @@ export function noteExcerpt(text: string, word: string, at = firstMatch(text, wo
   return { snippet, highlight: at - start + Number(start > 0) }
 }
 
+function queryTokens(word: string) {
+  const parts = word.trim().split(/\s+/).filter(Boolean)
+  return parts.length > 1 ? parts : word ? [word] : []
+}
+function firstMultiMatch(text: string, word: string) {
+  const tokens = queryTokens(word)
+  if (!tokens.length) return -1
+  let earliest = -1
+  for (const tok of tokens) {
+    const at = firstMatch(text, tok)
+    if (at < 0) return -1
+    if (earliest < 0 || at < earliest) earliest = at
+  }
+  return earliest
+}
 export function searchCatalog(entries: CatalogEntry[], word: string, folder: string, tag: string) {
   const exact: Result[] = [],
     prefix: Result[] = [],
@@ -31,27 +46,35 @@ export function searchCatalog(entries: CatalogEntry[], word: string, folder: str
     tags: Result[] = [],
     notes: Result[] = [],
     files: Source[] = []
-  const tagged = (name: string) => firstMatch('#' + name, word) >= 0
+  const tokens = queryTokens(word)
+  const tagged = (name: string) => tokens.some((tok) => firstMatch('#' + name, tok) >= 0)
   for (const { record: m, path, parents } of entries) {
     if (folder && !parents.includes(folder)) continue
     const id = m.id
     if (!tag || m.tags.includes(tag)) {
-      const at = firstMatch(m.name, word)
+      const at = firstMultiMatch(m.name, word)
+      const combinedMatch =
+        tokens.length > 1 && tokens.every((tok) => firstMatch(m.name + ' ' + m.tags.map((t) => '#' + t).join(' '), tok) >= 0)
       let group: Result[] | undefined
       if (!word || at > 0) group = other
       else if (at === 0)
         group = word.length === m.name.length || word.length === stem(m.name).length ? exact : prefix
-      else if (m.tags.some(tagged)) group = tags
+      else if (combinedMatch || m.tags.some(tagged)) {
+        if (tokens.length <= 1 || combinedMatch) group = tags
+      }
       group?.push({ id, path, snippet: m.tags.length ? '' : m.path, labels: m.tags })
       if (word) files.push({ id, path })
     }
     for (const n of m.notes) {
       if (tag && !n.tags.includes(tag)) continue
       const text = n.quote + '  ' + n.memo
-      const at = firstMatch(text, word)
-      if (word && at < 0 && !n.tags.some(tagged)) continue
+      const at = firstMultiMatch(text, word)
+      const tagText = n.tags.map((t) => '#' + t).join(' ')
+      const allHit =
+        tokens.length > 0 && tokens.every((tok) => firstMatch(text + ' ' + tagText, tok) >= 0)
+      if (word && !allHit) continue
       const group = word ? notes : other
-      group.push({ id, path, ...noteExcerpt(text, word, at), note: n.id, labels: n.tags })
+      group.push({ id, path, ...noteExcerpt(text, tokens[0] ?? word, at), note: n.id, labels: n.tags })
     }
   }
   return { hits: exact.concat(prefix, other, tags, notes), files }
@@ -65,7 +88,8 @@ export function locateResult(text: string, hit: Result, word: string) {
   if (text.startsWith(snippet, offset - highlight)) return offset
   const start = text.indexOf(snippet)
   if (start !== -1 && text.indexOf(snippet, start + 1) === -1) return start + highlight
-  const matches = matchOffsets(text, word)
+  const needle = queryTokens(word)[0] ?? word
+  const matches = matchOffsets(text, needle)
   const first = matches.next()
   if (!first.done && matches.next().done) return first.value
 }
@@ -75,8 +99,9 @@ export function locateResult(text: string, hit: Result, word: string) {
 type Body = Result | (Source & { text: string })
 export type Results = { word: string; quick: Result[]; bodies: Body[]; count: number }
 function excerpt(file: Source, text: string, word: string, offset: number, copy = false): Result {
+  const needle = queryTokens(word)[0] ?? word
   const start = excerptEdge(text, offset - 30)
-  const end = excerptEdge(text, offset + word.length + 52, true)
+  const end = excerptEdge(text, offset + needle.length + 52, true)
   const snippet = text.slice(start, end)
   return {
     id: file.id,
@@ -87,6 +112,18 @@ function excerpt(file: Source, text: string, word: string, offset: number, copy 
   }
 }
 function collect(bodies: Body[], file: Source, text: string, word: string) {
+  const tokens = queryTokens(word)
+  if (tokens.length > 1) {
+    for (const tok of tokens) {
+      if (firstMatch(text, tok) < 0) return 0
+    }
+    const pos = firstMatch(text, tokens[0])
+    if (pos >= 0) {
+      bodies.push(excerpt(file, text, tokens[0], pos, true))
+      return 1
+    }
+    return 0
+  }
   const sparse = Math.min(512, Math.floor(text.length / (word.length + 160)))
   const positions: number[] = []
   let count = 0

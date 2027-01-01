@@ -33,6 +33,7 @@ static class Originals
     // Compare decoded pixels, never just dates, filenames or dimensions. Keep a bounded
     // in-memory cache so that repeated pastes do not decode the same large files.
     static readonly Dictionary<string, string> Cache = new Dictionary<string, string>();
+    static readonly Dictionary<string, Tuple<int, int>> DimCache = new Dictionary<string, Tuple<int, int>>();
     static string Fingerprint(Stream stream, int width, int height, out int w, out int h)
     {
         var decoder =
@@ -124,6 +125,9 @@ static class Originals
                     (f.Attributes & (FileAttributes.Offline | FileAttributes.ReparsePoint)) != 0)
                     continue;
                 var key = f.FullName + "|" + f.Length + "|" + f.LastWriteTimeUtc.Ticks;
+                Tuple<int, int> dims;
+                if (DimCache.TryGetValue(key, out dims) && (dims.Item1 != width || dims.Item2 != height))
+                    continue;
                 string value;
                 if (!Cache.TryGetValue(key, out value))
                 {
@@ -131,6 +135,9 @@ static class Originals
                     {
                         int w, h;
                         value = Fingerprint(input, width, height, out w, out h);
+                        if (DimCache.Count >= 1024)
+                            DimCache.Clear();
+                        DimCache[key] = Tuple.Create(w, h);
                         if (Cache.Count >= 256)
                             Cache.Clear();
                         if (value != "")

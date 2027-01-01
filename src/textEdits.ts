@@ -20,6 +20,33 @@ export function changedRange(before: string, after: string) {
   return [start, end]
 }
 
+const isLowSurrogate = (c: number) => c >= 0xdc00 && c <= 0xdfff
+const isHighSurrogate = (c: number) => c >= 0xd800 && c <= 0xdbff
+
+// Keep JSON/UTF-8 patch slices on whole UTF-16 code-point boundaries so
+// replacing one Emoji or CJK Ext-B char with a sibling sharing half a pair
+// never sends a lone surrogate across WebView2's UTF-8 IPC bridge.
+export function safePatchRange(before: string, after: string): [number, number] {
+  const delta = after.length - before.length
+  let [from, to] = changedRange(before, after)
+  if (
+    from > 0 &&
+    ((from < before.length && isLowSurrogate(before.charCodeAt(from))) ||
+      (from < after.length && isLowSurrogate(after.charCodeAt(from))) ||
+      isHighSurrogate(before.charCodeAt(from - 1)) ||
+      isHighSurrogate(after.charCodeAt(from - 1)))
+  ) {
+    from--
+  }
+  if (
+    (to < before.length && isLowSurrogate(before.charCodeAt(to))) ||
+    (to + delta < after.length && isLowSurrogate(after.charCodeAt(to + delta)))
+  ) {
+    to++
+  }
+  return [from, to]
+}
+
 // from/to refer to the original. end includes all preceding length changes.
 export type Span = { from: number; to: number; end: number }
 

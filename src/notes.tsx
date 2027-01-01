@@ -385,6 +385,7 @@ function clearMarks(marks: HTMLElement[]) {
   }
 }
 const annotateState = new WeakMap<HTMLElement, { blocks: Block[]; plainLens: number[] }>()
+const notesShiftStamp = new WeakMap<Mark[], string>()
 
 function trackPassages(
   root: HTMLElement,
@@ -466,23 +467,23 @@ export function annotate(
   source?: string,
 ) {
   const marks = [...root.querySelectorAll<HTMLElement>('mark')]
+  const prev = annotateState.get(root)
+  const noteKeyStamp = source !== undefined ? source : undefined
   if (textOnly && blocks && marks.length && notes.length) {
-    const prev = annotateState.get(root)
     let canFastSkip = !!prev
     const textNotes = new Map<string, Mark>()
+    const extraNotes: Mark[] = []
     if (canFastSkip) {
       for (const n of notes) {
-        if (
-          n.imagesOnly ||
-          n.pictures?.length ||
-          n.at < 0 ||
-          n.repeat ||
-          !n.quote.length ||
-          passages.get(n)?.pending
-        ) {
+        if (passages.get(n)?.pending || (noteKeyStamp !== undefined && n.at >= 0 && !passages.has(n))) {
           canFastSkip = false
           break
         }
+        if (n.imagesOnly || n.pictures?.length || n.at < 0 || !n.quote.length) {
+          extraNotes.push(n)
+          continue
+        }
+        if (n.repeat) extraNotes.push(n)
         textNotes.set(n.id, n)
       }
     }
@@ -534,35 +535,63 @@ export function annotate(
           const newParts: string[] = []
           let newTotalLen = 0
           let safe = true
-          for (let i = p; i < newEnd; i++) {
-            const sec = root.querySelector<HTMLElement>('section[data-block="' + i + '"]')
-            if (!sec || sec.querySelector('mark')) {
-              safe = false
-              break
+          // If images or unlinked/repeat notes exist, fall back if the edited
+          // region touches any photo or repeats an affected quote.
+          if (extraNotes.length) {
+            const hasPhotoNote = extraNotes.some((n) => n.imagesOnly || n.pictures?.length)
+            if (hasPhotoNote) {
+              for (let i = p; i < oldEnd; i++) {
+                if (oldBlocks[i].html.includes('class="photo"')) {
+                  safe = false
+                  break
+                }
+              }
+              if (safe)
+                for (let i = p; i < newEnd; i++) {
+                  if (blocks[i].html.includes('class="photo"')) {
+                    safe = false
+                    break
+                  }
+                }
             }
-            const nodes = textNodes(sec)
-            let len = 0
-            for (const node of nodes) {
-              len += node.length
-              newParts.push(node.data)
-            }
-            newLens.push(len)
-            newTotalLen += len
           }
-          if (safe) {
-            const newText = newParts.join('')
-            for (const n of notes) {
-              const nStart = n.at - 40
-              const nEnd = n.at + n.quote.length + 40
-              if (
-                editStart === editEnd
-                  ? nStart < editStart && nEnd > editStart
-                  : nEnd > editStart && nStart < editEnd
-              ) {
+          if (safe)
+            for (let i = p; i < newEnd; i++) {
+              const sec = root.querySelector<HTMLElement>('section[data-block="' + i + '"]')
+              if (!sec || sec.querySelector('mark')) {
                 safe = false
                 break
               }
-              if (newText.includes(n.quote)) {
+              const nodes = textNodes(sec)
+              let len = 0
+              for (const node of nodes) {
+                len += node.length
+                newParts.push(node.data)
+              }
+              newLens.push(len)
+              newTotalLen += len
+            }
+          if (safe) {
+            const newText = newParts.join('')
+            let oldHtmlJoined = ''
+            if (extraNotes.length) {
+              for (let i = p; i < oldEnd; i++) oldHtmlJoined += oldBlocks[i].html
+            }
+            for (const n of notes) {
+              if (n.imagesOnly) continue
+              if (n.at >= 0) {
+                const nStart = n.at - 40
+                const nEnd = n.at + n.quote.length + 40
+                if (
+                  editStart === editEnd
+                    ? nStart < editStart && nEnd > editStart
+                    : nEnd > editStart && nStart < editEnd
+                ) {
+                  safe = false
+                  break
+                }
+              }
+              if (n.quote.length && (newText.includes(n.quote) || (n.repeat && oldHtmlJoined.includes(n.quote)))) {
                 safe = false
                 break
               }
@@ -570,10 +599,14 @@ export function annotate(
           }
           if (safe) {
             const delta = newTotalLen - oldLen
-            if (delta) {
+            // Multiple split panes share the same Mark objects. Only apply the
+            // delta once per (notes array, source text) snapshot.
+            const alreadyApplied = noteKeyStamp !== undefined && notesShiftStamp.get(notes) === noteKeyStamp
+            if (delta && !alreadyApplied) {
               for (const n of notes) {
-                if (n.at >= editEnd) n.at += delta
+                if (!n.imagesOnly && n.at >= editEnd) n.at += delta
               }
+              if (noteKeyStamp !== undefined) notesShiftStamp.set(notes, noteKeyStamp)
             }
             prev!.plainLens.splice(p, oldEnd - p, ...newLens)
             prev!.blocks = blocks
@@ -621,6 +654,7 @@ export function annotate(
   const groups = bySource(photos)
   if (blocks && source !== undefined) trackPassages(root, notes, index, blocks, source)
   else positionNotes(notes, plain, index.limits)
+  if (noteKeyStamp !== undefined) notesShiftStamp.set(notes, noteKeyStamp)
   for (const n of notes) {
     let found = false
     for (const ref of n.pictures || []) {
@@ -699,6 +733,7 @@ export function useNotes(
   blocks: Block[],
   finishBlock: () => void,
   format?: (mark: string) => void,
+  insertLink?: () => void,
 ) {
   const m = meta(p.doc),
     [color, setColor] = useState(colors[0]),
@@ -895,6 +930,18 @@ export function useNotes(
     focus.forEach((el) => el.classList.add('noteFocus'))
     return () => focus.forEach((el) => el.classList.remove('noteFocus'))
   }, [n, n?.kind, n?.color, p.mode, root])
+  const activeFormats = (() => {
+    if (!format || !sel || sel.imagesOnly || !root.current)
+      return { bold: false, italic: false, strike: false, code: false }
+    const s = getSelection()
+    const node = s?.focusNode instanceof Element ? s.focusNode : s?.focusNode?.parentElement
+    return {
+      bold: !!node?.closest('strong,b'),
+      italic: !!node?.closest('em,i'),
+      strike: !!node?.closest('del,s'),
+      code: !!node?.closest('code'),
+    }
+  })()
   const overlay = (
     <>
       {sel && (
@@ -918,18 +965,23 @@ export function useNotes(
               {format && !sel.imagesOnly && (
                 <>
                   <span className="noteFormat">
-                    <Btn label="加粗" onClick={() => format('**')}>
+                    <Btn label="加粗" on={activeFormats.bold} onClick={() => format('**')}>
                       <Bold />
                     </Btn>
-                    <Btn label="斜体" onClick={() => format('*')}>
+                    <Btn label="斜体" on={activeFormats.italic} onClick={() => format('*')}>
                       <Italic />
                     </Btn>
-                    <Btn label="删除线" onClick={() => format('~~')}>
+                    <Btn label="删除线" on={activeFormats.strike} onClick={() => format('~~')}>
                       <Strikethrough />
                     </Btn>
-                    <Btn label="行内代码" onClick={() => format(String.fromCharCode(96))}>
+                    <Btn label="行内代码" on={activeFormats.code} onClick={() => format(String.fromCharCode(96))}>
                       <Code2 />
                     </Btn>
+                    {insertLink && (
+                      <Btn label="插入链接" onClick={insertLink}>
+                        <Link2 />
+                      </Btn>
+                    )}
                   </span>
                   <i />
                 </>
@@ -1009,23 +1061,32 @@ export function useNotes(
     if (p.mode !== 'raw' || !m.notes.length) return
     if (!preview && !m.notes.some((n) => !n.imagesOnly && (!passages.has(n) || passages.get(n)?.pending)))
       return
-    // Source-only mode has no mounted preview. Use inert sections so closing
-    // or saving straight from the writer also keeps the updated excerpt.
-    const content = document.createElement('template')
-    content.innerHTML =
-      '<div>' +
-      blocks
-        .map(
-          (b, i) => `<section class="paperBlock" data-block="${i}" data-from="${b.from}">${b.html}</section>`,
-        )
-        .join('') +
-      '</div>'
-    const view = content.content.firstElementChild as HTMLElement
-    if (preview) {
-      annotate(view, m.notes, false, blocks, docs[p.doc].text)
-      emit()
-    } else trackPassages(view, m.notes, textIndex(view), blocks, docs[p.doc].text)
-  }, [p.mode, m.notes, blocks, preview])
+    const run = () => {
+      const doc = docs[p.doc]
+      if (!doc || p.mode !== 'raw') return
+      const content = document.createElement('template')
+      content.innerHTML =
+        '<div>' +
+        blocks
+          .map(
+            (b, i) => `<section class="paperBlock" data-block="${i}" data-from="${b.from}">${b.html}</section>`,
+          )
+          .join('') +
+        '</div>'
+      const view = content.content.firstElementChild as HTMLElement
+      if (preview) {
+        annotate(view, m.notes, false, blocks, doc.text)
+        emit()
+      } else trackPassages(view, m.notes, textIndex(view), blocks, doc.text)
+    }
+    if (preview || m.notes.length <= 20) {
+      run()
+      return
+    }
+    // Debounce inert template parsing for large note lists in raw source mode.
+    const timer = window.setTimeout(run, 220)
+    return () => clearTimeout(timer)
+  }, [p.mode, p.doc, m.notes, blocks, preview])
   const drawer = ui.notes && p.doc && (
     <NoteList
       notes={m.notes}
@@ -1036,7 +1097,7 @@ export function useNotes(
         dismiss()
         ui.notes = false
         push(p)
-        mode(p, 'read')
+        if (p.mode === 'raw') mode(p, 'read')
         emit()
         if (item.at === -1) beginAttach(n)
         else requestAnimationFrame(() => actions[p.id]?.jump({ note: n.id }))
@@ -1089,22 +1150,25 @@ export function NoteList({ notes, open }: { notes: Mark[]; open: (n: Mark) => vo
   React.useLayoutEffect(() => {
     panel.current!.scrollTop = 0
   }, [query, tag, type])
-  const filtered = notes.filter((n) => matchesType(n, type))
-  const labels = [...new Set(filtered.flatMap((n) => n.tags))]
   const word = query.trim()
-  const visible = filtered.flatMap((n) => {
-    if (tag && !n.tags.includes(tag)) return []
-    const quote = noteExcerpt(n.quote, word),
-      memo = noteExcerpt(n.memo, word)
-    if (
-      word &&
-      quote.highlight < 0 &&
-      memo.highlight < 0 &&
-      !n.tags.some((name) => firstMatch(name, word) >= 0)
-    )
-      return []
-    return [{ n, quote, memo }]
-  })
+  const { labels, visible } = React.useMemo(() => {
+    const filtered = notes.filter((n) => matchesType(n, type))
+    const labels = [...new Set(filtered.flatMap((n) => n.tags))]
+    const visible = filtered.flatMap((n) => {
+      if (tag && !n.tags.includes(tag)) return []
+      const quote = noteExcerpt(n.quote, word),
+        memo = noteExcerpt(n.memo, word)
+      if (
+        word &&
+        quote.highlight < 0 &&
+        memo.highlight < 0 &&
+        !n.tags.some((name) => firstMatch(name, word) >= 0)
+      )
+        return []
+      return [{ n, quote, memo }]
+    })
+    return { labels, visible }
+  }, [notes, type, tag, word])
   function navigate(e: React.KeyboardEvent<HTMLDivElement>) {
     if (
       e.nativeEvent.isComposing ||

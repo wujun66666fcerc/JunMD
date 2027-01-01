@@ -95,11 +95,23 @@ static class Publication
     static async Task<byte[]> Print(Form owner, CoreWebView2Environment env, byte[] html, CancellationToken token)
     {
         const string url = "https://print.invalid/";
-        using (var view = new WebView2 { Visible = false, Width = 794, Height = 1123 })
         using (var stream = new MemoryStream(html, false))
+        using (var view = new WebView2 { Visible = false, Width = 794, Height = 1123 })
+        using (var cancelReg = token.Register(() => {
+            try
+            {
+                if (owner.IsHandleCreated && !owner.IsDisposed)
+                    owner.BeginInvoke((Action)(() => {
+                        try { if (view.CoreWebView2 != null) view.CoreWebView2.Stop(); } catch { }
+                        try { view.Dispose(); } catch { }
+                    }));
+            }
+            catch { }
+        }))
         {
             owner.Controls.Add(view);
             await view.EnsureCoreWebView2Async(env);
+            token.ThrowIfCancellationRequested();
             var core = view.CoreWebView2;
             core.Settings.IsScriptEnabled = false;
             core.Settings.IsWebMessageEnabled = false;
@@ -122,9 +134,10 @@ static class Publication
             for (int i = 0; ; i++)
             {
                 token.ThrowIfCancellationRequested();
-                if (await core.ExecuteScriptAsync(
-                        "document.body.offsetHeight; document.fonts.status==='loaded' && ![...document.fonts].some(f=>f.status==='error')") == "true")
-                    break;
+                string fontState = await core.ExecuteScriptAsync(
+                    "document.body.offsetHeight; [...document.fonts].some(f=>f.status==='error')?'error':(document.fonts.status==='loaded'?'loaded':'pending')");
+                if (fontState == "\"loaded\"") break;
+                if (fontState == "\"error\"") throw new IOException("打印字体加载失败，请检查安装文件");
                 if (i >= 100)
                     throw new IOException("打印字体未完整加载，请重试");
                 await Task.Delay(50, token);
@@ -135,7 +148,13 @@ static class Publication
             print.MarginTop = print.MarginBottom = print.MarginLeft = print.MarginRight = 0;
             print.ShouldPrintBackgrounds = true;
             print.ShouldPrintHeaderAndFooter = false;
-            using (var pdf = await core.PrintToPdfStreamAsync(print))
+            var printTask = core.PrintToPdfStreamAsync(print);
+            if (await Task.WhenAny(printTask, Task.Delay(60000, token)) != printTask)
+            {
+                token.ThrowIfCancellationRequested();
+                throw new IOException("生成 PDF 超时，请重试");
+            }
+            using (var pdf = await printTask)
             using (var buffer = new MemoryStream())
             {
                 pdf.CopyTo(buffer);

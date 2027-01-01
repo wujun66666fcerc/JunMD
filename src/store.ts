@@ -1,14 +1,19 @@
+import { clearBrowserRuntime } from './browserPane'
 import { useRef, useSyncExternalStore } from 'react'
 import { choose, host, messages } from './bridge'
 import { copyImport } from './importCopies'
 import { afterRefresh, copySources, prepareImages, relocateImages, type HeldImages } from './attachments'
 import { cloud, cloudChanged, removedLocally, sync } from './cloud'
-import { rememberReading, studyChanged } from './cloudSession'
+import { markStudyDirty, rememberReading, studyChanged } from './cloudSession'
 import { repairNotes } from './noteData'
 import { editPassages, noteHistory, passages, type NoteHistory } from './noteAnchors'
 import type { ListExit } from './writing'
+import { createPaneHistory } from './storeHistory'
+import { createStoreUpdates } from './storeUpdates'
+import { clearPdfTextCache } from './pdfEngine'
 import {
   changedRange,
+  safePatchRange,
   displacement,
   extendUndo,
   remapEndings,
@@ -60,6 +65,7 @@ export type FileData = {
   text: string
   encoding: string
   hash: string
+  stamp?: string
   kind?: DocKind
   size?: number
   url?: string
@@ -134,6 +140,7 @@ type Session = {
   prefs: Prefs
   shortcuts?: import('./shortcuts').Overrides
   browserHistory?: { url: string; title: string; time: number }[]
+  recent?: string[]
   dir: string
   started: boolean
 }
@@ -188,6 +195,7 @@ export type Actions = {
   dismissFind: () => void
   finish: (switchingToRead?: boolean) => void
   insert: (s: Pasted, target: Insertion) => void
+  dropInsert?: (str: string, target: Insertion) => void
 }
 const first = pane()
 export const s: Session = {
@@ -225,6 +233,7 @@ export const ui = {
   checkStatus: '',
   focus: false,
   toast: '',
+  toasts: [] as { id: number; text: string; kind: 'info' | 'error'; action?: { label: string; run: () => void }; ms: number }[],
   selecting: false,
   selected: [] as string[],
   pendingTree: null as Entry[] | null,
@@ -233,6 +242,7 @@ export const ui = {
   settings: false,
   exportDoc: '',
   search: false,
+  commandPalette: false,
   requestedTag: '',
   tagEditor: null as null | { id: string; note?: string },
   notes: false,
@@ -243,12 +253,34 @@ export const ui = {
   deleting: [] as string[],
   previous: null as { tree: Entry[]; label: string } | null,
   recovery: [] as string[],
-  target: '',
   maximizedPane: '',
 }
 export const docs: Record<string, Doc> = {}
 export const actions: Record<string, Actions> = {}
 export const meta = (id: string) => s.records[id]
+let logicalPathTree: Entry[] | null = null
+let logicalPathRev = -1
+let logicalPathCache = new Map<string, string>()
+export function logicalPath(id: string) {
+  const m = meta(id)
+  if (!m) return ''
+  if (logicalPathTree !== s.tree || logicalPathRev !== treeRevision) {
+    logicalPathTree = s.tree
+    logicalPathRev = treeRevision
+    logicalPathCache = new Map()
+    const names = new Map<string, string>()
+    for (const { node, parents } of flatten(s.tree)) {
+      if (!node.doc) {
+        names.set(node.id, node.name)
+        continue
+      }
+      const folders = parents.map((pid) => names.get(pid)).filter(Boolean)
+      const rec = meta(node.doc)
+      if (rec) logicalPathCache.set(node.doc, [...folders, rec.name].join(' / '))
+    }
+  }
+  return logicalPathCache.get(id) ?? m.name
+}
 export const active = () => panes(s.layout).find((p) => p.id === s.active) ?? panes(s.layout)[0]
 // Keep library order, including children hidden by a fold. Selecting one
 // row must not allocate parent paths for the entire library on every key.
@@ -333,7 +365,6 @@ export const subscribe = (fn: () => void) => {
     listeners.delete(fn)
   }
 }
-export const snapshot = () => version
 export const getGlobalVersion = () => version
 export const getLayoutVersion = () => layoutVersion
 export const getLibraryVersion = () => libraryVersion
@@ -419,6 +450,11 @@ export function emitOverlay() {
   overlayVersion++
   notify()
 }
+export function openExport(id: string) {
+  if (!docs[id] || docs[id].missing) return
+  ui.exportDoc = id
+  hide()
+}
 export function emitLibrary() {
   libraryVersion++
   notify()
@@ -450,22 +486,74 @@ export function schedule(reason?: 'scroll' | Meta) {
 // Pass a record only when the change is confined to it and the session.
 export function change(edited?: Meta) {
   if (!edited) treeRevision++
+  else markStudyDirty(edited.id)
   changes++
   if (edited) emitDoc(edited.id)
   else emit()
   schedule(edited)
 }
-export function toast(t: string) {
-  ui.toast = t
+export function emitTreeChange() {
+  treeRevision++
+  changes++
+  emitLibrary()
+  schedule()
+}
+let nextToastId = 1
+const toastTimers = new Map<number, number>()
+export function dismissToast(id: number) {
+  const timer = toastTimers.get(id)
+  if (timer) clearTimeout(timer)
+  toastTimers.delete(id)
+  ui.toasts = ui.toasts.filter((item) => item.id !== id)
+  ui.toast = ui.toasts.at(-1)?.text ?? ''
   emitOverlay()
+}
+export function pauseToast(id: number, paused: boolean) {
+  const timer = toastTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    toastTimers.delete(id)
+  }
+  if (!paused) {
+    const item = ui.toasts.find((x) => x.id === id)
+    if (item) {
+      toastTimers.set(id, window.setTimeout(() => dismissToast(id), Math.min(item.ms, 2200)))
+    }
+  }
+}
+export function toast(
+  t: string,
+  opts?: { kind?: 'info' | 'error'; action?: { label: string; run: () => void }; ms?: number },
+) {
   clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => {
+  if (!t) {
+    for (const timer of toastTimers.values()) clearTimeout(timer)
+    toastTimers.clear()
+    ui.toasts = []
     ui.toast = ''
     emitOverlay()
-  }, 3800)
+    return
+  }
+  const id = nextToastId++
+  const kind = opts?.kind ?? 'info'
+  const ms = opts?.ms ?? (kind === 'error' ? 6000 : 3800)
+  const next = [...ui.toasts.filter((x) => x.text !== t), { id, text: t, kind, action: opts?.action, ms }]
+  while (next.length > 3) {
+    const dropped = next.shift()!
+    const dt = toastTimers.get(dropped.id)
+    if (dt) clearTimeout(dt)
+    toastTimers.delete(dropped.id)
+  }
+  ui.toasts = next
+  ui.toast = t
+  emitOverlay()
+  toastTimers.set(
+    id,
+    window.setTimeout(() => dismissToast(id), ms),
+  )
 }
 export function warn(e: unknown) {
-  toast(e instanceof Error ? e.message : String(e))
+  toast(e instanceof Error ? e.message : String(e), { kind: 'error' })
 }
 export function retainedBackup(path: string) {
   toast('已写入新版本，旧备份暂留在同一文件夹 · ' + base(path))
@@ -543,7 +631,7 @@ export async function persist(scheduled = false): Promise<void> {
   // Send all drafts every time. Close, sync and path changes always send
   // a complete workspace, independent of the last acknowledged write.
   const doc = current.doc
-  if (!scheduled || cloud.user || changingPath.size || ui.recovery.length || !Object.hasOwn(s.records, doc)) {
+  if (!scheduled || changingPath.size || ui.recovery.length || !Object.hasOwn(s.records, doc)) {
     libraryRevision++
     const seed: Record<string, string> = {}
     for (const [k, v] of Object.entries(unsaved)) seed[k] = v.text
@@ -585,7 +673,7 @@ export async function persist(scheduled = false): Promise<void> {
     if (prior === text) {
       draftOps.push({ id, kind: 'same', meta: metaJson })
     } else if (prior !== undefined) {
-      const [from, to] = changedRange(prior, text)
+      const [from, to] = safePatchRange(prior, text)
       const inserted = text.slice(from, to + text.length - prior.length)
       if (inserted.length < 4096) {
         draftOps.push({ id, kind: 'patch', from, to, text: inserted, meta: metaJson })
@@ -742,6 +830,7 @@ function hydrate(id: string, f: FileData) {
     redo: [],
     changed: 0,
   }
+  if (f.stamp) stamps.set(docs[id], f.stamp)
   return docs[id]
 }
 const reads = new Map<string, { path: string; task: Promise<void> }>()
@@ -862,7 +951,7 @@ function refreshVisible(verify = false) {
       }
     }
     checking.add(id)
-    targets.push({ id, d, m, path, hash, stamp: verify ? '' : stamps.get(d), current, failed })
+    targets.push({ id, d, m, path, hash, stamp: stamps.get(d) ?? (verify ? '' : undefined), current, failed })
   }
   if (!targets.length) return
   const applyOne = (t: (typeof targets)[number], result: CheckResult) => {
@@ -1023,8 +1112,19 @@ export async function relink(id: string) {
       relocateImages(m)
     }
     if (d && samePath) reopen(d, data)
-    else if (d && d.hash === data.hash) applyRefresh(d, data)
-    else hydrate(id, data)
+    else if (d && d.hash === data.hash) {
+      if (!samePath && d.token && d.token !== data.token) {
+        clearPdfTextCache(id)
+        void host('docRelease', { token: d.token }).catch(() => {})
+      }
+      applyRefresh(d, data)
+    } else {
+      if (!samePath && d?.token && d.token !== data.token) {
+        clearPdfTextCache(id)
+        void host('docRelease', { token: d.token }).catch(() => {})
+      }
+      hydrate(id, data)
+    }
     includeDocument(id)
     change()
   } catch (e) {
@@ -1507,6 +1607,12 @@ export async function renameFile(id: string, name: string) {
   if (!name || name === stem(path)) return
   // A save may still be writing the old path even after an undo to clean.
   while (ongoing.has(id) || dirty(docs[id]) || renames.has(id)) {
+    const pendingRename = renames.get(id)
+    if (pendingRename) {
+      await pendingRename
+      if (meta(id) !== m || m.path !== path) return toast('文件位置已变化，请重新改名')
+      continue
+    }
     if (!(await save(id, 'flush'))) return
     if (meta(id) !== m || m.path !== path) return toast('文件位置已变化，请重新改名')
   }
@@ -1559,7 +1665,7 @@ export async function save(
   const before = d.text
   cancelAutosave(d)
   d.busy = true
-  emit()
+  emitDoc(id)
   const task = commit(id, as).catch((e) => {
     // Repeated Ctrl+S now sees a hash mismatch. Keep the path from the
     // original conflict while retrying the same document, never a copy.
@@ -1639,6 +1745,7 @@ function readyToLeave(p: Pane) {
   leaving.set(d, result)
   return result
 }
+const docAccessOrder: string[] = []
 type OpenOptions = { restore?: View; batch?: Meta[]; refresh?: boolean; wanted?: () => boolean }
 export async function open(
   id: string,
@@ -1665,6 +1772,7 @@ export async function open(
   if (s.active === p.id) actions[p.id]?.finish()
   if (!restore && (id !== p.doc || jump || (batch && batch.length > 1))) push(p)
   if (p.browser) {
+    clearBrowserRuntime(p.id)
     void host('browserClose', { paneId: p.id }).catch(() => {})
     delete p.browser
     delete p.browserFor
@@ -1698,7 +1806,14 @@ export async function open(
   s.started = true
   // Only a committed navigation counts. Loading a file for export or a
   // superseded link must never add it or expand a folder.
-  if (id && !batch) includeDocument(id, !restore)
+  if (id && !batch) {
+    includeDocument(id, !restore)
+    if (!restore) {
+      const next = (s.recent ?? []).filter((x) => x !== id && Object.hasOwn(s.records, x))
+      next.unshift(id)
+      s.recent = next.slice(0, 12)
+    }
+  }
   if (focus) {
     ui.selected = []
     dismissPanels()
@@ -1709,6 +1824,34 @@ export async function open(
     change()
   }
   if (focus && p === active()) rememberReading(p)
+  // Keep background clean docs bounded to prevent unbounded heap and DocumentServer token growth.
+  const docRecent = docAccessOrder.indexOf(id)
+  if (docRecent >= 0) docAccessOrder.splice(docRecent, 1)
+  if (id) docAccessOrder.push(id)
+  if (docAccessOrder.length > 16) {
+    const visible = new Set(panes(s.layout).map((v) => v.doc))
+    let totalChars = 0
+    for (const k of docAccessOrder) totalChars += docs[k]?.text.length ?? 0
+    for (let i = 0; i < docAccessOrder.length && (docAccessOrder.length > 16 || totalChars > 64_000_000); ) {
+      const oldId = docAccessOrder[i]
+      const oldDoc = docs[oldId]
+      if (!oldDoc) {
+        docAccessOrder.splice(i, 1)
+        continue
+      }
+      if (visible.has(oldId) || dirty(oldDoc) || oldDoc.busy || pending[oldId] || inserting(oldDoc)) {
+        i++
+        continue
+      }
+      totalChars -= oldDoc.text.length
+      if (oldDoc.token) {
+        clearPdfTextCache(oldId)
+        void host('docRelease', { token: oldDoc.token }).catch(() => {})
+      }
+      delete docs[oldId]
+      docAccessOrder.splice(i, 1)
+    }
+  }
   if (jump || restore)
     requestAnimationFrame(() => {
       if (current() && p.doc === id) actions[p.id]?.jump(jump || {})
@@ -1736,19 +1879,12 @@ export function openTreeDocument(id: string, p: Pane) {
     },
   }
 }
-export async function travel(p: Pane, forward = false) {
-  const from = forward ? p.future : p.past,
-    to = forward ? p.past : p.future
-  const item = from.at(-1)
-  if (!item) return
-  actions[p.id]?.capture()
-  const origin = view(p)
-  if (await open(item.doc, p, undefined, { restore: item })) {
-    from.pop()
-    to.push(origin)
-    change()
-  }
-}
+export const travel = createPaneHistory({
+  capturePane: (p) => actions[p.id]?.capture(),
+  viewOf: view,
+  openView: (id, p, opts) => open(id, p, undefined, opts),
+  change: () => change(),
+})
 export function rememberTree(label?: string) {
   ui.previous = label ? { tree: structuredClone(s.tree), label } : null
 }
@@ -2169,6 +2305,7 @@ function removePane(p: Pane) {
 export async function close(p: Pane) {
   cancelOpen(p)
   if (p.browser) {
+    clearBrowserRuntime(p.id)
     void host('browserClose', { paneId: p.id }).catch(() => {})
     delete p.browser
     delete p.browserFor
@@ -2289,12 +2426,23 @@ export function forget(ids: string[]) {
     .map((x) => x.id)
   s.tree = prune(s.tree, removed)
   for (const id of ids) {
+    const tok = docs[id]?.token
+    if (tok) {
+      clearPdfTextCache(id)
+      void host('docRelease', { token: tok }).catch(() => {})
+    }
     delete docs[id]
     delete s.records[id]
     delete pending[id]
   }
+  ui.recovery = Object.keys(pending)
+  if (s.recent) s.recent = s.recent.filter((x) => !ids.includes(x))
   for (const p of panes(s.layout)) {
-    if (ids.includes(p.doc)) p.doc = ''
+    if (ids.includes(p.doc)) {
+      p.doc = ''
+      p.mode = 'read'
+      p.spot = spot()
+    }
     p.past = p.past.filter((v) => !ids.includes(v.doc))
     p.future = p.future.filter((v) => !ids.includes(v.doc))
     ids.forEach((id) => delete p.memory[id])
@@ -2316,93 +2464,46 @@ export function externalBlocked(m: Meta) {
   )
 }
 let closing = false
-let checkId = 0,
-  lastCheck = 0
-export async function checkUpdates(automatic = false) {
-  if (closing || ui.updating || (automatic && s.autoCheck === false)) return
-  lastCheck = Date.now()
-  const id = ++checkId
-  ui.checkStatus = '正在检查…'
-  emitStatus()
-  try {
-    const result = await host<NonNullable<typeof ui.update>>('updates', {
-      feed: s.feed || '',
-      local: !!s.localUpdates,
-    })
-    if (id !== checkId) return
-    const skipped = result.target && result.official && s.skippedVersion === result.version
-    ui.update = result.target && !(automatic && skipped) ? result : null
-    ui.checkStatus = skipped
-      ? '已跳过 ' + result.version
-      : result.target
-        ? '发现新版本 ' + result.version
-        : result.official
-          ? '已是最新版本'
-          : '当前来源没有更高版本'
-  } catch (e) {
-    if (id === checkId) {
-      ui.checkStatus = '检查失败 · ' + (e as Error).message
-    }
-  }
-  emitStatus()
-}
-export function deferUpdate(skip: boolean) {
-  const version = ui.update?.version
-  if (!version) return
-  if (skip) {
-    s.skippedVersion = version
-    ui.update = null
-    ui.checkStatus = '已跳过 ' + version
-  } else {
-    s.remindVersion = version
-    s.remindAt = Date.now() + 3600000
-  }
-  change()
-}
-let updateAttempt = 0
-export function cancelDownload() {
-  updateAttempt++
-  ui.updating = ''
-  emit()
-}
-export async function installUpdate() {
-  const offer = ui.update
-  if (closing || ui.updating || !offer?.official || !offer.canInstall || ui.recovery.length) return
-  if (creating || importing.size) return toast('正在创建或导入文档，请稍后更新')
-  const attempt = ++updateAttempt
-  checkId++
-  const version = offer.version
-  ui.settings = false
-  ui.updateError = ''
-  ui.updating = 'download'
-  emit()
-  try {
-    if (pendingInsertions.size) throw Error('正在插入内容或保存图片，请稍后再更新')
-    await host('prepareUpdate', { version })
-    if (attempt !== updateAttempt) return
-    ui.updating = 'save'
-    emit()
+const updates = createStoreUpdates({
+  isClosing: () => closing,
+  isBusyTree: () => creating || importing.size > 0,
+  hasPendingInsertions: () => pendingInsertions.size > 0,
+  getChanges: () => changes,
+  isWritePending: writePending,
+  autoCheck: () => s.autoCheck,
+  feed: () => s.feed,
+  localUpdates: () => s.localUpdates,
+  skippedVersion: () => s.skippedVersion,
+  setSkippedVersion: (v) => {
+    s.skippedVersion = v
+  },
+  setRemind: (v, at) => {
+    s.remindVersion = v
+    s.remindAt = at
+  },
+  ui,
+  emit,
+  emitStatus,
+  change: () => change(),
+  toast: (msg) => toast(msg),
+  prepareInstall: async () => {
     await Promise.all(renames.values())
     actions[active().id]?.commitTags()
     capture()
-    await persist()
+  },
+  flushDirty: async () => {
     for (const d of Object.values(docs)) {
       if (d.busy) await ongoing.get(d.id)
       if (needsWrite(d) && (d.error || !(await save(d.id, 'flush'))))
         throw Error(d.error || d.copyError || '有文档未保存，已取消本次更新')
     }
-    const revision = changes
-    await persist()
-    if (changes !== revision || pendingInsertions.size || writePending())
-      throw Error('文档仍在变化，请完成编辑后重试')
-    await host('installUpdate', { version })
-  } catch (e) {
-    if (attempt !== updateAttempt) return
-    ui.updating = ''
-    ui.updateError = (e as Error).message
-    emit()
-  }
-}
+  },
+  persist: () => persist(),
+})
+export const checkUpdates = updates.checkUpdates
+export const deferUpdate = updates.deferUpdate
+export const cancelDownload = updates.cancelDownload
+export const installUpdate = updates.installUpdate
 let flushingCloud = false
 async function shutdown() {
   if (closing || flushingCloud || ui.updating) return
@@ -2423,18 +2524,22 @@ async function shutdown() {
       flushingCloud = true
       closing = false
       try {
+        let timer = 0
         await Promise.race([
           sync(undefined, { automatic: true, exiting: true }),
-          new Promise((r) => setTimeout(r, 1800)),
-        ])
+          new Promise<void>((r) => {
+            timer = window.setTimeout(() => {
+              cloud.stopping = true
+              r()
+            }, 1800)
+          }),
+        ]).finally(() => clearTimeout(timer))
       } finally {
         closing = true
         flushingCloud = false
       }
       if (pendingInsertions.size || writePending()) return toast('内容已变化，请完成编辑后再关闭')
-      const final = changes
       await persist()
-      if (changes !== final) return toast('内容已变化，请完成编辑后再关闭')
     }
     await host('exit')
   } finally {
@@ -2569,13 +2674,13 @@ export async function boot() {
   window.setTimeout(auto, 1800)
   window.setInterval(() => {
     const interval = s.feed || s.localUpdates ? 86400000 : 300000
-    if (Date.now() - lastCheck >= interval - 2000) auto()
+    if (Date.now() - updates.getLastCheck() >= interval - 2000) auto()
   }, 60000)
   window.addEventListener('online', auto)
   window.setInterval(() => refreshVisible(), 500)
   window.addEventListener('focus', () => {
     refreshVisible(true)
-    if (!s.feed && !s.localUpdates && Date.now() - lastCheck >= 60000) auto()
+    if (!s.feed && !s.localUpdates && Date.now() - updates.getLastCheck() >= 60000) auto()
   })
   return !b.args.length && !b.damaged && !b.restarted && !ui.recovery.length
 }

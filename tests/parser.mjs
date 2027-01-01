@@ -843,5 +843,31 @@ console.log('PASS', stops, 'unmarked and partial rows through mixed list and quo
   check(base.slice(0, qAt) + '补充' + base.slice(qAt))
   const tAt = base.indexOf('| 1 | 2 |') + 2
   check(base.slice(0, tAt) + '9' + base.slice(tAt + 1))
+  // flow() footnote_ref, exact backtick code_inline, multi-line code_inline
+  for (const sample of [
+    'Hello[^1] **bold** text\n\n[^1]: body',
+    '`a `` b` **bold**',
+    '``a ``` b`` **bold**',
+    '`foo\nbar` **bold**',
+  ]) {
+    const out = parse(sample, 'flow-edge', true)
+    assert(out.length >= 1, sample)
+    if (sample.includes('**bold**') && !sample.includes('\nbar')) {
+      assert(out[0].html.includes('<strong>'), 'expected bold tag preserved for: ' + sample + '\n' + out[0].html)
+    }
+    if (sample.includes('[^1]')) {
+      assert(out[0].html.includes('[^1]'), 'expected footnote marker preserved: ' + out[0].html)
+      assert(!/class="notation"[^>]*>\[\^/.test(out[0].html), 'footnote marker must not be hidden: ' + out[0].html)
+    }
+  }
+  // liveParser indented code_block merge across blank line
+  const codeInc = liveParser('code-merge', true)
+  const c1 = '    code1\n\ncode2\n'
+  const c2 = '    code1\n\n    code2\n'
+  codeInc(c1)
+  assert.deepEqual(
+    codeInc(c2).map(({ from, to, type, html }) => ({ from, to, type, html })),
+    parse(c2, 'code-merge', true).map(({ from, to, type, html }) => ({ from, to, type, html })),
+  )
   console.log('PASS word count Unicode parity and multi-block incremental parse parity')
 }

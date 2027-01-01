@@ -88,6 +88,12 @@ static class DocumentServer
         }
     }
 
+    public static void Clear()
+    {
+        Entries.Clear();
+        ByPath.Clear();
+    }
+
     public static async Task Handle(CoreWebView2Environment env,
                                     CoreWebView2WebResourceRequestedEventArgs args,
                                     string appVersion)
@@ -137,11 +143,15 @@ static class DocumentServer
                     args.Response = NotFound(env);
                     return;
                 }
-                byte[] bytes = await Task.Run(() => Disk.ReadBytesShared(entry.FullPath));
                 string range = null;
                 try { range = args.Request.Headers.GetHeader("Range"); }
                 catch { }
-                args.Response = PdfResponse(env, bytes, range);
+                var res = await Task.Run(() => ReadRangeFile(entry.FullPath, "application/pdf", range, true));
+                args.Response = res == null
+                    ? NotFound(env)
+                    : env.CreateWebResourceResponse(
+                          res.Data == null ? null : new MemoryStream(res.Data, 0, res.Length, false),
+                          res.Status, res.Reason, res.Headers);
                 return;
             }
 
@@ -171,6 +181,23 @@ static class DocumentServer
                 if (!target.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     args.Response = NotFound(env);
+                    return;
+                }
+                string ext = Path.GetExtension(target).ToLowerInvariant();
+                if (ext == ".mp4" || ext == ".webm" || ext == ".ogg" || ext == ".wav" || ext == ".mp3")
+                {
+                    string range = null;
+                    try { range = args.Request.Headers.GetHeader("Range"); }
+                    catch { }
+                    var res = await Task.Run(() => {
+                        if (!File.Exists(target) || !InsideDirectory(entry.BaseDir, target)) return null;
+                        return ReadRangeFile(target, Disk.DocMime(target), range, false);
+                    });
+                    args.Response = res == null
+                        ? NotFound(env)
+                        : env.CreateWebResourceResponse(
+                              res.Data == null ? null : new MemoryStream(res.Data, 0, res.Length, false),
+                              res.Status, res.Reason, res.Headers);
                     return;
                 }
                 byte[] asset = await Task.Run(() => {
@@ -217,9 +244,7 @@ static class DocumentServer
 
     static string PrepareHtml(byte[] bytes, string channel, string appVersion)
     {
-        Encoding enc = Disk.DetectHtmlEncoding(bytes);
-        int skip = enc.GetPreamble().Length;
-        string html = enc.GetString(bytes, skip, bytes.Length - skip);
+        string html = Disk.DecodeHtmlText(bytes);
         // Strip meta CSP policies that would block the isolated bridge script
         // or framing by JunMD itself. Never grant access to https://junmd.test.
         html = MetaCsp.Replace(html, "");
@@ -233,46 +258,99 @@ static class DocumentServer
         return html + tag;
     }
 
-    static CoreWebView2WebResourceResponse PdfResponse(CoreWebView2Environment env, byte[] bytes, string range)
+    sealed class RangeResult
     {
-        string common = "Content-Type: application/pdf\r\n" +
+        public byte[] Data;
+        public int Length;
+        public int Status;
+        public string Reason;
+        public string Headers;
+    }
+
+    static RangeResult ReadRangeFile(string filePath, string mime, string range, bool cors)
+    {
+        if (!File.Exists(filePath)) return null;
+        string common = "Content-Type: " + mime + "\r\n" +
                         "Accept-Ranges: bytes\r\n" +
-                        "Cache-Control: no-store\r\n" +
-                        "Access-Control-Allow-Origin: https://junmd.test\r\n" +
-                        "Access-Control-Expose-Headers: Accept-Ranges, Content-Range, Content-Length";
-        if (!String.IsNullOrEmpty(range))
+                        "Cache-Control: no-store" +
+                        (cors
+                            ? "\r\nAccess-Control-Allow-Origin: https://junmd.test\r\n" +
+                              "Access-Control-Expose-Headers: Accept-Ranges, Content-Range, Content-Length"
+                            : "");
+        using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read,
+                                       FileShare.ReadWrite | FileShare.Delete))
         {
-            Match m = Regex.Match(range, @"^bytes=(\d*)-(\d*)$");
-            if (m.Success && bytes.Length > 0)
+            long total = fs.Length;
+            if (!String.IsNullOrEmpty(range))
             {
-                long start = 0, end = bytes.Length - 1;
-                if (m.Groups[1].Value != "") start = long.Parse(m.Groups[1].Value);
-                if (m.Groups[2].Value != "")
+                Match m = Regex.Match(range, @"^bytes=(\d*)-(\d*)$");
+                if (m.Success && total > 0)
                 {
-                    long requested = long.Parse(m.Groups[2].Value);
-                    if (m.Groups[1].Value == "")
+                    string g1 = m.Groups[1].Value, g2 = m.Groups[2].Value;
+                    if (g1 == "" && g2 == "")
+                        return new RangeResult { Status = 416, Reason = "Range Not Satisfiable",
+                            Headers = common + "\r\nContent-Range: bytes */" + total };
+                    long start = 0, end = total - 1, parsed;
+                    if (g1 != "")
                     {
-                        start = Math.Max(0, bytes.Length - requested);
-                        end = bytes.Length - 1;
+                        if (!long.TryParse(g1, out parsed))
+                            return new RangeResult { Status = 416, Reason = "Range Not Satisfiable",
+                                Headers = common + "\r\nContent-Range: bytes */" + total };
+                        start = parsed;
                     }
-                    else end = Math.Min(end, requested);
+                    if (g2 != "")
+                    {
+                        if (!long.TryParse(g2, out parsed))
+                            return new RangeResult { Status = 416, Reason = "Range Not Satisfiable",
+                                Headers = common + "\r\nContent-Range: bytes */" + total };
+                        if (g1 == "")
+                        {
+                            if (parsed <= 0)
+                                return new RangeResult { Status = 416, Reason = "Range Not Satisfiable",
+                                    Headers = common + "\r\nContent-Range: bytes */" + total };
+                            start = Math.Max(0, total - parsed);
+                            end = total - 1;
+                        }
+                        else end = Math.Min(end, parsed);
+                    }
+                    if (start >= 0 && start <= end && start < total)
+                    {
+                        int len = (int)Math.Min(end - start + 1, int.MaxValue);
+                        byte[] slice = new byte[len];
+                        fs.Seek(start, SeekOrigin.Begin);
+                        int read = 0;
+                        while (read < len)
+                        {
+                            int n = fs.Read(slice, read, len - read);
+                            if (n == 0) break;
+                            read += n;
+                        }
+                        return new RangeResult {
+                            Data = slice, Length = read, Status = 206, Reason = "Partial Content",
+                            Headers = common + "\r\nContent-Range: bytes " + start + "-" + (start + read - 1) + "/" + total +
+                                      "\r\nContent-Length: " + read
+                        };
+                    }
+                    return new RangeResult { Status = 416, Reason = "Range Not Satisfiable",
+                        Headers = common + "\r\nContent-Range: bytes */" + total };
                 }
-                if (start >= 0 && start <= end && start < bytes.Length)
-                {
-                    int len = (int)(end - start + 1);
-                    return env.CreateWebResourceResponse(
-                        new MemoryStream(bytes, (int)start, len, false), 206, "Partial Content",
-                        common + "\r\nContent-Range: bytes " + start + "-" + end + "/" + bytes.Length +
-                        "\r\nContent-Length: " + len);
-                }
-                return env.CreateWebResourceResponse(
-                    null, 416, "Range Not Satisfiable",
-                    common + "\r\nContent-Range: bytes */" + bytes.Length);
             }
+            if (total > int.MaxValue)
+                return new RangeResult { Status = 413, Reason = "Payload Too Large", Headers = common };
+            int fullLen = (int)total;
+            byte[] full = new byte[fullLen];
+            int filled = 0;
+            while (filled < fullLen)
+            {
+                int n = fs.Read(full, filled, fullLen - filled);
+                if (n == 0) break;
+                filled += n;
+            }
+            return new RangeResult {
+                Data = full, Length = filled, Status = 200, Reason = "OK",
+                Headers = common + "\r\nContent-Length: " + filled
+            };
         }
-        return env.CreateWebResourceResponse(
-            new MemoryStream(bytes, false), 200, "OK",
-            common + "\r\nContent-Length: " + bytes.Length);
     }
 
     static CoreWebView2WebResourceResponse NotFound(CoreWebView2Environment env)

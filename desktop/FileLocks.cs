@@ -63,7 +63,14 @@ static class FileLocks
             {
                 if (RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0) return "";
                 var apps = new ProcessInfo[count];
-                if (RmGetList(session, out needed, ref count, apps, out reasons) != 0) return "";
+                int status = RmGetList(session, out needed, ref count, apps, out reasons);
+                if (status == 234 && needed > 0 && needed <= 1024)
+                {
+                    count = needed;
+                    apps = new ProcessInfo[count];
+                    status = RmGetList(session, out needed, ref count, apps, out reasons);
+                }
+                if (status != 0) return "";
                 return String.Join("、", apps.Take((int)count).Take(3).Select(p => p.Name + " (PID " + p.Pid + ")"));
             }
             finally { RmEndSession(session); }

@@ -35,6 +35,10 @@ export type Meta = {
   codeZoom?: Record<number, number>
   codeSize?: Record<number, CodeSize>
   formulaZoom?: Record<number, number>
+  pdfZoom?: number | 'auto' | 'width' | 'page'
+  pdfRotation?: number
+  htmlZoom?: number
+  htmlEyeCare?: boolean
 }
 export type Entry = {
   id: string
@@ -81,6 +85,7 @@ export type Layout =
   { pane: Pane } | { id: string; axis: 'row' | 'column'; a: Layout; b: Layout; ratio: number }
 export type Prefs = {
   theme: string
+  font?: 'sans' | 'serif' | 'mono'
   size: number
   line: number
   width: number
@@ -90,6 +95,7 @@ export type Prefs = {
   compareSource: boolean
   pairBrackets?: boolean
   pairMarkdown?: boolean
+  doubleClickExit?: boolean
   pdfThemeMode?: 'original' | 'themed'
 }
 export const defaults: Prefs = {
@@ -357,13 +363,14 @@ export function nameIssue(name: string, max = 255) {
             ? '请替换「' + bad[0] + '」'
             : '请去除控制字符',
     }
-  const device = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)/i.exec(name)
+  const device = windowsDeviceName.exec(name)
   if (device) return { start: 0, end: device[1].length, reason: '请避开 Windows 保留名称' }
   if (name.length > max) {
     const start = /[\uDC00-\uDFFF]/.test(name[max]) ? max - 1 : max
     return { start, end: name.length, reason: '名称过长，请缩短' }
   }
 }
+export const windowsDeviceName = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)/i
 export const key = (s: string) => s.replaceAll('/', '\\').toLowerCase()
 export const markdown = (s: string) => /\.(md|markdown|mdown|mdx|mkd)$/i.test(s)
 export const pdf = (s: string) => /\.pdf$/i.test(s)

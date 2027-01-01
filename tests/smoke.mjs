@@ -16,7 +16,10 @@ try {
   )
   await shot('start')
   const file = path.join(root, '使用示例.md')
-  fs.copyFileSync('Markdown阅读管理器-首版功能需求.md', file)
+  fs.writeFileSync(
+    file,
+    '# JunMD 使用示例\n\n这是一个用于验证冷启动、阅读与原位编辑的示例文档。\n\n## 功能概览\n\n- 支持 **Markdown** 实时渲染\n- 支持原文无损保存\n',
+  )
   await page.evaluate(
     (path) =>
       chrome.webview.dispatchEvent(new MessageEvent('message', { data: { action: 'files', data: [path] } })),

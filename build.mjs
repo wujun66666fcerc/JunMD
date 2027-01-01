@@ -166,16 +166,25 @@ for (const f of fs.readdirSync(out + '/ui/chunks'))
     !result.metafile.outputs[out + '/ui/chunks/' + f.replace(/\.LEGAL\.txt$/, '')]
   )
     fs.unlinkSync(out + '/ui/chunks/' + f)
-const page = fs.readFileSync('src/index.html', 'utf8').replace(
-  /main\.(css|js)/g,
-  (file) =>
-    file +
-    '?v=' +
-    createHash('sha256')
-      .update(fs.readFileSync(out + '/ui/' + file))
-      .digest('hex')
-      .slice(0, 16),
-)
+const mainImports = (result.metafile.outputs[out + '/ui/main.js']?.imports ?? [])
+  .filter((i) => i.kind === 'import-statement' && !i.external && i.path.startsWith(out + '/ui/'))
+  .map((i) => i.path.slice((out + '/ui/').length))
+const preloadTags = mainImports
+  .map((p) => `<link rel="modulepreload" href="${p}">`)
+  .join('\n    ')
+const page = fs
+  .readFileSync('src/index.html', 'utf8')
+  .replace(
+    /main\.(css|js)/g,
+    (file) =>
+      file +
+      '?v=' +
+      createHash('sha256')
+        .update(fs.readFileSync(out + '/ui/' + file))
+        .digest('hex')
+        .slice(0, 16),
+  )
+  .replace('</head>', preloadTags ? '    ' + preloadTags + '\n  </head>' : '</head>')
 fs.writeFileSync(out + '/ui/index.html', page)
 fs.copyFileSync('src/lake.svg', out + '/ui/lake.svg')
 fs.writeFileSync(out + '/ui/mark.png', mark)

@@ -3,16 +3,17 @@ import { FileText, FileType2, FileCode2 } from 'lucide-react'
 import { Modal } from './common'
 import { host, practicing } from './bridge'
 import { base, dir, docKind, stem } from './model'
-import { docs, emit, hide, meta, retainedBackup, s, toast, ui } from './store'
+import { docs, emit, meta, retainedBackup, s, toast, ui } from './store'
 
 const mdChoices = [
   ['pdf', 'pdf', FileText, 'PDF', '按阅读样式分页，保留文字、图片和链接'],
   ['word', 'docx', FileType2, 'Word 文档', '可编辑的文字、表格、代码和 Word 原生公式'],
   ['html', 'html', FileCode2, 'HTML', '图片和公式字体内嵌，可离线浏览'],
+  ['md', 'md', FileCode2, '批注笔记（Markdown）', '汇总摘录、心得与标签，便于继续整理'],
 ] as const
 
 const pdfChoices = [
-  ['pdf', 'pdf', FileText, '带批注 PDF', '保留原页面并将标记与心得写入标准 PDF 批注'],
+  ['pdf', 'pdf', FileText, 'PDF 副本', '保留原页面；勾选上方选项可将标记与心得写入标准批注'],
   ['md', 'md', FileCode2, '批注笔记（Markdown）', '按页码汇总摘录、心得与标签'],
 ] as const
 
@@ -21,12 +22,6 @@ const htmlChoices = [
 ] as const
 
 type Choice = readonly [string, string, typeof FileText, string, string]
-
-export function openExport(id: string) {
-  if (!docs[id] || docs[id].missing) return
-  ui.exportDoc = id
-  hide()
-}
 
 export function ExportDialog({ id }: { id: string }) {
   const [status, setStatus] = useState('')
@@ -61,7 +56,7 @@ export function ExportDialog({ id }: { id: string }) {
       })
       if (!target || cancel.current) return
       let retained: string | null
-      if (kind !== 'md' && format === 'md') {
+      if (format === 'md') {
         const { exportStudyNotesMarkdown } = await import('./pdfEngine')
         const content = exportStudyNotesMarkdown(m)
         writing.current = true

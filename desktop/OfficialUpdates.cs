@@ -47,7 +47,7 @@ static partial class Updates
     }
     static Map Verified()
     {
-        var envelope = Json.Codec.Deserialize<Map>(OfficialFeed());
+        var envelope = Json.Deserialize<Map>(OfficialFeed());
         var payload = Convert.FromBase64String(envelope.S("payload"));
         var signature = Convert.FromBase64String(envelope.S("signature"));
         using (var rsa = new RSACryptoServiceProvider(new CspParameters(24)))
@@ -58,7 +58,7 @@ static partial class Updates
             if (!rsa.VerifyData(payload, "SHA256", signature))
                 throw new IOException("更新清单签名无效，已停止更新");
         }
-        var data = Json.Codec.Deserialize<Map>(Encoding.UTF8.GetString(payload));
+        var data = Json.Deserialize<Map>(Encoding.UTF8.GetString(payload));
         Version version;
         if (data.S("app") != "JunMD.Windows.x64" || data.S("version") != envelope.S("version") ||
             !Version.TryParse(data.S("version") + ".0", out version) || version.ToString(3) != data.S("version") ||
@@ -102,6 +102,8 @@ static partial class Updates
                 throw new IOException("安装包校验失败，未运行文件");
             var dir = Path.Combine(Disk.Home, "Updates");
             Directory.CreateDirectory(dir);
+            foreach (var old in Directory.GetFiles(dir, "JunMD-Setup-*.exe"))
+                try { File.Delete(old); } catch { }
             var file = Path.Combine(dir, "JunMD-Setup-" + version + "-" + Guid.NewGuid().ToString("N") + ".exe");
             using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
             {
@@ -111,7 +113,10 @@ static partial class Updates
             var info = FileVersionInfo.GetVersionInfo(file);
             // Inno Setup pads these fixed-size version resources with spaces.
             if ((info.ProductName ?? "").Trim() != "JunMD" || (info.ProductVersion ?? "").Trim() != version)
+            {
+                try { File.Delete(file); } catch { }
                 throw new IOException("安装包的产品或版本不符");
+            }
             readyHash = digest;
             readyVersion = version;
             readyPath = file;
@@ -125,9 +130,8 @@ static partial class Updates
                 throw new IOException("请重新下载并验证安装包");
             // Hold the verified file against replacement until process creation.
             using (var file = File.OpenRead(readyPath))
-            using (var hash = SHA256.Create())
             {
-                if (BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "") != readyHash)
+                if (Disk.StreamHash(file) != readyHash)
                     throw new IOException("下载文件已变化，已取消安装");
                 using (var setup = Process.Start(new ProcessStartInfo(readyPath,
                     "/SILENT /NORESTART /JUNMDUPDATE=1") { UseShellExecute = false }))

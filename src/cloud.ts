@@ -206,6 +206,7 @@ export async function startCloud(allowResume: boolean) {
     if (Date.now() - lastAttempt >= 15000) autoSync()
   })
   window.setInterval(() => {
+    if (document.hidden && !cloud.pending) return
     if (Date.now() - lastAttempt >= (failures ? 0 : idleInterval)) autoSync()
   }, 15000)
 }

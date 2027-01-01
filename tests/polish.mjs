@@ -110,7 +110,7 @@ try {
     await top()
     await btn(theme).click()
     assert.equal(await btn(theme).getAttribute('aria-pressed'), 'true')
-    await hit('.themes button,.top button:not(:disabled)')
+    await hit('.themes button,.top button:not(:disabled):not(.narrowMore)')
     await bottom()
     await hit('.bgDrop button,.preferences header button,.filename svg')
     await noOverflow('.top,.bgDrop,.preferences,.themes,.sliderRow,.pathPick')
@@ -133,6 +133,7 @@ try {
   await btn('设置中心').click()
   const center = page.getByRole('dialog', { name: '设置中心' })
   const dirPick = center.locator('.pathPick')
+  await dirPick.waitFor()
   await hit('.writingPreference button')
   // The icon controls above the screenshot directory take a second
   // screenful in this 420px-high scrolling dialog.
